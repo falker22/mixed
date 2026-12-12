@@ -428,44 +428,6 @@ pub fn neural_in(bin: &Path) -> bool {
     ini() || runtime() || named()
 }
 
-/// A key's value in a section of `OptiScaler.ini` text, as AMDNR's menu writes it (`Key = value`).
-fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
-    let mut current = String::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if let Some(name) = t.strip_prefix('[').and_then(|l| l.split(']').next()) {
-            current = name.trim().to_owned();
-        } else if current.eq_ignore_ascii_case(section)
-            && let Some((k, v)) = t.split_once('=')
-            && k.trim().eq_ignore_ascii_case(key)
-        {
-            return Some(v.trim().to_owned());
-        }
-    }
-    None
-}
-
-/// AMDNR's own frame-rate overlay as a bar along the top of the screen (OptiScaler's `[Menu]`
-/// settings: shown, laid out in a row, top left), a slim line clancy's F9 panel cannot be made
-/// into: clancy's own overlay is drawn by `clancy.exe`, which the launcher does not change.
-pub const BAR_ON: [(&str, &str, &str); 3] = [("Menu", "ShowFps", "true"), ("Menu", "FpsOverlayHorizontal", "true"), ("Menu", "FpsOverlayPos", "0")];
-pub const BAR_OFF: [(&str, &str, &str); 1] = [("Menu", "ShowFps", "false")];
-
-/// Whether `bin`'s `OptiScaler.ini` has AMDNR's overlay on as the top bar.
-pub fn bar_on(bin: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(bin.join("OptiScaler.ini")) else { return false };
-    let text = String::from_utf8_lossy(&bytes);
-    let yes = |key| ini_value(&text, "Menu", key).is_some_and(|v| v.eq_ignore_ascii_case("true"));
-    yes("ShowFps") && yes("FpsOverlayHorizontal")
-}
-
-/// `keys` set in `bin`'s `OptiScaler.ini`, the rest of it as it is.
-pub fn set_ini(bin: &Path, keys: &[(&str, &str, &str)]) -> Result<()> {
-    let path = bin.join("OptiScaler.ini");
-    let text = String::from_utf8_lossy(&std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?).into_owned();
-    std::fs::write(&path, crate::optiscaler::set_keys(&text, keys)).with_context(|| format!("writing {}", path.display()))
-}
-
 /// Whether Daniel Blanco's NeuralHub has its own mod loader in `bin` (`winmm.dll`, which its
 /// "Neural Rendering Supermod" page installs in a game's folder): it takes the place of AMDNR,
 /// and deletes AMDNR's `dxgi.dll` as "an old DLSS-NR on AMD install" when it is put in (the user,
@@ -921,23 +883,6 @@ mod tests {
         std::fs::write(bin.join("winmm.dll"), b"MZ ... NEURALHUB mod loader").unwrap();
         assert!(neuralhub_in(&bin));
         assert!(state(&bin).hub_loader);
-        let _ = std::fs::remove_dir_all(&bin);
-    }
-
-    #[test]
-    fn the_top_bar_is_set_in_the_ini_as_amdnrs_menu_writes_it() {
-        let bin = scratch("bar");
-        assert!(!bar_on(&bin) && set_ini(&bin, &BAR_ON).is_err(), "no ini, nothing written");
-        std::fs::write(bin.join("OptiScaler.ini"), "[Menu]\r\nLanguage = en\r\nShowFps = false\r\nFpsOverlayHorizontal = true\r\nFpsOverlayPos = auto\r\n\r\n[Hooks]\r\nEarlyHooking = auto\r\n").unwrap();
-        assert!(!bar_on(&bin));
-        set_ini(&bin, &BAR_ON).unwrap();
-        assert!(bar_on(&bin));
-        let text = std::fs::read_to_string(bin.join("OptiScaler.ini")).unwrap();
-        assert_eq!(ini_value(&text, "Menu", "FpsOverlayPos").as_deref(), Some("0"));
-        assert_eq!(ini_value(&text, "Hooks", "EarlyHooking").as_deref(), Some("auto"));
-        assert!(text.contains("Language = en\r\n"), "{text}");
-        set_ini(&bin, &BAR_OFF).unwrap();
-        assert!(!bar_on(&bin));
         let _ = std::fs::remove_dir_all(&bin);
     }
 

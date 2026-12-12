@@ -291,8 +291,6 @@ pub struct App {
     page_room: Option<Option<(f64, f64, u64)>>,
     /// The Mods page's list, read when the page is shown (again after a change or Refresh).
     mods_view: Option<ModsView>,
-    /// AMDNR in `bin` and its top bar on, as last read (Advanced page; read again after 2 s).
-    bar: Option<(std::time::Instant, bool, bool)>,
     /// Tools page, "Free up the PC": the known programs open, as last looked, each ticked or not.
     freeup: Option<Vec<(freeup::Program, bool)>>,
     /// The Game options page: what it shows, and the catalogue being asked for.
@@ -359,7 +357,6 @@ impl App {
             power: (None, None),
             page_room: None,
             mods_view: None,
-            bar: None,
             freeup: None,
             opts: OptionsView::default(),
             root,
@@ -2042,44 +2039,6 @@ impl App {
         banner(ui, self.t("pad_note"), false);
     }
 
-    /// AMDNR's frame-rate overlay as a slim bar along the top of the screen (see
-    /// [`amdnr::BAR_ON`]), offered where AMDNR is in `bin`, whoever put it there. On also turns
-    /// clancy's own panel off at the start, which the bar stands in for.
-    fn bar_card(&mut self, ui: &mut egui::Ui) {
-        let Some(bin) = self.root.layer.as_ref().map(|l| l.bin.clone()) else { return };
-        let stale = self.bar.is_none_or(|(at, ..)| at.elapsed().as_secs() >= 2);
-        if stale {
-            let here = amdnr::neural_in(&bin);
-            self.bar = Some((std::time::Instant::now(), here, here && amdnr::bar_on(&bin)));
-        }
-        let Some((_, here, mut on)) = self.bar else { return };
-        let (on_word, off_word) = (self.t("on"), self.t("off"));
-        let note = format!("{}\n{}", self.t("bar_note"), self.t(if here { "bar_here" } else { "bar_none" }));
-        let mut click = None;
-        card(ui, self.t("bar"), &note, here, |ui| {
-            if toggle(ui, &mut on, on_word, off_word) {
-                click = Some(on);
-            }
-        });
-        let Some(on) = click else { return };
-        if paths::game_running() {
-            self.say(self.t("m_close_game"), Kind::Warning);
-            return;
-        }
-        match amdnr::set_ini(&bin, if on { &amdnr::BAR_ON[..] } else { &amdnr::BAR_OFF[..] }) {
-            Ok(()) => {
-                if on {
-                    self.s.set("perf_panel", "off");
-                }
-            }
-            Err(e) => self.say(fmt(self.t("m_os_failed"), &[&format!("{e:#}")]), Kind::Warning),
-        }
-        self.bar = None;
-        self.mods_view = None;
-    }
-
-    /// GAME OPTIONS: the options of the menu over the game (F10) that the other pages do not
-    /// choose, by F10's tabs; a change written to F10's file at once ([`options`]).
     fn page_options(&mut self, ui: &mut egui::Ui) {
         let Some(layer) = self.root.layer.clone() else {
             banner(ui, self.t("opt_no_layer"), true);
@@ -2198,7 +2157,6 @@ impl App {
     fn page_advanced(&mut self, ui: &mut egui::Ui) {
         head(ui, self.t("grp_debug"), true);
         self.toggle_card(ui, "perf_panel", "perf", "perf_note", true);
-        self.bar_card(ui);
         self.toggle_card(ui, "metrics", "metrics", "metrics_note", true);
         head(ui, self.t("grp_audio"), false);
         self.picker_card(ui, "audio_lock", "audio_lock", "audio_lock_note", true);

@@ -163,8 +163,7 @@ clancy itself knows AMDNR's DLL by its version resource as it knows OptiScaler's
    3. Texture detail one step down.
 4. With AMDNR in `bin\`, the launcher's suggested settings (Game page, and once right after the Mods page installs it) counts it: the upscaler one mode lighter and, on cards of 9 GB and more, the stream budget at 3977 MB. Nothing changes until you accept it.
 5. For a steady rate, type the rate in the Display page's frame-rate cap and turn **Frame generation 2x for a steady rate** on below it (frame generation at 2x and even pacing): 20 typed gives 20 game frames a second, 40 on screen. Pick a cap the game always reaches. Controls still answer at the game's own rate. To hold the screen as well, set AMD Adrenalin's Frame Rate Target Control on `clancy.exe` to the second number.
-6. Advanced page, **Performance bar at the top (AMDNR)**: AMDNR's own frame-rate overlay as a slim row along the top of the screen (`[Menu]` `ShowFps=true`, `FpsOverlayHorizontal=true`, `FpsOverlayPos=0` in `OptiScaler.ini`), clancy's panel off at the start. Clancy's own panel is drawn by `clancy.exe` and cannot be made into a bar from the launcher.
-7. F10 → HUD → *VRAM by pool* off (a `clancy.exe` built after 1.7.8) keeps F9's medium panel to the card's memory line, for scenes where the panel covers the game's button prompts; F10 also moves the panel to another corner.
+6. F10 → HUD → *VRAM by pool* off (a `clancy.exe` built after 1.7.8) keeps F9's medium panel to the card's memory line, for scenes where the panel covers the game's button prompts; F10 also moves the panel to another corner.
 
 ### NeuralHub's own mod loader
 

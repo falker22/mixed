@@ -588,6 +588,32 @@ pub fn page_file_mb(ram_gb: f64) -> (u64, u64) {
     (initial, initial + 8 * 1024)
 }
 
+/// The commit limit (RAM and page files as they are now) under which a long run is likely to
+/// stall: clancy keeps the pipelines it drew in memory and stops keeping them once Windows has
+/// under 4 GiB to give (`pipeline::make`), each then made again with a stall of a second or more.
+/// Seen on a 32 GB PC (December 2026): a page file Windows managed at 5 GB (a limit of 37.8 GB)
+/// ran out within minutes, with stalls of 1-3 s; a fixed 16 GB (49 GB) ran out later; a fixed
+/// 32 GB (65 GB) did not run out. A file Windows manages grows only once the limit is reached,
+/// later than clancy's floor, so what counts is the limit now.
+pub const ROOM_GB: f64 = 56.0;
+
+/// The fixed page file (its initial and maximum size alike, in MB) to suggest for a PC of `ram_gb`
+/// whose commit limit is now `limit_gb`, or `None` when the limit is room enough ([`ROOM_GB`]):
+/// RAM and the file 64 GB together, 16 GB at the least, 48 GB at the most.
+pub fn page_file_advice(ram_gb: f64, limit_gb: f64) -> Option<u64> {
+    if ram_gb <= 0.0 || limit_gb >= ROOM_GB {
+        return None;
+    }
+    Some(((64.0 - ram_gb.round()).clamp(16.0, 48.0) as u64) * 1024)
+}
+
+/// [`page_file_advice`] for this PC: the RAM and the commit limit in GB, and the size to set.
+pub fn page_file_room() -> Option<(f64, f64, u64)> {
+    let (ram, limit) = memory();
+    let gb = |b: u64| b as f64 / f64::from(1u32 << 30);
+    page_file_advice(gb(ram), gb(limit)).map(|mb| (gb(ram), gb(limit), mb))
+}
+
 /// Whether a PC that can commit `reach_gb` (RAM and page files) is kept from PLAY.
 pub fn blocks(reach_gb: f64) -> bool {
     reach_gb < BLOCK_GB
@@ -671,6 +697,19 @@ pub fn memory_check(lang: Lang) -> Option<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_page_file_is_said_with_the_size_that_ended_the_stalls() {
+        // The 32 GB PC: 5 GB managed, then 16 GB fixed, then 32 GB fixed.
+        assert_eq!(page_file_advice(31.9, 37.8), Some(32 * 1024));
+        assert_eq!(page_file_advice(31.9, 49.1), Some(32 * 1024));
+        assert_eq!(page_file_advice(31.9, 63.9), None);
+        assert_eq!(page_file_advice(15.9, 21.0), Some(48 * 1024));
+        assert_eq!(page_file_advice(7.9, 12.0), Some(48 * 1024));
+        assert_eq!(page_file_advice(63.9, 69.0), None);
+        assert_eq!(page_file_advice(47.9, 50.0), Some(16 * 1024));
+        assert_eq!(page_file_advice(0.0, 0.0), None, "unread");
+    }
 
     #[test]
     fn power_limits_are_said_from_saver_battery_plan_and_mode() {

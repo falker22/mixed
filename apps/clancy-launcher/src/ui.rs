@@ -287,6 +287,8 @@ pub struct App {
     folder_rx: Option<(Receiver<Option<PathBuf>>, &'static str)>,
     /// When the power state was last read, and why Windows holds the PC back (`power_r_*`).
     power: (Option<std::time::Instant>, Option<&'static str>),
+    /// The page file advice ([`system::page_file_room`]), read once a launcher run.
+    page_room: Option<Option<(f64, f64, u64)>>,
     /// The Mods page's list, read when the page is shown (again after a change or Refresh).
     mods_view: Option<ModsView>,
     /// AMDNR in `bin` and its top bar on, as last read (Advanced page; read again after 2 s).
@@ -355,6 +357,7 @@ impl App {
             dialogs: VecDeque::new(),
             folder_rx: None,
             power: (None, None),
+            page_room: None,
             mods_view: None,
             bar: None,
             freeup: None,
@@ -1643,6 +1646,19 @@ impl App {
         }
         if let Some(why) = self.power.1 {
             banner(ui, &fmt(self.t("power_note"), &[self.t(why)]), true);
+        }
+        // A commit limit (RAM and page file) a long run outgrows: stalls of seconds when clancy
+        // stops keeping its pipelines. Read once; the Memory check switch (Tools) hides it too.
+        if self.s.on("memory_check") {
+            let room = *self.page_room.get_or_insert_with(system::page_file_room);
+            if let Some((ram, limit, mb)) = room {
+                let mb = mb.to_string();
+                banner(ui, &fmt(self.t("page_note"), &[&format!("{limit:.0}"), &format!("{ram:.0}"), &mb, &mb]), true);
+                if button(ui, self.t("b_page_file"), false, 0.0, 30.0).clicked() {
+                    let _ = std::process::Command::new("SystemPropertiesPerformance.exe").spawn();
+                }
+                ui.add_space(6.0);
+            }
         }
         head(ui, self.t("grp_game"), true);
         // The game folder: a field and Browse.

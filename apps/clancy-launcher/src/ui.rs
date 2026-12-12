@@ -1867,7 +1867,8 @@ impl App {
                 }
             }
         });
-        let rate = rate.clamp(*play::RATE_RANGE.start(), *play::RATE_RANGE.end());
+        let was = play::frame_rate(self.s.get("frame_rate"));
+        let rate = play::held_rate(was, rate.clamp(*play::RATE_RANGE.start(), *play::RATE_RANGE.end()));
         self.s.set("frame_rate", rate.to_string());
         self.steady_card(ui, rate);
         self.toggle_card(ui, "vsync", "vsync", "vsync_note", true);

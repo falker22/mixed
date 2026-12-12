@@ -529,9 +529,30 @@ pub fn fg_times(choice: &str) -> u32 {
     choice.trim().rsplit(' ').next().and_then(|t| t.strip_suffix('x')).and_then(|n| n.parse().ok()).filter(|n| (2..=8).contains(n)).unwrap_or(1)
 }
 
+/// The caps below 30 that hold: a whole share of 60 (`clancy.exe` sets its clock to another cap
+/// only from 31 up; below, the title holds 60 / n, so 20 holds and 23 ran free, as tried).
+const LOW_RATES: [u32; 2] = [15, 20];
+
 /// The frame-rate cap a settings value asks for, within [`RATE_RANGE`]; 60 for anything else.
+/// Below 30, one of [`LOW_RATES`] (the nearest; a tie goes to the lower, the steadier).
 pub fn frame_rate(value: &str) -> u32 {
-    value.trim().parse::<u32>().ok().filter(|r| RATE_RANGE.contains(r)).unwrap_or(60)
+    value.trim().parse::<u32>().ok().filter(|r| RATE_RANGE.contains(r)).map_or(60, |r| held_rate(r, r))
+}
+
+/// `now`, a cap changed from `before`, made one that holds: below 30, the step of [`LOW_RATES`]
+/// (or 30) in the direction it moved, so that + and − walk 15, 20, 30; typed, the nearest.
+pub fn held_rate(before: u32, now: u32) -> u32 {
+    if now >= 30 || LOW_RATES.contains(&now) {
+        return now;
+    }
+    let steps = [15, 20, 30];
+    if now > before {
+        return steps.into_iter().find(|s| *s > now).unwrap_or(30);
+    }
+    if now < before && before <= 30 {
+        return steps.into_iter().rev().find(|s| *s < now).unwrap_or(15);
+    }
+    *steps.iter().min_by_key(|s| (s.abs_diff(now), **s)).unwrap_or(&20)
 }
 
 /// `values` set in the ini file at `path`, every other line kept: the last line of a key
@@ -1165,5 +1186,19 @@ mod tests {
         assert_eq!(a[0], "run");
         assert_eq!(a[3..5], ["--console".to_owned(), "series-x".to_owned()]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn caps_below_30_are_a_share_of_60() {
+        assert_eq!(frame_rate("23"), 20);
+        assert_eq!(frame_rate("20"), 20);
+        assert_eq!(frame_rate("16"), 15);
+        assert_eq!(frame_rate("28"), 30);
+        assert_eq!(frame_rate("45"), 45);
+        assert_eq!(held_rate(20, 21), 30, "+ from 20");
+        assert_eq!(held_rate(30, 29), 20, "− from 30");
+        assert_eq!(held_rate(20, 19), 15, "− from 20");
+        assert_eq!(held_rate(15, 16), 20, "+ from 15");
+        assert_eq!(held_rate(60, 25), 20, "typed");
     }
 }

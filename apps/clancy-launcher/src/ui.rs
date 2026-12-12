@@ -15,7 +15,7 @@ use crate::settings::Settings;
 use crate::system::{self, Hardware, RES_SIZES};
 use crate::texts::{Lang, fmt, text};
 use crate::update::{self, Progress, Release};
-use crate::{amdnr, deps, freeup, mods, optiscaler, play, services};
+use crate::{amdnr, deps, freeup, mods, optiscaler, options, play, services};
 
 mod ui_colors {
     use eframe::egui::Color32;
@@ -81,11 +81,12 @@ fn icon(points: f32) -> FontId {
 }
 
 /// The pages: id, text key, glyph.
-const PAGES: [(&str, &str, char); 7] = [
+const PAGES: [(&str, &str, char); 8] = [
     ("game", "tab_game", '\u{E7FC}'),
     ("display", "tab_display", '\u{E7F4}'),
     ("quality", "tab_quality", '\u{E91B}'),
     ("controls", "tab_controls", '\u{E962}'),
+    ("options", "tab_options", '\u{E713}'),
     ("advanced", "tab_advanced", '\u{E9E9}'),
     ("mods", "tab_mods", '\u{EA86}'),
     ("tools", "tab_tools", '\u{E90F}'),
@@ -222,6 +223,9 @@ enum Then {
     Deps(Vec<deps::Set>),
     /// The saves of a folder beside, copied in (`Some`) or declined.
     Saves(Option<PathBuf>),
+    /// The saves of a folder chosen on the Tools page (a [`play::saves_source`]) put in place
+    /// of these, which are backed up first.
+    ImportSaves(PathBuf),
     /// The last crash, reported (its crash and its time as shown).
     Report(services::Crash, String),
     /// The suggestion's changes, applied.
@@ -281,12 +285,30 @@ pub struct App {
     /// The folder picker's answer, while it is open (on a thread of its own).
     /// A folder dialog's answer, and the setting it is for (`game_dir`, `cache_dir`).
     folder_rx: Option<(Receiver<Option<PathBuf>>, &'static str)>,
+    /// When the power state was last read, and why Windows holds the PC back (`power_r_*`).
+    power: (Option<std::time::Instant>, Option<&'static str>),
     /// The Mods page's list, read when the page is shown (again after a change or Refresh).
     mods_view: Option<ModsView>,
     /// AMDNR in `bin` and its top bar on, as last read (Advanced page; read again after 2 s).
     bar: Option<(std::time::Instant, bool, bool)>,
     /// Tools page, "Free up the PC": the known programs open, as last looked, each ticked or not.
     freeup: Option<Vec<(freeup::Program, bool)>>,
+    /// The Game options page: what it shows, and the catalogue being asked for.
+    opts: OptionsView,
+}
+
+/// The Game options page's state: F10's catalogue (asked of `clancy.exe` once a language) and
+/// the values of its files (read again every second, as F10 may change them while the game runs).
+#[derive(Default)]
+struct OptionsView {
+    /// The catalogue of a language: `None` when `clancy.exe` gave none.
+    cat: Option<(Lang, Option<options::Catalog>)>,
+    rx: Option<(Lang, Receiver<Option<options::Catalog>>)>,
+    files: Option<options::Files>,
+    values: options::Values,
+    read: Option<std::time::Instant>,
+    tab: usize,
+    error: Option<String>,
 }
 
 /// What the Mods page shows of the mods folders.
@@ -314,7 +336,7 @@ impl App {
             let _ = tx.send(system::hardware(layer.as_ref()));
         });
         let check = if !root.packaged { Check::Dev } else { Check::Idle };
-        App {
+        let mut app = App {
             saved: s.clone(),
             s,
             lang,
@@ -332,10 +354,28 @@ impl App {
             lang_arg,
             dialogs: VecDeque::new(),
             folder_rx: None,
+            power: (None, None),
             mods_view: None,
             bar: None,
             freeup: None,
+            opts: OptionsView::default(),
             root,
+        };
+        app.take_f10_changes();
+        app
+    }
+
+    /// The launcher's choices that F10 changed since the last Play ([`play::f10_changes`]), taken
+    /// where the launcher's pages offer the value, so that they show what the game will use.
+    fn take_f10_changes(&mut self) {
+        let Some(layer) = self.root.layer.clone() else { return };
+        let dlss = self.has_nvidia && play::has_dlss(Some(&layer));
+        for (key, value) in play::f10_changes_of(&layer, self.s.get("game_dir"), dlss) {
+            let (values, _) = self.choices(key);
+            let offered = if values.is_empty() { value == "on" || value == "off" } else { values.contains(&value) };
+            if offered {
+                self.s.set(key, value);
+            }
         }
     }
 
@@ -433,6 +473,7 @@ impl App {
             Then::Deps(sets) => self.start_task(Work::Deps(sets)),
             Then::Saves(None) => self.s.set("saves_import", "declined"),
             Then::Saves(Some(folder)) => self.import_saves(&folder),
+            Then::ImportSaves(from) => self.replace_saves(&from),
             Then::Report(crash, when) => self.report(&crash, &when),
             Then::Reco(changes) => {
                 for (k, v) in changes {
@@ -598,6 +639,63 @@ impl App {
         self.say(self.t("m_saves_copied"), Kind::Info);
     }
 
+    /// The title's data folder of this install (`data\<title>`), from the game folder chosen.
+    fn title_data(&mut self) -> Option<(paths::Layer, PathBuf)> {
+        let layer = self.root.layer.clone()?;
+        let Some(id) = paths::title_id(self.s.get("game_dir")) else {
+            self.say(self.t("opt_no_game"), Kind::Warning);
+            return None;
+        };
+        let data = layer.home.join("data").join(id);
+        Some((layer, data))
+    }
+
+    /// A folder chosen to import saves from: where its saves are, and the question.
+    fn import_picked(&mut self, picked: &std::path::Path) {
+        let Some((_, data)) = self.title_data() else { return };
+        let id = data.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let found = play::saves_source(picked, &id).map(|from| {
+            let (n, newest) = services::files_in(&from.join("saves"));
+            (from, n, newest)
+        });
+        let Some((from, n, newest)) = found.filter(|f| f.1 > 0) else {
+            self.say(fmt(self.t("m_import_none"), &[&picked.display().to_string()]), Kind::Warning);
+            return;
+        };
+        if paths::nested(&from, &data) {
+            self.say(self.t("m_import_same"), Kind::Warning);
+            return;
+        }
+        let when = newest.map_or_else(String::new, |t| {
+            paths::local_time(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))
+        });
+        let ask = fmt(self.t("m_import_ask"), &[&from.display().to_string(), &n.to_string(), &when]);
+        self.ask(ask, Kind::Question, Then::ImportSaves(from));
+    }
+
+    /// The saves of `from` in place of these, which go to the backups first.
+    fn replace_saves(&mut self, from: &std::path::Path) {
+        if paths::game_running() {
+            self.say(self.t("m_close_game"), Kind::Warning);
+            return;
+        }
+        let Some((layer, data)) = self.title_data() else { return };
+        let backups = layer.home.join("backups");
+        match play::replace_saves(from, &data, &backups, &paths::stamp_now()) {
+            Ok(kept) => {
+                let mut text = self.t("m_import_done").to_owned();
+                if let Some(kept) = kept {
+                    text = format!("{text}\n\n{}", fmt(self.t("m_import_kept"), &[&kept.display().to_string()]));
+                }
+                self.say(text, Kind::Info);
+            }
+            Err(e) => {
+                let text = fmt(self.t("m_import_failed"), &[&e.to_string(), &backups.display().to_string()]);
+                self.say(text, Kind::Warning);
+            }
+        }
+    }
+
     fn offer_crash(&mut self) {
         let Some(crash) = services::last_crash(self.root.layer.as_ref()) else { return };
         if self.s.get("crash_seen").parse::<i64>().unwrap_or(0) >= crash.when {
@@ -724,7 +822,7 @@ impl App {
             .into_iter()
             .map(|(v, l)| (v.to_owned(), l))
             .collect(),
-            "prompts" => vec![("auto".into(), t("v_prompts_auto")), ("xbox".into(), t("v_xbox")), ("playstation".into(), t("v_playstation")), ("keys".into(), t("v_keys"))],
+            "prompts" => vec![("auto".into(), t("v_prompts_auto")), ("xbox".into(), t("v_xbox")), ("playstation".into(), t("v_playstation")), ("nintendo".into(), t("v_nintendo")), ("keys".into(), t("v_keys"))],
             "window_mode" => vec![("borderless".into(), t("v_borderless")), ("fullscreen".into(), t("v_fullscreen")), ("windowed".into(), t("v_windowed"))],
             // The monitors of the desktop: the primary first (Windows' own choice), then each by
             // its number, size and name.
@@ -1142,6 +1240,7 @@ impl App {
             self.folder_rx = None;
             match (picked, key) {
                 (Some(p), "cache_dir") => self.cache_folder_chosen(p),
+                (Some(p), "import") => self.import_picked(&p),
                 (Some(p), _) => self.s.set("game_dir", p.display().to_string().trim_end_matches('\\')),
                 (None, _) => {}
             }
@@ -1167,7 +1266,7 @@ impl App {
         let mut play = false;
         ctx.input(|i| {
             if i.modifiers.ctrl && !i.modifiers.alt {
-                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7];
+                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8];
                 for (n, k) in keys.iter().enumerate() {
                     if i.key_pressed(*k) {
                         self.page = n;
@@ -1537,6 +1636,14 @@ impl App {
                 self.s.set("driver_dismissed", d.version.as_str());
             }
         }
+        // Windows holding the PC below its speed (battery saver, the battery, a saving plan or
+        // power mode): said while it lasts, read again every few seconds.
+        if self.power.0.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(5)) {
+            self.power = (Some(std::time::Instant::now()), system::power_limit());
+        }
+        if let Some(why) = self.power.1 {
+            banner(ui, &fmt(self.t("power_note"), &[self.t(why)]), true);
+        }
         head(ui, self.t("grp_game"), true);
         // The game folder: a field and Browse.
         let mut dir = self.s.get("game_dir").to_owned();
@@ -1881,7 +1988,15 @@ impl App {
         self.picker_card(ui, "stream_budget", "budget", "budget_note", true);
         self.picker_card(ui, "texture_upgrades", "upgrades", "upgrades_note", true);
         head(ui, self.t("grp_ultra"), false);
+        let was_ultra = self.s.on("quality_ultra");
         self.toggle_card(ui, "quality_ultra", "ultra", "ultra_note", true);
+        if was_ultra
+            && !self.s.on("quality_ultra")
+            && let Some(layer) = &self.root.layer
+            && let Err(e) = play::ultra_off(layer, self.s.get("game_dir"))
+        {
+            eprintln!("ultra quality not put back: {e}");
+        }
     }
 
     fn page_controls(&mut self, ui: &mut egui::Ui) {
@@ -1946,6 +2061,123 @@ impl App {
         self.mods_view = None;
     }
 
+    /// GAME OPTIONS: the options of the menu over the game (F10) that the other pages do not
+    /// choose, by F10's tabs; a change written to F10's file at once ([`options`]).
+    fn page_options(&mut self, ui: &mut egui::Ui) {
+        let Some(layer) = self.root.layer.clone() else {
+            banner(ui, self.t("opt_no_layer"), true);
+            return;
+        };
+        let lang = self.lang;
+        let (unavailable, not_written, next_start) = (self.t("opt_unavailable"), self.t("opt_not_written"), self.t("opt_next_start"));
+        let o = &mut self.opts;
+        if let Some((l, rx)) = &o.rx
+            && let Ok(cat) = rx.try_recv()
+        {
+            o.cat = Some((*l, cat));
+            o.rx = None;
+            o.read = None;
+        }
+        if o.cat.as_ref().is_none_or(|(l, _)| *l != lang) && o.rx.as_ref().is_none_or(|(l, _)| *l != lang) {
+            let (tx, rx) = channel();
+            let code = lang.code();
+            let asked = layer.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(options::load(&asked, code));
+            });
+            o.rx = Some((lang, rx));
+        }
+        let cat = match &o.cat {
+            Some((l, Some(cat))) if *l == lang => cat.clone(),
+            Some((l, None)) if *l == lang => {
+                banner(ui, unavailable, true);
+                return;
+            }
+            _ => {
+                ui.label(RichText::new("…").font(body()).color(c::SUB));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+        };
+        let Some(files) = options::Files::of(&layer, self.s.get("game_dir")) else {
+            banner(ui, self.t("opt_no_game"), true);
+            return;
+        };
+        let o = &mut self.opts;
+        if o.files.as_ref() != Some(&files) || o.read.is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0) {
+            o.values = options::Values::read(&cat, &files);
+            o.files = Some(files.clone());
+            o.read = Some(std::time::Instant::now());
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        o.tab = o.tab.min(cat.tabs.len().saturating_sub(1));
+        banner(ui, self.t("opt_intro"), false);
+        // F10's tabs, as buttons that wrap.
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for (n, tab) in cat.tabs.iter().enumerate() {
+                let sel = self.opts.tab == n;
+                let b = egui::Button::new(RichText::new(&tab.name).font(body()).color(if sel { c::WHITE } else { c::TEXT }))
+                    .fill(if sel { c::ACCENT } else { c::FIELD })
+                    .stroke(if sel { Stroke::NONE } else { Stroke::new(1.0, c::FIELD_LINE) })
+                    .corner_radius(CornerRadius::same(5));
+                if ui.add(b).clicked() {
+                    self.opts.tab = n;
+                }
+            }
+        });
+        ui.add_space(6.0);
+        let tab = &cat.tabs[self.opts.tab];
+        if tab.untested() {
+            banner(ui, self.t("opt_untested"), true);
+        }
+        if let Some(e) = &self.opts.error {
+            banner(ui, e, true);
+        }
+        let managed = options::managed(&self.s);
+        let mut first = true;
+        let mut shown: Vec<&options::Opt> = Vec::new();
+        for section in &tab.sections {
+            let opts: Vec<&options::Opt> = section.opts.iter().filter(|o| !managed.contains(&o.key.as_str())).collect();
+            if opts.is_empty() {
+                continue;
+            }
+            head(ui, &section.title, first);
+            first = false;
+            for opt in opts {
+                let values: Vec<String> = opt.values.iter().map(|v| v.0.clone()).collect();
+                let labels: Vec<String> = opt.values.iter().map(|v| v.1.clone()).collect();
+                let mut cur = self.opts.values.get(opt).to_owned();
+                let note = if opt.when == options::When::Start { format!("{} {next_start}", opt.help) } else { opt.help.clone() };
+                let mut changed = false;
+                card(ui, &opt.name, &note, true, |ui| {
+                    changed = picker(ui, &format!("opt_{}", opt.key), &values, &labels, &mut cur, 250.0);
+                });
+                if changed {
+                    let o = &mut self.opts;
+                    o.error = options::write(&files, &mut o.values, opt, &cur).err().map(|e| format!("{not_written}: {e}"));
+                }
+                shown.push(opt);
+            }
+        }
+        if shown.is_empty() {
+            banner(ui, self.t("opt_all_elsewhere"), false);
+            return;
+        }
+        ui.add_space(8.0);
+        if button(ui, self.t("opt_reset"), false, 0.0, 30.0).on_hover_text(self.t("opt_reset_tip")).clicked() {
+            let o = &mut self.opts;
+            o.error = None;
+            for opt in shown {
+                if o.values.get(opt) != opt.default
+                    && let Err(e) = options::write(&files, &mut o.values, opt, &opt.default)
+                {
+                    o.error = Some(format!("{not_written}: {e}"));
+                }
+            }
+        }
+    }
+
     fn page_advanced(&mut self, ui: &mut egui::Ui) {
         head(ui, self.t("grp_debug"), true);
         self.toggle_card(ui, "perf_panel", "perf", "perf_note", true);
@@ -1960,6 +2192,9 @@ impl App {
         head(ui, self.t("grp_pipelines"), false);
         self.toggle_card(ui, "pipelines_all", "all_pipes", "all_pipes_note", true);
         self.picker_card(ui, "pipeline_wait", "wait", "wait_note", true);
+        head(ui, self.t("grp_cpu"), false);
+        self.toggle_card(ui, "priority", "prio", "prio_note", true);
+        self.toggle_card(ui, "mmcss", "mmcss", "mmcss_note", true);
         head(ui, self.t("grp_extra"), false);
         let mut extra = self.s.get("extra").to_owned();
         egui::Frame::new().fill(c::CARD).stroke(Stroke::new(1.0, c::CARD_LINE)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
@@ -2316,7 +2551,7 @@ impl App {
     }
 
     fn page_tools(&mut self, ui: &mut egui::Ui) {
-        let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check"];
+        let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_import"];
         let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::TEXT).size().x) + 36.0).fold(120.0, f32::max);
         let layer = self.root.layer.clone();
         head(ui, self.t("grp_files"), true);
@@ -2336,6 +2571,9 @@ impl App {
         card(ui, self.t("t_saves"), self.t("t_saves_note"), true, |ui| {
             if button(ui, self.t("b_open"), false, bw, 32.0).clicked() {
                 act = "saves";
+            }
+            if button(ui, self.t("b_import"), false, bw, 32.0).clicked() {
+                act = "import";
             }
         });
         card(ui, self.t("t_cache"), self.t("t_cache_note"), true, |ui| {
@@ -2398,7 +2636,7 @@ impl App {
             let p = task.progress.lock().map(|p| p.clone()).unwrap_or_default();
             banner(ui, &format!("… {p}"), false);
         }
-        if matches!(act, "logs" | "saves" | "zip" | "cache") && layer.is_none() {
+        if matches!(act, "logs" | "saves" | "import" | "zip" | "cache") && layer.is_none() {
             self.say(self.t("m_no_layer"), Kind::Warning);
             return;
         }
@@ -2426,6 +2664,23 @@ impl App {
                         let ask = fmt(self.t("m_clear"), &[&paths::folder_mb(&dir).to_string()]);
                         self.ask(ask, Kind::Question, Then::ClearCache(dir));
                     }
+                }
+            }
+            "import" => {
+                // A backup is the likeliest pick: the dialog opens on the backups folder.
+                if paths::game_running() {
+                    self.say(self.t("m_close_game"), Kind::Warning);
+                } else if let Some((layer, _)) = self.title_data()
+                    && self.folder_rx.is_none()
+                {
+                    let backups = layer.home.join("backups");
+                    let start = if backups.is_dir() { backups } else { self.root.dir.clone() };
+                    let (tx, rx) = channel();
+                    let (title, start) = (self.t("import_pick").to_owned(), start.display().to_string());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(paths::pick_folder(&title, &start, false));
+                    });
+                    self.folder_rx = Some((rx, "import"));
                 }
             }
             "reset" => self.ask(self.t("m_reset"), Kind::Question, Then::Reset),
@@ -2462,8 +2717,9 @@ impl eframe::App for App {
                         1 => self.page_display(ui),
                         2 => self.page_quality(ui),
                         3 => self.page_controls(ui),
-                        4 => self.page_advanced(ui),
-                        5 => self.page_mods(ui),
+                        4 => self.page_options(ui),
+                        5 => self.page_advanced(ui),
+                        6 => self.page_mods(ui),
                         _ => self.page_tools(ui),
                     }
                 });

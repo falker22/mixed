@@ -679,20 +679,50 @@ impl Hub {
             ui.set_width(ui.available_width());
             ui.heading("Arquivo de paginação");
             ui.label(format!("RAM: {ram:.0} GB. Limite de memória do Windows (RAM + arquivo de paginação): {limit:.0} GB."));
-            match pc::page_file_advice(ram, limit) {
-                Some(mb) => {
+            ui.label(egui::RichText::new("O hub só lê esses números; não muda nada no Windows.").weak());
+            let advice = pc::page_file_advice(ram, limit);
+            // The size to set: what the check asks for, or, where there is room already, what it
+            // would ask for on this RAM (for someone who wants to check by hand).
+            let mb = advice.or_else(|| pc::page_file_advice(ram, 0.0)).unwrap_or(32768);
+            match advice {
+                Some(_) => {
                     ui.colored_label(
                         egui::Color32::from_rgb(230, 170, 40),
-                        format!("Pouco para as builds: o jogo para de guardar shaders e trava de 1 a 3 segundos. Coloque um arquivo de paginação fixo de {mb} MB (inicial e máximo iguais), num SSD ou NVMe, e reinicie o PC."),
+                        format!("Pouco para as builds. Coloque um arquivo de paginação fixo de {mb} MB ({} GB): veja o porquê e o passo a passo abaixo.", mb / 1024),
                     );
-                    if ui.button("Abrir a configuração de memória virtual").on_hover_text("Avançado → Memória virtual → Alterar").clicked() {
-                        let _ = std::process::Command::new("SystemPropertiesPerformance.exe").spawn();
-                    }
                 }
                 None => {
-                    ui.colored_label(egui::Color32::from_rgb(90, 190, 110), "OK: há folga de memória para as builds.");
+                    ui.colored_label(egui::Color32::from_rgb(90, 190, 110), "OK: há folga de memória para as builds. Não precisa mudar nada.");
                 }
             }
+            egui::CollapsingHeader::new("Por que isso importa?").default_open(advice.is_some()).show(ui, |ui| {
+                ui.label("• Enquanto você joga, a build guarda na memória os shaders que já traduziu para a sua placa, para não precisar traduzir de novo.");
+                ui.label("• O Windows só deixa os programas usarem, ao todo, a RAM mais o arquivo de paginação. No automático, o Windows costuma deixar esse arquivo pequeno (5 GB num PC de 32 GB) e só aumenta quando a memória já acabou.");
+                ui.label("• Quando a memória está acabando, a build para de guardar shaders e precisa refazê-los: cada vez, o jogo trava de 1 a 3 segundos. Num PC com pouca RAM, o jogo pode até fechar sozinho por falta de memória.");
+                ui.label("• Num PC de teste (32 GB de RAM): com o arquivo automático de 5 GB, travadas de até 3,8 s; com um arquivo fixo de 32 GB, as travadas de segundos sumiram.");
+                ui.label("• Não deixa o PC mais lento: o Windows só usa o arquivo quando a RAM aperta. Também não aumenta o FPS; ele evita as travadas longas.");
+            });
+            egui::CollapsingHeader::new("Como fazer (passo a passo)").default_open(advice.is_some()).show(ui, |ui| {
+                ui.label(format!("Você vai precisar de {} GB livres no disco escolhido.", mb / 1024));
+                if ui.button("1. Abrir as Opções de desempenho do Windows").clicked() {
+                    let _ = std::process::Command::new("SystemPropertiesPerformance.exe").spawn();
+                }
+                ui.label("2. Na aba Avançado, em Memória virtual, clique em Alterar…");
+                ui.label("3. Desmarque \"Gerenciar automaticamente o tamanho do arquivo de paginação de todas as unidades\".");
+                ui.label("4. Selecione o disco C: (ou o SSD/NVMe mais rápido que tiver espaço livre).");
+                ui.label("5. Marque \"Tamanho personalizado\" e digite o mesmo número nos dois campos:");
+                ui.horizontal(|ui| {
+                    ui.label(format!("    Tamanho inicial (MB): {mb}    Tamanho máximo (MB): {mb}"));
+                    if ui.small_button("Copiar número").clicked() {
+                        ui.ctx().copy_text(mb.to_string());
+                        self.say(true, format!("{mb} copiado."));
+                    }
+                });
+                ui.label("6. Clique em Definir e depois em OK.");
+                ui.label("7. Reinicie o PC quando o Windows pedir.");
+                ui.label(format!("8. Volte aqui: o limite deve aparecer perto de {:.0} GB.", ram + mb as f64 / 1024.0));
+                ui.label(egui::RichText::new("Prefira SSD ou NVMe. Num HD mecânico também funciona e evita o jogo fechar, mas quando o Windows usar o arquivo de verdade, pode travar bastante.").weak());
+            });
         });
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());

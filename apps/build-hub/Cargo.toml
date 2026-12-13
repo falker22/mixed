@@ -1,6 +1,6 @@
 [package]
-name = "port-hub"
-description = "Port Hub: one window for the PC ports built on larp (VODKA, Whiskey, Sherex AMD, Clancy and others): installs, AMDNR with Dxgi=false, neural rendering, saves, performance from the logs."
+name = "build-hub"
+description = "Build Hub: one window for the PC builds built on larp (VODKA, Whiskey, Sherex AMD, Clancy and others): installs, AMDNR with Dxgi=false, neural rendering, saves, performance from the logs."
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "PortHub"
+name = "BuildHub"
 path = "src/main.rs"
 
 [dependencies]

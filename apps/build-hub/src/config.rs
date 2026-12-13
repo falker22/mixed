@@ -1,8 +1,11 @@
-//! The hub's own settings, in `porthub.ini` beside `PortHub.exe`: the folder of each port, the
-//! ports the user added by hand, and where the hub keeps its downloads and save backups
-//! (`PortHub-dados\`, beside it too).
+//! The hub's own settings, in `buildhub.ini` beside `BuildHub.exe`: the folder of each port, the
+//! ports the user added by hand, whether the notice was accepted, and where the hub keeps its
+//! downloads and save backups (`BuildHub-dados\`, beside it too). A `porthub.ini` (the name of
+//! the first test versions) is read when there is no `buildhub.ini` yet.
 //!
 //! ```ini
+//! [hub]
+//! aviso=aceito
 //! [ports]
 //! vodka=C:\Users\x\Desktop\vodka-win64
 //! [custom]
@@ -18,15 +21,17 @@ pub struct Config {
     pub ports: BTreeMap<String, PathBuf>,
     /// A port the user added → its folder.
     pub custom: BTreeMap<String, PathBuf>,
+    /// Whether the person accepted the notice that the builds are other people's.
+    pub accepted: bool,
 }
 
-/// The hub's folder: `PortHub.exe`'s.
+/// The hub's folder: `BuildHub.exe`'s.
 pub fn home() -> PathBuf {
     std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_owned)).unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub fn data_dir() -> PathBuf {
-    home().join("PortHub-dados")
+    home().join("BuildHub-dados")
 }
 
 pub fn parse(text: &str) -> Config {
@@ -37,6 +42,10 @@ pub fn parse(text: &str) -> Config {
         if let Some(s) = t.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             section = s.trim().to_ascii_lowercase();
         } else if let Some((k, v)) = t.split_once('=') {
+            if section == "hub" && k.trim().eq_ignore_ascii_case("aviso") {
+                c.accepted = v.trim().eq_ignore_ascii_case("aceito");
+                continue;
+            }
             let (k, v) = (k.trim().to_owned(), PathBuf::from(v.trim()));
             if k.is_empty() || v.as_os_str().is_empty() {
                 continue;
@@ -56,7 +65,7 @@ pub fn parse(text: &str) -> Config {
 }
 
 pub fn write(c: &Config) -> String {
-    let mut out = String::from("[ports]\r\n");
+    let mut out = format!("[hub]\r\naviso={}\r\n[ports]\r\n", if c.accepted { "aceito" } else { "pendente" });
     for (k, v) in &c.ports {
         out.push_str(&format!("{k}={}\r\n", v.display()));
     }
@@ -68,11 +77,11 @@ pub fn write(c: &Config) -> String {
 }
 
 pub fn load() -> Config {
-    std::fs::read_to_string(home().join("porthub.ini")).map(|t| parse(&t)).unwrap_or_default()
+    ["buildhub.ini", "porthub.ini"].iter().find_map(|n| std::fs::read_to_string(home().join(n)).ok()).map(|t| parse(&t)).unwrap_or_default()
 }
 
 pub fn save(c: &Config) -> std::io::Result<()> {
-    std::fs::write(home().join("porthub.ini"), write(c))
+    std::fs::write(home().join("buildhub.ini"), write(c))
 }
 
 #[cfg(test)]
@@ -84,6 +93,8 @@ mod tests {
         let mut c = Config::default();
         c.ports.insert("vodka".into(), PathBuf::from("C:\\Games\\vodka-win64"));
         c.custom.insert("Porto beta".into(), PathBuf::from("D:\\Porto"));
+        assert_eq!(parse(&write(&c)), c);
+        c.accepted = true;
         assert_eq!(parse(&write(&c)), c);
     }
 }

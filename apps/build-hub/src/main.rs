@@ -1,4 +1,4 @@
-//! Port Hub (`PortHub.exe`): one window for the PC ports of the game built on larp (VODKA,
+//! Build Hub (`BuildHub.exe`): one window for the PC ports of the game built on larp (VODKA,
 //! Whiskey, Sherex AMD, Clancy, and any other the user adds by its folder).
 //!
 //! - Ports: installs a port's newest release into a new folder (checked against the SHA-256 its
@@ -34,11 +34,11 @@ use crate::util::{Progress, ini_value, open, set_keys};
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([980.0, 720.0]).with_min_inner_size([760.0, 520.0]).with_title("Port Hub"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([980.0, 720.0]).with_min_inner_size([760.0, 520.0]).with_title("Build Hub"),
         centered: true,
         ..Default::default()
     };
-    eframe::run_native("Port Hub", options, Box::new(|_| Ok(Box::new(Hub::new()))))
+    eframe::run_native("Build Hub", options, Box::new(|_| Ok(Box::new(Hub::new()))))
 }
 
 /// A task running on a thread of its own: what it says now, and its end.
@@ -90,6 +90,16 @@ struct Hub {
     pick_vram: f64,
     pick_ram: f64,
 }
+
+/// What the person reads, and accepts, the first time the hub opens; also kept on the first page.
+const NOTICE: [&str; 6] = [
+    "O Build Hub não é dono de nenhuma das builds da lista. Cada uma é do seu próprio autor; o hub só baixa da página oficial dela no GitHub.",
+    "Não temos nenhuma responsabilidade pelas builds: nem pelo que fazem no seu PC, nem por travamentos, perda de save, arquivos estragados ou qualquer outro problema.",
+    "Nem todas as builds foram testadas. Só as marcadas \"testada\" foram usadas num PC de verdade; as outras entraram na lista pela leitura do código e da página delas.",
+    "Conferimos que cada build publica o código-fonte e não manda baixar de fora do GitHub, mas isso não garante que ela seja segura nem que funcione.",
+    "O hub não traz nenhum arquivo do jogo nem da NVIDIA: você precisa da sua própria cópia do jogo.",
+    "Faça backup dos seus saves antes de testar uma build nova (página Saves).",
+];
 
 /// 12345 as "12.345".
 fn thousands(n: u64) -> String {
@@ -188,7 +198,7 @@ impl Hub {
 
     fn save_config(&mut self) {
         if let Err(e) = config::save(&self.config) {
-            self.say(false, format!("Não deu para salvar porthub.ini: {e}"));
+            self.say(false, format!("Não deu para salvar buildhub.ini: {e}"));
         }
     }
 
@@ -288,6 +298,15 @@ impl Hub {
     // Pages.
 
     fn page_ports(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new(egui::RichText::new("⚠ Aviso: as builds são de outros autores, não temos responsabilidade por elas e nem todas foram testadas").color(egui::Color32::from_rgb(230, 170, 40)))
+            .id_salt("aviso")
+            .show(ui, |ui| {
+                for line in NOTICE {
+                    ui.label(format!("•  {line}"));
+                }
+                ui.strong("Use por sua conta e risco.");
+            });
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui.button("🔍 Procurar builds instaladas").on_hover_text("Área de Trabalho, Downloads, Documentos e C:\\Games").clicked() {
                 let found = ports::scan();
@@ -460,6 +479,11 @@ impl Hub {
                     n => {
                         ui.label(egui::RichText::new(format!("indicada nº {}", n + 1)).weak());
                     }
+                }
+                if ports::tested(port) {
+                    ui.colored_label(egui::Color32::from_rgb(90, 190, 110), "✔ testada").on_hover_text("Usada num PC de verdade (RX 9070 XT) durante o desenvolvimento do hub");
+                } else {
+                    ui.label(egui::RichText::new("não testada").weak()).on_hover_text("Entrou na lista pela leitura do código e da página dela; ninguém do hub rodou");
                 }
                 if port.gpu == Gpu::Both {
                     ui.label(egui::RichText::new("AMD e NVIDIA").weak());
@@ -898,6 +922,25 @@ impl eframe::App for Hub {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
+        if !self.config.accepted {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.add_space(20.0);
+                ui.heading(egui::RichText::new("Build Hub: leia antes de usar").size(26.0));
+                ui.add_space(10.0);
+                for line in NOTICE {
+                    ui.label(egui::RichText::new(format!("•  {line}")).size(16.0));
+                    ui.add_space(4.0);
+                }
+                ui.add_space(8.0);
+                ui.strong(egui::RichText::new("Use por sua conta e risco.").size(16.0));
+                ui.add_space(14.0);
+                if ui.button(egui::RichText::new("  Entendi e aceito  ").size(18.0)).clicked() {
+                    self.config.accepted = true;
+                    self.save_config();
+                }
+            });
+            return;
+        }
         if let Some(rx) = &self.picking
             && let Ok((what, path)) = rx.try_recv()
         {
@@ -930,7 +973,7 @@ impl eframe::App for Hub {
 
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Port Hub");
+                ui.heading("Build Hub");
                 ui.separator();
                 for (page, name) in [(Page::Ports, "Builds"), (Page::Neural, "Renderização neural"), (Page::Saves, "Saves"), (Page::Performance, "Desempenho"), (Page::Pc, "PC")] {
                     ui.selectable_value(&mut self.page, page, name);

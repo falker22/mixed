@@ -1,10 +1,21 @@
-# Port Hub
+# Build Hub
 
 Uma janela só para as builds de PC feitas sobre o larp: 28 builds conhecidas, separadas em **AMD** e **NVIDIA**, e qualquer outra que você adicionar pela pasta.
 
 Todas as builds da lista publicam o código-fonte sob a GPL no GitHub, não distribuem programa sem o código e não mandam baixar de fora do GitHub (conferido em dezembro de 2026). Isso não garante que cada uma seja boa: só que não há sinal de golpe.
 
-O Port Hub não traz nada do jogo, de nenhuma build nem da NVIDIA. Ele baixa cada build da página oficial no GitHub e confere o SHA-256 publicado. Os arquivos da NVIDIA ele não baixa: só confere a assinatura de um arquivo que você já tem.
+O Build Hub não traz nada do jogo, de nenhuma build nem da NVIDIA. Ele baixa cada build da página oficial no GitHub e confere o SHA-256 publicado. Os arquivos da NVIDIA ele não baixa: só confere a assinatura de um arquivo que você já tem.
+
+## Aviso
+
+- O Build Hub não é dono de nenhuma das builds da lista. Cada uma é do seu próprio autor; o hub só baixa da página oficial dela no GitHub.
+- **Não temos nenhuma responsabilidade pelas builds**: nem pelo que fazem no seu PC, nem por travamentos, perda de save, arquivos estragados ou qualquer outro problema.
+- **Nem todas as builds foram testadas.** Só as marcadas "testada" (VODKA, Whiskey, Sherex AMD e Clancy) foram usadas num PC de verdade, uma RX 9070 XT. As outras entraram na lista pela leitura do código e da página delas.
+- Conferimos que cada build publica o código-fonte e não manda baixar de fora do GitHub, mas isso não garante que ela seja segura nem que funcione.
+- O hub não traz nenhum arquivo do jogo nem da NVIDIA: você precisa da sua própria cópia do jogo.
+- Faça backup dos seus saves antes de testar uma build nova.
+
+**Use por sua conta e risco.** Esse aviso aparece na primeira vez que o hub abre e só some depois de "Entendi e aceito"; ele continua no topo da página Builds.
 
 ## Páginas
 
@@ -18,9 +29,9 @@ O Port Hub não traz nada do jogo, de nenhuma build nem da NVIDIA. Ele baixa cad
 
 ## Onde ficam as coisas
 
-- `porthub.ini`, ao lado do `PortHub.exe`: as pastas das builds.
-- `PortHub-dados\backups`: os backups de saves.
-- `PortHub-dados\downloads`: o instalador do NeuralHub.
+- `buildhub.ini`, ao lado do `BuildHub.exe`: as pastas das builds.
+- `BuildHub-dados\backups`: os backups de saves.
+- `BuildHub-dados\downloads`: o instalador do NeuralHub.
 
 ## Por que o `Dxgi = false`
 

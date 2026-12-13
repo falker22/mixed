@@ -16,7 +16,9 @@ use crate::ports::Port;
 use crate::util::Progress;
 
 /// What the hub writes in a folder it installed a port in: the release's tag.
-pub const MARK: &str = "porthub-installed.txt";
+pub const MARK: &str = "buildhub-installed.txt";
+/// The same, from the first test versions (called Port Hub).
+const OLD_MARK: &str = "porthub-installed.txt";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -130,7 +132,7 @@ pub fn install(release: &Release, dir: &Path, progress: &Progress) -> Result<Pat
     std::fs::create_dir_all(dir).with_context(|| format!("criando {}", dir.display()))?;
     say(format!("{}: conferindo o SHA-256 publicado", release.asset));
     let expected = release.expected_sha()?;
-    let zip = dir.join(format!(".porthub-{}", release.asset));
+    let zip = dir.join(format!(".buildhub-{}", release.asset));
     let result = (|| -> Result<()> {
         clancy_net::download(&release.url, &zip, |done, total| {
             let total = total.unwrap_or(release.size).max(1);
@@ -158,7 +160,7 @@ pub fn install(release: &Release, dir: &Path, progress: &Progress) -> Result<Pat
 
 /// The tag the hub installed in `dir`, if it did.
 pub fn installed_tag(dir: &Path) -> Option<String> {
-    std::fs::read_to_string(dir.join(MARK)).ok()?.lines().next().map(str::to_owned).filter(|t| !t.is_empty())
+    [MARK, OLD_MARK].iter().find_map(|m| std::fs::read_to_string(dir.join(m)).ok())?.lines().next().map(str::to_owned).filter(|t| !t.is_empty())
 }
 
 #[cfg(test)]

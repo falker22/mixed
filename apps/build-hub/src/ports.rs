@@ -242,6 +242,13 @@ pub const PORTS: [Port; 28] = [
         "PC fraco: NVIDIA GTX 10 (Pascal), em francês."),
 ];
 
+/// The builds played on a real PC while the hub was made (an RX 9070 XT, December 2026).
+const TESTED: [&str; 4] = ["vodka", "whiskey", "sherex", "clancy"];
+
+pub fn tested(port: &Port) -> bool {
+    TESTED.contains(&port.id)
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn by_id(id: &str) -> Option<&'static Port> {
     PORTS.iter().find(|p| p.id == id)

@@ -188,7 +188,7 @@ impl Hub {
                 self.save_config();
             }
             Pick::Custom => {
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Port").to_owned();
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Build").to_owned();
                 self.config.custom.insert(name, path);
                 self.save_config();
             }
@@ -248,7 +248,7 @@ impl Hub {
 
     fn page_ports(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui.button("🔍 Procurar ports instalados").on_hover_text("Área de Trabalho, Downloads, Documentos e C:\\Games").clicked() {
+            if ui.button("🔍 Procurar builds instaladas").on_hover_text("Área de Trabalho, Downloads, Documentos e C:\\Games").clicked() {
                 let found = ports::scan();
                 let mut added = 0;
                 for dir in found {
@@ -262,17 +262,17 @@ impl Hub {
                             self.config.ports.insert(p.id.to_owned(), dir);
                         }
                         _ => {
-                            let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("Port").to_owned();
+                            let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("Build").to_owned();
                             self.config.custom.insert(name, dir);
                         }
                     }
                     added += 1;
                 }
                 self.save_config();
-                self.say(true, format!("Procura terminada: {added} port(s) novo(s) na lista."));
+                self.say(true, format!("Procura terminada: {added} build(s) nova(s) na lista."));
             }
-            if ui.button("➕ Adicionar port pela pasta").clicked() {
-                self.pick(Pick::Custom, "A pasta do port (onde estão o launcher e o jogo)");
+            if ui.button("➕ Adicionar build pela pasta").clicked() {
+                self.pick(Pick::Custom, "A pasta da build (onde estão o launcher e o jogo)");
             }
             if ui.button("⟳ Ver versões novas").clicked() {
                 let latest = self.latest.clone();
@@ -291,47 +291,20 @@ impl Hub {
             }
         });
         ui.add_space(6.0);
-        for port in &PORTS {
-            let folder = self.config.ports.get(port.id).cloned();
-            let latest = self.latest.lock().ok().and_then(|l| l.get(port.id).cloned());
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.heading(port.name);
-                    link(ui, "GitHub", &format!("https://github.com/{}", port.repo));
-                });
-                ui.label(egui::RichText::new(port.amd).weak());
-                match &folder {
-                    Some(dir) => {
-                        let place = Place::known(port, dir.clone());
-                        self.place_lines(ui, &place, latest.as_ref());
-                    }
-                    None => {
-                        ui.label("Não está na lista.");
-                    }
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Escolher pasta…").on_hover_text("Uma instalação que você já tem").clicked() {
-                        self.pick(Pick::Folder(port.id), &format!("A pasta do {}", port.name));
-                    }
-                    if let Some(Ok(rel)) = &latest
-                        && ui.button(format!("⬇ Instalar {} numa pasta nova…", rel.tag)).on_hover_text(format!("{}: baixa do GitHub e confere o SHA-256", rel.asset)).clicked()
-                    {
-                        self.pick(Pick::Install(rel.clone(), port.id), &format!("Uma pasta NOVA e vazia para o {} {}", port.name, rel.tag));
-                    }
-                    if folder.is_some() && ui.button("Tirar da lista").clicked() {
-                        self.config.ports.remove(port.id);
-                        self.save_config();
-                    }
-                });
-            });
-        }
+        let installed: Vec<&'static ports::Port> = PORTS.iter().filter(|p| self.config.ports.contains_key(p.id)).collect();
+        let missing: Vec<&'static ports::Port> = PORTS.iter().filter(|p| !self.config.ports.contains_key(p.id)).collect();
         let customs: Vec<(String, PathBuf)> = self.config.custom.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        if !installed.is_empty() || !customs.is_empty() {
+            ui.heading("Instaladas neste PC");
+        }
+        for port in installed {
+            self.known_card(ui, port);
+        }
         for (name, dir) in customs {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.heading(&name);
-                ui.label(egui::RichText::new("Adicionado pela pasta. O hub não baixa este port: atualize pelo launcher dele.").weak());
+                ui.label(egui::RichText::new("Adicionada pela pasta. O hub não baixa esta build: atualize pelo launcher dela.").weak());
                 let place = Place::custom(name.clone(), dir);
                 self.place_lines(ui, &place, None);
                 if ui.button("Tirar da lista").clicked() {
@@ -340,15 +313,67 @@ impl Hub {
                 }
             });
         }
+        if !missing.is_empty() {
+            ui.add_space(10.0);
+            ui.heading("Não instaladas");
+        }
+        for port in missing {
+            self.known_card(ui, port);
+        }
     }
 
-    /// A port's folder, version, AMDNR and buttons.
+    /// The card of a build the hub knows: its folder when it is installed, the newest version,
+    /// and the buttons.
+    fn known_card(&mut self, ui: &mut egui::Ui, port: &'static ports::Port) {
+        let folder = self.config.ports.get(port.id).cloned();
+        let latest = self.latest.lock().ok().and_then(|l| l.get(port.id).cloned());
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.heading(port.name);
+                link(ui, "GitHub", &format!("https://github.com/{}", port.repo));
+            });
+            ui.label(egui::RichText::new(port.amd).weak());
+            match &folder {
+                Some(dir) => {
+                    let place = Place::known(port, dir.clone());
+                    self.place_lines(ui, &place, latest.as_ref());
+                }
+                None => {
+                    if let Some(Ok(rel)) = &latest {
+                        ui.label(format!("Versão mais nova: {}", rel.tag));
+                    } else if let Some(Err(e)) = &latest {
+                        ui.colored_label(egui::Color32::from_rgb(220, 90, 80), e);
+                    }
+                }
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Escolher pasta…").on_hover_text("Uma instalação que você já tem").clicked() {
+                    self.pick(Pick::Folder(port.id), &format!("A pasta do {}", port.name));
+                }
+                if let Some(Ok(rel)) = &latest
+                    && ui.button(format!("⬇ Baixar {} numa pasta nova…", rel.tag)).on_hover_text(format!("{}: baixa do GitHub e confere o SHA-256", rel.asset)).clicked()
+                {
+                    self.pick(Pick::Install(rel.clone(), port.id), &format!("Uma pasta NOVA e vazia para o {} {}", port.name, rel.tag));
+                }
+                if latest.is_none() && folder.is_none() {
+                    ui.label(egui::RichText::new("Clique em \"Ver versões novas\" para poder baixar.").weak());
+                }
+                if folder.is_some() && ui.button("Tirar da lista").clicked() {
+                    self.config.ports.remove(port.id);
+                    self.save_config();
+                }
+            });
+        });
+    }
+
+    /// A build's folder, version and buttons.
     fn place_lines(&mut self, ui: &mut egui::Ui, place: &Place, latest: Option<&Result<releases::Release, String>>) {
         ui.label(format!("Pasta: {}", place.root.display()));
         if let Some(tag) = releases::installed_tag(&place.root) {
             let newer = latest.and_then(|l| l.as_ref().ok()).filter(|r| r.tag != tag);
             match newer {
-                Some(r) => ui.colored_label(egui::Color32::from_rgb(230, 170, 40), format!("Instalado pelo hub: {tag}. Versão nova: {} (atualize pelo launcher do port).", r.tag)),
+                Some(r) => ui.colored_label(egui::Color32::from_rgb(230, 170, 40), format!("Instalado pelo hub: {tag}. Versão nova: {} (atualize pelo launcher da build).", r.tag)),
                 None => ui.label(format!("Instalado pelo hub: {tag}")),
             };
         }
@@ -368,39 +393,53 @@ impl Hub {
             (None, _) => {
                 ui.colored_label(egui::Color32::from_rgb(220, 90, 80), "Jogo não encontrado nessa pasta (vodka.exe, whiskey.exe, clancy.exe…).");
             }
-            (Some(_), None) => {
-                ui.label("AMDNR: não instalado.");
+            // An OptiScaler that tells the game the card is NVIDIA's: AMD cards hang in VODKA
+            // and its forks. Said here only when it is so; the hub sets it back when it opens
+            // the build.
+            (Some(_), Some(v)) if !v.eq_ignore_ascii_case("false") => {
+                ui.colored_label(egui::Color32::from_rgb(220, 90, 80), format!("O OptiScaler/AMDNR desta pasta está com Dxgi = {v}: o jogo vê uma placa NVIDIA e uma AMD trava. O hub corrige ao abrir."));
             }
-            (Some(_), Some(v)) if v.eq_ignore_ascii_case("false") => {
-                ui.colored_label(egui::Color32::from_rgb(90, 190, 110), "AMDNR: instalado, Dxgi = false ✔");
-            }
-            (Some(_), Some(v)) => {
-                ui.colored_label(egui::Color32::from_rgb(220, 90, 80), format!("AMDNR: instalado com Dxgi = {v}. O jogo vê uma placa NVIDIA e a AMD trava. O hub corrige ao abrir."));
-            }
+            _ => {}
         }
         ui.horizontal(|ui| {
-            if ui.button("▶ Abrir").on_hover_text("Confere o Dxgi do AMDNR e abre o launcher do port").clicked() {
+            if ui.button("▶ Abrir").on_hover_text("Abre o launcher da build").clicked() {
                 self.launch(place);
             }
             if ui.button("📁 Pasta").clicked() {
                 open(&place.root.to_string_lossy());
             }
-            let Some(dir) = game_dir.clone() else { return };
-            let has_dxgi = dir.join("dxgi.dll").is_file();
-            if !has_dxgi && place.port.is_some_and(|p| p.id != "clancy" && p.id != "aura") && ui.button("Instalar AMDNR").on_hover_text("Da release oficial (3zwr1), com SHA-256 conferido e Dxgi = false").clicked() {
-                self.run("Instalando o AMDNR", move |p| amdnr::install(&dir, p));
-            } else if has_dxgi {
-                if dxgi_of(&dir).is_some_and(|v| !v.eq_ignore_ascii_case("false")) && ui.button("Corrigir Dxgi = false").clicked() {
-                    match fix_dxgi(&dir) {
-                        Ok(_) => self.say(true, format!("{}: Dxgi = false salvo.", place.name)),
-                        Err(e) => self.say(false, format!("{}: {e}", place.name)),
-                    }
+        });
+    }
+
+    /// A build's AMDNR on the neural rendering page: its state and the buttons.
+    fn amdnr_row(&mut self, ui: &mut egui::Ui, place: &Place) {
+        let Some(dir) = place.game_dir() else { return };
+        let state = dxgi_of(&dir);
+        ui.horizontal(|ui| {
+            match state.as_deref() {
+                None => ui.label(format!("• {}: sem AMDNR", place.name)),
+                Some(v) if v.eq_ignore_ascii_case("false") => ui.colored_label(egui::Color32::from_rgb(90, 190, 110), format!("• {}: AMDNR ok (Dxgi = false)", place.name)),
+                Some(v) => ui.colored_label(egui::Color32::from_rgb(220, 90, 80), format!("• {}: AMDNR com Dxgi = {v}", place.name)),
+            };
+            if state.is_none() {
+                if place.port.is_some_and(|p| p.id != "clancy" && p.id != "aura") && ui.small_button("Instalar AMDNR").on_hover_text("Da release oficial (3zwr1), com SHA-256 conferido e Dxgi = false").clicked() {
+                    self.run("Instalando o AMDNR", move |p| amdnr::install(&dir, p));
                 }
-                if amdnr::state(&dir).manifest.version.is_some() && ui.button("Remover AMDNR").clicked() {
-                    match amdnr::remove(&dir) {
-                        Ok(r) => self.say(true, format!("AMDNR removido: {} arquivos; mantidos (alterados): {}", r.removed.len(), r.kept.join(", "))),
-                        Err(e) => self.say(false, format!("{e:#}")),
-                    }
+                if place.port.is_some_and(|p| p.id == "clancy") {
+                    ui.label(egui::RichText::new("(no Clancy, instale pela página Mods do launcher dele)").weak());
+                }
+                return;
+            }
+            if state.as_deref().is_some_and(|v| !v.eq_ignore_ascii_case("false")) && ui.small_button("Corrigir Dxgi = false").clicked() {
+                match fix_dxgi(&dir) {
+                    Ok(_) => self.say(true, format!("{}: Dxgi = false salvo.", place.name)),
+                    Err(e) => self.say(false, format!("{}: {e}", place.name)),
+                }
+            }
+            if amdnr::state(&dir).manifest.version.is_some() && ui.small_button("Remover AMDNR").clicked() {
+                match amdnr::remove(&dir) {
+                    Ok(r) => self.say(true, format!("AMDNR removido: {} arquivos; mantidos (alterados): {}", r.removed.len(), r.kept.join(", "))),
+                    Err(e) => self.say(false, format!("{e:#}")),
                 }
             }
         });
@@ -412,18 +451,13 @@ impl Hub {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.heading("1. AMDNR ao lado do jogo, com Dxgi = false");
-            ui.label("Na página Ports, use \"Instalar AMDNR\" em cada port. Com Dxgi = true, VODKA e Whiskey travam a placa AMD.");
-            for place in self.places() {
-                let state = place.game_dir().as_deref().and_then(dxgi_of);
-                ui.label(format!(
-                    "• {}: {}",
-                    place.name,
-                    match state.as_deref() {
-                        None => "sem AMDNR".to_owned(),
-                        Some(v) if v.eq_ignore_ascii_case("false") => "AMDNR ok (Dxgi = false)".to_owned(),
-                        Some(v) => format!("AMDNR com Dxgi = {v}: corrija na página Ports"),
-                    }
-                ));
+            ui.label("Com Dxgi = true, o jogo vê uma placa NVIDIA, e a VODKA e as builds feitas sobre ela travam a placa AMD. O hub instala com Dxgi = false e confere de novo sempre que abre uma build.");
+            let places = self.places();
+            if places.is_empty() {
+                ui.label("Nenhuma build na lista: adicione na página Builds.");
+            }
+            for place in &places {
+                self.amdnr_row(ui, place);
             }
         });
         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -494,14 +528,14 @@ impl Hub {
                 all.push((place.name.clone(), s));
             }
         }
-        ui.label("Cada port guarda o save numa pasta própria. Aqui dá para fazer backup, copiar o progresso de um para outro, ou deixar todos com o mesmo save.");
+        ui.label("Cada build guarda o save numa pasta própria. Aqui dá para fazer backup, copiar o progresso de um para outro, ou deixar todos com o mesmo save.");
         ui.horizontal(|ui| {
             if ui.button("📁 Pasta dos backups").clicked() {
                 let _ = std::fs::create_dir_all(&backups);
                 open(&backups.to_string_lossy());
             }
             if all.len() >= 2
-                && ui.button("🔗 Unificar saves").on_hover_text("O save mudado por último vai para todos os outros ports; o de cada um fica antes num backup").clicked()
+                && ui.button("🔗 Unificar saves").on_hover_text("O save mudado por último vai para todas as outras builds; o de cada um fica antes num backup").clicked()
             {
                 let saves = all.clone();
                 let to = backups.clone();
@@ -511,7 +545,7 @@ impl Hub {
         ui.label(egui::RichText::new("Feche todos os jogos antes de copiar ou unificar.").weak());
         ui.add_space(6.0);
         if all.is_empty() {
-            ui.label("Nenhum save encontrado nos ports da lista (eles aparecem depois da primeira vez que você joga).");
+            ui.label("Nenhum save encontrado nas builds da lista (eles aparecem depois da primeira vez que você joga).");
             return;
         }
         egui::Grid::new("saves").striped(true).show(ui, |ui| {
@@ -558,17 +592,17 @@ impl Hub {
             if ui.button("⟳ Ler os logs de novo").clicked() {
                 self.read_runs();
             }
-            ui.label(egui::RichText::new("A última vez que cada port rodou, só o tempo no mundo do jogo (menus e carregamento ficam de fora).").weak());
+            ui.label(egui::RichText::new("A última vez que cada build rodou, só o tempo no mundo do jogo (menus e carregamento ficam de fora).").weak());
         });
         if !self.heavy.is_empty() {
             ui.colored_label(
                 egui::Color32::from_rgb(230, 170, 40),
-                format!("Abertos agora: {}. Navegador com stream pesa no processador; para comparar ports, feche antes de testar.", self.heavy.join(", ")),
+                format!("Abertos agora: {}. Navegador com stream pesa no processador; para comparar builds, feche antes de testar.", self.heavy.join(", ")),
             );
         }
         ui.add_space(6.0);
         egui::Grid::new("runs").striped(true).min_col_width(70.0).show(ui, |ui| {
-            for h in ["Port", "Placa vista pelo jogo", "Minutos", "FPS médio", "10% piores", "Travadas > 250 ms", "Pior", ""] {
+            for h in ["Build", "Placa vista pelo jogo", "Minutos", "FPS médio", "10% piores", "Travadas > 250 ms", "Pior", ""] {
                 ui.strong(h);
             }
             ui.end_row();
@@ -577,7 +611,7 @@ impl Hub {
                 ui.label(name);
                 let card = run.card.clone().unwrap_or_else(|| "—".to_owned());
                 if run.sees_nvidia() {
-                    ui.colored_label(egui::Color32::from_rgb(220, 90, 80), format!("{card} ⚠")).on_hover_text("Numa placa AMD, isso é o disfarce do AMDNR (Dxgi = true). Corrija na página Ports.");
+                    ui.colored_label(egui::Color32::from_rgb(220, 90, 80), format!("{card} ⚠")).on_hover_text("Numa placa AMD, isso é o disfarce do AMDNR (Dxgi = true). Corrija na página Renderização neural.");
                 } else {
                     ui.label(card);
                 }
@@ -610,11 +644,11 @@ impl Hub {
         let amd_pc = cards.iter().any(|(n, _)| n.to_ascii_uppercase().contains("RADEON") || n.to_ascii_uppercase().contains("AMD"));
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.heading("Qual port usar neste PC?");
+            ui.heading("Qual build usar neste PC?");
             ui.label(format!("Placa: {name}{}", if vram > 0.0 { format!(" ({vram:.0} GB)") } else { String::new() }));
             let (ports, notes) = advice::for_card(card, vram);
             if ports.is_empty() {
-                ui.label("Nenhum port da lista diz suportar esta placa.");
+                ui.label("Nenhuma build da lista diz suportar esta placa.");
             }
             for (i, (port, why)) in ports.iter().enumerate() {
                 let line = format!("{}. {port}: {why}", i + 1);
@@ -633,7 +667,7 @@ impl Hub {
                     ui.label(egui::RichText::new("Compare com as mesmas configurações e na mesma cena; com navegador ou stream aberto, os números caem.").weak());
                 }
                 None => {
-                    ui.label(egui::RichText::new("Jogue uns 5 minutos em cada port que quiser comparar: o hub lê os logs e mostra qual rodou melhor aqui.").weak());
+                    ui.label(egui::RichText::new("Jogue uns 5 minutos em cada build que quiser comparar: o hub lê os logs e mostra qual rodou melhor aqui.").weak());
                 }
             }
         });
@@ -649,14 +683,14 @@ impl Hub {
                 Some(mb) => {
                     ui.colored_label(
                         egui::Color32::from_rgb(230, 170, 40),
-                        format!("Pouco para os ports: o jogo para de guardar shaders e trava de 1 a 3 segundos. Coloque um arquivo de paginação fixo de {mb} MB (inicial e máximo iguais), num SSD ou NVMe, e reinicie o PC."),
+                        format!("Pouco para as builds: o jogo para de guardar shaders e trava de 1 a 3 segundos. Coloque um arquivo de paginação fixo de {mb} MB (inicial e máximo iguais), num SSD ou NVMe, e reinicie o PC."),
                     );
                     if ui.button("Abrir a configuração de memória virtual").on_hover_text("Avançado → Memória virtual → Alterar").clicked() {
                         let _ = std::process::Command::new("SystemPropertiesPerformance.exe").spawn();
                     }
                 }
                 None => {
-                    ui.colored_label(egui::Color32::from_rgb(90, 190, 110), "OK: há folga de memória para os ports.");
+                    ui.colored_label(egui::Color32::from_rgb(90, 190, 110), "OK: há folga de memória para as builds.");
                 }
             }
         });
@@ -665,7 +699,7 @@ impl Hub {
             ui.heading("Antes de jogar ou testar");
             ui.label("• Feche o navegador (principalmente streams), o OBS e launchers que não estiver usando.");
             ui.label("• No AMD Adrenalin, deixe Desempenho → Ajuste em Padrão: o \"Favor Efficiency\" ou undervolt podem travar a placa.");
-            ui.label("• Use o mesmo save e a mesma cena para comparar ports (página Saves).");
+            ui.label("• Use o mesmo save e a mesma cena para comparar builds (página Saves).");
             if ui.button("Ver programas abertos agora").clicked() {
                 self.heavy = pc::heavy_running();
                 let msg = if self.heavy.is_empty() { "Nenhum programa pesado da lista aberto.".to_owned() } else { format!("Abertos: {}", self.heavy.join(", ")) };
@@ -730,7 +764,7 @@ impl eframe::App for Hub {
             ui.horizontal(|ui| {
                 ui.heading("Port Hub");
                 ui.separator();
-                for (page, name) in [(Page::Ports, "Ports"), (Page::Neural, "Renderização neural"), (Page::Saves, "Saves"), (Page::Performance, "Desempenho"), (Page::Pc, "PC")] {
+                for (page, name) in [(Page::Ports, "Builds"), (Page::Neural, "Renderização neural"), (Page::Saves, "Saves"), (Page::Performance, "Desempenho"), (Page::Pc, "PC")] {
                     ui.selectable_value(&mut self.page, page, name);
                 }
             });

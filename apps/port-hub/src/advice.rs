@@ -76,7 +76,7 @@ pub fn for_card(card: Card, vram_gb: f64) -> (Vec<(&'static str, &'static str)>,
             ("Whiskey", "baseado na VODKA 0.7.0"),
         ],
         Card::AmdOld => {
-            notes.push("RX 5000, RX 580 e Vega não rodam nos ports desta lista (eles pedem RX 6000 ou mais nova).".to_owned());
+            notes.push("RX 5000, RX 580 e Vega não rodam nas builds desta lista (elas pedem RX 6000 ou mais nova).".to_owned());
             vec![]
         }
         Card::AmdIntegrated => {
@@ -90,15 +90,15 @@ pub fn for_card(card: Card, vram_gb: f64) -> (Vec<(&'static str, &'static str)>,
         ],
         Card::NvidiaGtx16 => vec![("AURA (NVIDIA GTX 16)", "feito para GTX 16: 20 fps estáveis, ray tracing por software")],
         Card::NvidiaOld => {
-            notes.push("NVIDIA anterior à GTX 16: nenhum port desta lista diz suportar.".to_owned());
+            notes.push("NVIDIA anterior à GTX 16: nenhuma build desta lista diz suportar.".to_owned());
             vec![]
         }
         Card::IntelArc => {
-            notes.push("Intel Arc: nenhum port foi testado. O Clancy tem geração de quadros XeSS 3× e 4× nas placas Intel.".to_owned());
+            notes.push("Intel Arc: nenhuma build foi testada. O Clancy tem geração de quadros XeSS 3× e 4× nas placas Intel.".to_owned());
             vec![("Clancy", "o único com recursos próprios para Intel Arc")]
         }
         Card::IntelIntegrated => {
-            notes.push("Vídeo integrado Intel: os ports não rodam de forma jogável.".to_owned());
+            notes.push("Vídeo integrado Intel: as builds não rodam de forma jogável.".to_owned());
             vec![]
         }
         Card::Unknown => vec![],

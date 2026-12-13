@@ -84,7 +84,7 @@ pub const PORTS: [Port; 7] = [
         launchers: &["vodka-launcher.exe"],
         games: &["vodka.exe"],
         app_dirs: &["app.skuza.vodka"],
-        amd: "Suporte a AMD desde a 0.7.0 (experimental). Com o AMDNR, use Dxgi = false.",
+        amd: "Suporte a AMD desde a 0.7.0 (experimental).",
     },
     Port {
         id: "whiskey",
@@ -95,7 +95,7 @@ pub const PORTS: [Port; 7] = [
         launchers: &["whiskey-launcher.exe"],
         games: &["whiskey.exe", "vodka.exe"],
         app_dirs: &["app.whiskey.launcher"],
-        amd: "Baseado na VODKA 0.7.0; roda em AMD. Com o AMDNR, use Dxgi = false.",
+        amd: "Baseado na VODKA 0.7.0; roda em AMD e é otimizado para NVIDIA RTX.",
     },
     Port {
         id: "sherex",
@@ -106,7 +106,7 @@ pub const PORTS: [Port; 7] = [
         launchers: &["sherex-launcher.exe"],
         games: &["vodka.exe"],
         app_dirs: &["sherex-amd", "app.sherex.amd"],
-        amd: "Feito para AMD. Com o AMDNR, use Dxgi = false.",
+        amd: "Feito para AMD (testado numa RX 6600).",
     },
     Port {
         id: "clancy",
@@ -117,7 +117,7 @@ pub const PORTS: [Port; 7] = [
         launchers: &["Clancy Launcher.exe"],
         games: &["clancy.exe"],
         app_dirs: &[],
-        amd: "Roda em AMD. O launcher dele instala o AMDNR na página Mods.",
+        amd: "Roda em AMD, NVIDIA e Intel Arc.",
     },
     Port {
         id: "san",

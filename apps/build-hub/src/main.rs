@@ -83,6 +83,12 @@ struct Hub {
     copy_from: usize,
     copy_to: usize,
     heavy: Vec<&'static str>,
+    /// Programs of [`pc::HEAVY`] the person unticked: not closed by "Fechar os marcados".
+    keep: std::collections::BTreeSet<&'static str>,
+    /// Programs the hub asked to close: still open a few seconds later, they get "Forçar".
+    asked: std::collections::BTreeSet<&'static str>,
+    /// When to look at the running programs again, after asking some to close.
+    rescan_at: Option<std::time::Instant>,
     /// The make whose builds the first page lists.
     brand: Gpu,
     /// The PC the first page's filter recommends for: card, video memory and RAM in GB.
@@ -155,6 +161,9 @@ impl Hub {
             copy_from: 0,
             copy_to: 1,
             heavy: Vec::new(),
+            keep: Default::default(),
+            asked: Default::default(),
+            rescan_at: None,
             brand: Gpu::Amd,
             pick_card: advice::Card::Unknown,
             pick_vram: 8.0,
@@ -892,10 +901,73 @@ impl Hub {
             ui.label("• Feche o navegador (principalmente streams), o OBS e launchers que não estiver usando.");
             ui.label("• No AMD Adrenalin, deixe Desempenho → Ajuste em Padrão: o \"Favor Efficiency\" ou undervolt podem travar a placa.");
             ui.label("• Use o mesmo save e a mesma cena para comparar builds (página Saves).");
-            if ui.button("Ver programas abertos agora").clicked() {
-                self.heavy = pc::heavy_running();
-                let msg = if self.heavy.is_empty() { "Nenhum programa pesado da lista aberto.".to_owned() } else { format!("Abertos: {}", self.heavy.join(", ")) };
-                self.say(true, msg);
+        });
+        self.open_programs(ui);
+    }
+}
+
+impl Hub {
+    /// The programs of [`pc::HEAVY`] running now, each with a box and a button to close it.
+    fn open_programs(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.heading("Programas abertos");
+                if ui.button("⟳ Ver de novo").clicked() {
+                    self.heavy = pc::heavy_running();
+                    self.asked.retain(|p| self.heavy.contains(p));
+                }
+            });
+            ui.label(egui::RichText::new(
+                "Só programas que pesam no jogo (navegadores, OBS, Discord, launchers…). Nada do Windows nem do driver da placa entra nesta lista.",
+            ).weak());
+            if self.heavy.is_empty() {
+                ui.label("Nenhum desses programas está aberto agora.");
+                return;
+            }
+            ui.colored_label(
+                egui::Color32::from_rgb(230, 170, 40),
+                "Salve o que estiver fazendo antes: fechar o navegador fecha todas as abas, e o que não foi salvo pode se perder.",
+            );
+            let heavy = self.heavy.clone();
+            let mut close: Vec<(&'static str, bool)> = Vec::new();
+            egui::Grid::new("abertos").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+                for name in &heavy {
+                    let mut marked = !self.keep.contains(name);
+                    if ui.checkbox(&mut marked, *name).changed() {
+                        if marked {
+                            self.keep.remove(name);
+                        } else {
+                            self.keep.insert(name);
+                        }
+                    }
+                    if ui.button("Fechar").on_hover_text("Pede para o programa fechar, como clicar no X").clicked() {
+                        close.push((name, false));
+                    }
+                    if self.asked.contains(name) {
+                        if ui.button("Forçar").on_hover_text("Ainda aberto: encerra na hora, sem salvar").clicked() {
+                            close.push((name, true));
+                        }
+                    } else {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.add_space(4.0);
+            let marked: Vec<&'static str> = heavy.iter().copied().filter(|n| !self.keep.contains(n)).collect();
+            if ui.add_enabled(!marked.is_empty(), egui::Button::new(format!("Fechar os marcados ({})", marked.len()))).clicked() {
+                close.extend(marked.into_iter().map(|n| (n, false)));
+            }
+            for (name, force) in close {
+                match pc::close(name, force) {
+                    Ok(()) => {
+                        self.asked.insert(name);
+                        self.say(true, format!("{name}: {}", if force { "encerrado." } else { "pedido para fechar." }));
+                    }
+                    Err(e) => self.say(false, format!("{name}: não deu para fechar ({e})")),
+                }
+                self.rescan_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
             }
         });
     }
@@ -967,7 +1039,14 @@ impl eframe::App for Hub {
             }
             self.read_runs();
         }
-        if self.task.is_some() || self.picking.is_some() {
+        if let Some(at) = self.rescan_at
+            && std::time::Instant::now() >= at
+        {
+            self.rescan_at = None;
+            self.heavy = pc::heavy_running();
+            self.asked.retain(|p| self.heavy.contains(p));
+        }
+        if self.task.is_some() || self.picking.is_some() || self.rescan_at.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
 

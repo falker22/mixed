@@ -25,7 +25,7 @@ O Build Hub não traz nada do jogo, de nenhuma build nem da NVIDIA. Ele baixa ca
 | **Renderização neural** | Instala, corrige e remove o AMDNR de cada build (com `Dxgi = false`), encontra o NeuralHub e baixa o instalador oficial dele (só com o SHA-256 publicado). Confere o `nvngx_dlssnr.dll` que você escolher: precisa da assinatura digital válida da NVIDIA e da versão 310.8 ou mais nova. Tem links opcionais para o DLSS, o Ray Reconstruction e a geração de quadros no TechPowerUp. |
 | **Saves** | Faz backup de cada save e copia o progresso de uma build para outra. Também tem o **Unificar saves**: o save mudado por último vai para as outras builds do mesmo formato, sempre com backup antes. O larp 1.3 e o AURA usam o formato `saves`; VODKA, forks e Clancy usam `storage`. |
 | **Desempenho** | **Qual build usar neste PC:** pela placa de vídeo e pelo que os logs mediram. Mostra a última vez que cada build rodou: placa vista pelo jogo, FPS médio, 10% piores e travadas. Avisa quando o jogo viu uma placa NVIDIA num PC AMD (o disfarce do AMDNR). |
-| **PC** | Confere o arquivo de paginação e mostra os programas pesados abertos (navegador, OBS). |
+| **PC** | Confere o arquivo de paginação, com o porquê e o passo a passo. Em **Programas abertos**, mostra os que pesam no jogo (navegadores, OBS, Discord, Spotify, Steam, Epic e outros launchers) e fecha cada um ou todos os marcados: primeiro pede para fechar, como clicar no X; se continuar aberto, aparece **Forçar**. Nada do Windows nem do driver da placa entra na lista. |
 
 ## Onde ficam as coisas
 

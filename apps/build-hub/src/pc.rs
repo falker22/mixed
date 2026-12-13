@@ -23,15 +23,51 @@ pub fn page_file_advice(ram_gb: f64, limit_gb: f64) -> Option<u64> {
     Some(((64.0 - ram_gb.round()).clamp(16.0, 48.0) as u64) * 1024)
 }
 
-/// Programs that weigh on a test when they run beside the game, by process name.
-pub const HEAVY: [(&str, &str); 6] = [
-    ("brave.exe", "Brave"),
-    ("chrome.exe", "Chrome"),
-    ("msedge.exe", "Edge"),
-    ("firefox.exe", "Firefox"),
-    ("opera.exe", "Opera"),
-    ("obs64.exe", "OBS"),
+/// Programs that weigh on a test when they run beside the game: (name shown, process names).
+/// Only these can be closed from the hub; nothing of Windows or of the card's driver is here.
+pub const HEAVY: [(&str, &[&str]); 16] = [
+    ("Brave", &["brave.exe"]),
+    ("Chrome", &["chrome.exe"]),
+    ("Edge", &["msedge.exe"]),
+    ("Firefox", &["firefox.exe"]),
+    ("Opera", &["opera.exe"]),
+    ("Opera GX", &["opera_gx.exe"]),
+    ("OBS", &["obs64.exe"]),
+    ("Discord", &["discord.exe"]),
+    ("Spotify", &["spotify.exe"]),
+    ("Steam", &["steam.exe", "steamwebhelper.exe"]),
+    ("Epic Games", &["epicgameslauncher.exe", "epicwebhelper.exe"]),
+    ("EA app", &["eadesktop.exe"]),
+    ("Ubisoft Connect", &["upc.exe", "ubisoftconnect.exe"]),
+    ("Battle.net", &["battle.net.exe"]),
+    ("Microsoft Teams", &["ms-teams.exe", "teams.exe"]),
+    ("WhatsApp", &["whatsapp.exe", "whatsapp.root.exe"]),
 ];
+
+fn exes_of(label: &str) -> &'static [&'static str] {
+    HEAVY.iter().find(|(l, _)| *l == label).map_or(&[][..], |(_, e)| e)
+}
+
+/// Closes a program of [`HEAVY`] by asking its windows to close (as clicking the X), so it can
+/// save first; `force` ends it at once, for one that did not close. Only names of the list.
+#[cfg(windows)]
+pub fn close(label: &str, force: bool) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    for exe in exes_of(label) {
+        let mut cmd = std::process::Command::new("taskkill.exe");
+        if force {
+            cmd.arg("/F");
+        }
+        cmd.args(["/T", "/IM", exe]).creation_flags(NO_WINDOW).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status()?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn close(_label: &str, _force: bool) -> std::io::Result<()> {
+    Err(std::io::Error::other("só no Windows"))
+}
 
 /// Which of [`HEAVY`] are running now.
 pub fn heavy_running() -> Vec<&'static str> {
@@ -49,8 +85,8 @@ pub fn heavy_running() -> Vec<&'static str> {
         while ok {
             let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
             let name = String::from_utf16_lossy(&e.szExeFile[..len]);
-            for (exe, label) in HEAVY {
-                if name.eq_ignore_ascii_case(exe) && !found.contains(&label) {
+            for (label, exes) in HEAVY {
+                if exes.iter().any(|exe| name.eq_ignore_ascii_case(exe)) && !found.contains(&label) {
                     found.push(label);
                 }
             }
@@ -64,6 +100,17 @@ pub fn heavy_running() -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_programs_of_the_list_can_be_closed() {
+        assert_eq!(exes_of("Steam"), ["steam.exe", "steamwebhelper.exe"]);
+        assert!(exes_of("explorer").is_empty() && exes_of("Windows").is_empty());
+        for (_, exes) in HEAVY {
+            for exe in exes {
+                assert!(exe.ends_with(".exe") && !["explorer.exe", "svchost.exe", "csrss.exe", "dwm.exe"].contains(exe));
+            }
+        }
+    }
 
     #[test]
     fn the_page_file_advice_matches_the_launcher_s() {

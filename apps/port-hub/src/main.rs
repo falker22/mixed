@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-use crate::ports::{PORTS, Place};
+use crate::ports::{Gpu, PORTS, Place};
 use crate::util::{Progress, ini_value, open, set_keys};
 
 fn main() -> eframe::Result<()> {
@@ -83,6 +83,25 @@ struct Hub {
     copy_from: usize,
     copy_to: usize,
     heavy: Vec<&'static str>,
+    /// The make whose builds the first page lists.
+    brand: Gpu,
+    /// The PC the first page's filter recommends for: card, video memory and RAM in GB.
+    pick_card: advice::Card,
+    pick_vram: f64,
+    pick_ram: f64,
+}
+
+/// 12345 as "12.345".
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The value of `Dxgi` in the `OptiScaler.ini` beside the game, when AMDNR (or another
@@ -126,9 +145,31 @@ impl Hub {
             copy_from: 0,
             copy_to: 1,
             heavy: Vec::new(),
+            brand: Gpu::Amd,
+            pick_card: advice::Card::Unknown,
+            pick_vram: 8.0,
+            pick_ram: 16.0,
         };
+        hub.use_this_pc();
         hub.read_runs();
         hub
+    }
+
+    /// Fills the first page's filter with this PC: its card, video memory and RAM.
+    fn use_this_pc(&mut self) {
+        if let Some((name, vram)) = advice::cards().first().cloned() {
+            self.pick_card = advice::classify(&name);
+            if vram > 0.0 {
+                self.pick_vram = vram.round();
+            }
+        }
+        let (ram, _) = pc::memory_gb();
+        if ram > 0.0 {
+            self.pick_ram = ram.round();
+        }
+        if let Some(b) = self.pick_card.brand() {
+            self.brand = b;
+        }
     }
 
     fn places(&self) -> Vec<Place> {
@@ -274,11 +315,12 @@ impl Hub {
             if ui.button("➕ Adicionar build pela pasta").clicked() {
                 self.pick(Pick::Custom, "A pasta da build (onde estão o launcher e o jogo)");
             }
-            if ui.button("⟳ Ver versões novas").clicked() {
+            if ui.button("⟳ Ver versões novas").on_hover_text("Das builds da lista abaixo (AMD ou NVIDIA)").clicked() {
                 let latest = self.latest.clone();
+                let brand = self.brand;
                 self.run("Perguntando ao GitHub", move |_| {
                     let mut said = Vec::new();
-                    for p in &PORTS {
+                    for p in PORTS.iter().filter(|p| p.gpu.listed_for(brand)) {
                         let r = releases::latest(p).map_err(|e| format!("{e:#}"));
                         said.push(match &r {
                             Ok(rel) => format!("{}: versão mais nova {}", p.name, rel.tag),
@@ -291,14 +333,30 @@ impl Hub {
             }
         });
         ui.add_space(6.0);
-        let installed: Vec<&'static ports::Port> = PORTS.iter().filter(|p| self.config.ports.contains_key(p.id)).collect();
-        let missing: Vec<&'static ports::Port> = PORTS.iter().filter(|p| !self.config.ports.contains_key(p.id)).collect();
+        let picks = self.filter_card(ui);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Builds para:").strong());
+            for (b, label) in [(Gpu::Amd, "  AMD Radeon  "), (Gpu::Nvidia, "  NVIDIA GeForce  ")] {
+                if ui.selectable_label(self.brand == b, egui::RichText::new(label).heading()).clicked() {
+                    self.brand = b;
+                }
+            }
+        });
+        ui.label(egui::RichText::new("As builds que rodam nas duas aparecem nas duas listas.").weak());
+        ui.add_space(4.0);
+        let brand = self.brand;
+        let rank = |p: &ports::Port| picks.iter().position(|n| *n == p.name).unwrap_or(usize::MAX);
+        let mut shown: Vec<&'static ports::Port> = PORTS.iter().filter(|p| p.gpu.listed_for(brand)).collect();
+        shown.sort_by_key(|p| rank(p));
+        let installed: Vec<&'static ports::Port> = shown.iter().copied().filter(|p| self.config.ports.contains_key(p.id)).collect();
+        let missing: Vec<&'static ports::Port> = shown.iter().copied().filter(|p| !self.config.ports.contains_key(p.id)).collect();
         let customs: Vec<(String, PathBuf)> = self.config.custom.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         if !installed.is_empty() || !customs.is_empty() {
             ui.heading("Instaladas neste PC");
         }
         for port in installed {
-            self.known_card(ui, port);
+            self.known_card(ui, port, rank(port));
         }
         for (name, dir) in customs {
             egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -318,22 +376,102 @@ impl Hub {
             ui.heading("Não instaladas");
         }
         for port in missing {
-            self.known_card(ui, port);
+            self.known_card(ui, port, rank(port));
         }
+    }
+
+    /// The filter at the top of the first page: the person says (or the hub reads) the PC, and
+    /// the builds recommended for it are listed. Returns their names, best first.
+    fn filter_card(&mut self, ui: &mut egui::Ui) -> Vec<&'static str> {
+        let mut picks = Vec::new();
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.heading("Qual build para o seu PC?");
+                if ui.button("Usar a deste PC").on_hover_text("Lê a placa, a memória de vídeo e a RAM deste computador").clicked() {
+                    self.use_this_pc();
+                }
+            });
+            ui.label(egui::RichText::new("Escolha a configuração (a de outro PC também serve) e veja as builds indicadas.").weak());
+            egui::Grid::new("filtro").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                ui.label("Placa de vídeo");
+                egui::ComboBox::from_id_salt("placa").width(320.0).selected_text(self.pick_card.label()).show_ui(ui, |ui| {
+                    for (card, label) in advice::CHOICES {
+                        if ui.selectable_value(&mut self.pick_card, card, label).clicked()
+                            && let Some(b) = card.brand()
+                        {
+                            self.brand = b;
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label("Memória de vídeo");
+                egui::ComboBox::from_id_salt("vram").selected_text(format!("{:.0} GB", self.pick_vram)).show_ui(ui, |ui| {
+                    for gb in [4.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0, 32.0] {
+                        ui.selectable_value(&mut self.pick_vram, gb, format!("{gb:.0} GB"));
+                    }
+                });
+                ui.end_row();
+                ui.label("RAM");
+                egui::ComboBox::from_id_salt("ram").selected_text(format!("{:.0} GB", self.pick_ram)).show_ui(ui, |ui| {
+                    for gb in [8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 64.0] {
+                        ui.selectable_value(&mut self.pick_ram, gb, format!("{gb:.0} GB"));
+                    }
+                });
+                ui.end_row();
+            });
+            let (list, notes) = advice::for_card(self.pick_card, self.pick_vram, self.pick_ram);
+            ui.add_space(4.0);
+            match list.first() {
+                Some((name, why)) => {
+                    ui.colored_label(egui::Color32::from_rgb(90, 190, 110), egui::RichText::new(format!("★ Recomendada: {name}")).heading());
+                    ui.label(*why);
+                }
+                None => {
+                    ui.label("Nenhuma build da lista diz suportar esta placa.");
+                }
+            }
+            if list.len() > 1 {
+                let rest: Vec<String> = list.iter().skip(1).map(|(n, _)| (*n).to_owned()).collect();
+                ui.label(format!("Também indicadas, nesta ordem: {}", rest.join(", ")));
+            }
+            for n in notes {
+                ui.colored_label(egui::Color32::from_rgb(230, 170, 40), n);
+            }
+            picks = list.iter().map(|(n, _)| *n).collect();
+        });
+        picks
     }
 
     /// The card of a build the hub knows: its folder when it is installed, the newest version,
     /// and the buttons.
-    fn known_card(&mut self, ui: &mut egui::Ui, port: &'static ports::Port) {
+    fn known_card(&mut self, ui: &mut egui::Ui, port: &'static ports::Port, rank: usize) {
         let folder = self.config.ports.get(port.id).cloned();
         let latest = self.latest.lock().ok().and_then(|l| l.get(port.id).cloned());
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.heading(port.name);
+                match rank {
+                    0 => {
+                        ui.colored_label(egui::Color32::from_rgb(90, 190, 110), "★ Recomendada");
+                    }
+                    usize::MAX => {}
+                    n => {
+                        ui.label(egui::RichText::new(format!("indicada nº {}", n + 1)).weak());
+                    }
+                }
+                if port.gpu == Gpu::Both {
+                    ui.label(egui::RichText::new("AMD e NVIDIA").weak());
+                }
                 link(ui, "GitHub", &format!("https://github.com/{}", port.repo));
+                if let Some(Ok(rel)) = &latest
+                    && rel.downloads > 0
+                {
+                    ui.label(format!("⬇ {} downloads", thousands(rel.downloads))).on_hover_text("Do pacote do Windows, todas as versões somadas (contado pelo GitHub)");
+                }
             });
-            ui.label(egui::RichText::new(port.amd).weak());
+            ui.label(egui::RichText::new(port.note).weak());
             match &folder {
                 Some(dir) => {
                     let place = Place::known(port, dir.clone());
@@ -646,7 +784,7 @@ impl Hub {
             ui.set_width(ui.available_width());
             ui.heading("Qual build usar neste PC?");
             ui.label(format!("Placa: {name}{}", if vram > 0.0 { format!(" ({vram:.0} GB)") } else { String::new() }));
-            let (ports, notes) = advice::for_card(card, vram);
+            let (ports, notes) = advice::for_card(card, vram, pc::memory_gb().0);
             if ports.is_empty() {
                 ui.label("Nenhuma build da lista diz suportar esta placa.");
             }

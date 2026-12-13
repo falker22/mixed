@@ -15,27 +15,52 @@ use std::path::{Path, PathBuf};
 
 use crate::util::env_dir;
 
+/// The cards a build is made for: the first page lists the builds of the card picked there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gpu {
+    Amd,
+    Nvidia,
+    /// Both: listed under AMD and under NVIDIA.
+    Both,
+}
+
+impl Gpu {
+    /// Whether a build for `self` is listed when `brand` is picked.
+    pub fn listed_for(self, brand: Gpu) -> bool {
+        self == Gpu::Both || self == brand
+    }
+}
+
 #[derive(Debug)]
 pub struct Port {
     pub id: &'static str,
     pub name: &'static str,
     /// `owner/name` on GitHub.
     pub repo: &'static str,
+    pub gpu: Gpu,
+    /// Whether a pre-release counts as a version (a build that publishes only test versions,
+    /// or LarpCity's AMD channel).
+    pub pre: bool,
     /// Whether a release asset's name is this port's Windows package.
     pub asset: fn(&str) -> bool,
     /// Whether a release's tag is this port's (one repository can publish two ports).
     pub tag: fn(&str) -> bool,
+    /// Its own launcher (or the script that starts it); the first found is opened.
     pub launchers: &'static [&'static str],
     /// The game program, beside which AMDNR's `dxgi.dll` goes.
     pub games: &'static [&'static str],
     /// Folder names under `%APPDATA%` and `%LOCALAPPDATA%` where it keeps data and logs.
     pub app_dirs: &'static [&'static str],
-    /// What the hub says about the port on an AMD card.
-    pub amd: &'static str,
+    /// What the hub says about the build: the cards it is for, what it is good at.
+    pub note: &'static str,
+}
+
+fn lower(name: &str) -> String {
+    name.to_ascii_lowercase()
 }
 
 fn clancy_asset(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    let lower = lower(name);
     lower.strip_prefix("clancy-").and_then(|r| r.strip_suffix(".zip")).is_some_and(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
@@ -48,110 +73,173 @@ fn whiskey_asset(name: &str) -> bool {
 }
 
 fn sherex_asset(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    let lower = lower(name);
     lower.starts_with("sherex-amd-") && lower.ends_with("-win64.zip")
 }
 
 fn san_asset(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    let lower = lower(name);
     lower.starts_with("san-amd-enhanced-") && lower.ends_with("-portable.zip")
+}
+
+fn aura_asset(name: &str) -> bool {
+    let lower = lower(name);
+    lower.starts_with("aura") && lower.ends_with(".zip") && !lower.contains("source")
+}
+
+/// A complete Windows package of a build whose exact file name the hub does not know: a zip
+/// that is not for Linux, not the source, not an update over an older folder, not symbols.
+fn windows_zip(name: &str) -> bool {
+    let lower = lower(name);
+    lower.ends_with(".zip")
+        && !["linux", "proton", "source", "src", "update", "symbol", "pdb", "debug", "sdk", "runtime", "macos", "steamdeck"]
+            .iter()
+            .any(|w| lower.contains(w))
+}
+
+fn starts_and_zip(name: &str, prefix: &str) -> bool {
+    windows_zip(name) && lower(name).starts_with(prefix)
+}
+
+fn larp_amd_asset(name: &str) -> bool {
+    windows_zip(name) && lower(name).contains("windows-amd-full")
+}
+
+fn larp_nvidia_asset(name: &str) -> bool {
+    windows_zip(name) && lower(name).contains("windows-nvidia-full")
+}
+
+/// LarpCity's layout (`larp-<v>-windows-<card>-FULL.zip`) when a fork kept it, else any
+/// Windows zip that is not for the other card.
+fn larp_fork_amd(name: &str) -> bool {
+    windows_zip(name) && !lower(name).contains("nvidia")
+}
+
+fn larp_fork_nvidia(name: &str) -> bool {
+    windows_zip(name) && !lower(name).contains("-amd")
+}
+
+fn vodka_rdna_asset(name: &str) -> bool {
+    name.eq_ignore_ascii_case("vodka-rdna-win64.zip") || name.eq_ignore_ascii_case("vodka-win64.zip")
+}
+
+fn darp_asset(name: &str) -> bool {
+    starts_and_zip(name, "darp-") && lower(name).ends_with("-windows-x64.zip")
+}
+
+fn tequila_asset(name: &str) -> bool {
+    name.eq_ignore_ascii_case("tequila-win64.zip")
+}
+
+fn tahiti_asset(name: &str) -> bool {
+    name.eq_ignore_ascii_case("tahiti-win64.zip")
+}
+
+fn sixmoon_asset(name: &str) -> bool {
+    starts_and_zip(name, "sixmoon-") && lower(name).ends_with("-windows.zip") && !lower(name).contains("log")
+}
+
+fn funk_asset(name: &str) -> bool {
+    starts_and_zip(name, "funk-larp-") && lower(name).ends_with("-win64.zip")
+}
+
+fn nomesh_asset(name: &str) -> bool {
+    (starts_and_zip(name, "vodka-nomesh-") || starts_and_zip(name, "larp-nomesh-")) && lower(name).ends_with("-win64.zip") && !lower(name).contains("test")
+}
+
+fn nextena_asset(name: &str) -> bool {
+    starts_and_zip(name, "nextena-") && lower(name).ends_with("-core-windows-x64.zip")
+}
+
+fn linko_asset(name: &str) -> bool {
+    starts_and_zip(name, "linkoarts")
 }
 
 fn any_tag(_: &str) -> bool {
     true
 }
 
-fn aura_asset(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.starts_with("aura") && lower.ends_with(".zip") && !lower.contains("source")
-}
-
 fn amd_tag(tag: &str) -> bool {
-    tag.to_ascii_lowercase().ends_with("-amd")
+    lower(tag).ends_with("-amd")
 }
 
 fn not_amd_tag(tag: &str) -> bool {
     !amd_tag(tag)
 }
 
-pub const PORTS: [Port; 7] = [
-    Port {
-        id: "vodka",
-        name: "VODKA",
-        repo: "skuza-oss/vodka",
-        asset: vodka_asset,
-        tag: any_tag,
-        launchers: &["vodka-launcher.exe"],
-        games: &["vodka.exe"],
-        app_dirs: &["app.skuza.vodka"],
-        amd: "Suporte a AMD desde a 0.7.0 (experimental).",
-    },
-    Port {
-        id: "whiskey",
-        name: "Whiskey",
-        repo: "nerofrizzy/Whiskey",
-        asset: whiskey_asset,
-        tag: any_tag,
-        launchers: &["whiskey-launcher.exe"],
-        games: &["whiskey.exe", "vodka.exe"],
-        app_dirs: &["app.whiskey.launcher"],
-        amd: "Baseado na VODKA 0.7.0; roda em AMD e é otimizado para NVIDIA RTX.",
-    },
-    Port {
-        id: "sherex",
-        name: "Sherex AMD",
-        repo: "lyrio4148-code/Sherex-AMD",
-        asset: sherex_asset,
-        tag: any_tag,
-        launchers: &["sherex-launcher.exe"],
-        games: &["vodka.exe"],
-        app_dirs: &["sherex-amd", "app.sherex.amd"],
-        amd: "Feito para AMD (testado numa RX 6600).",
-    },
-    Port {
-        id: "clancy",
-        name: "Clancy",
-        repo: "ka1qux/clancy-larp",
-        asset: clancy_asset,
-        tag: any_tag,
-        launchers: &["Clancy Launcher.exe"],
-        games: &["clancy.exe"],
-        app_dirs: &[],
-        amd: "Roda em AMD, NVIDIA e Intel Arc.",
-    },
-    Port {
-        id: "san",
-        name: "San AMD-Enhanced",
-        repo: "san7712/San-AMD-Enhanced",
-        asset: san_asset,
-        tag: any_tag,
-        launchers: &["SanLauncher.exe"],
-        games: &["larp.exe"],
-        app_dirs: &[],
-        amd: "Feito para AMD primeiro (RX 6000 em diante; FSR 4 nativo na RX 9000). Baseado no larp-amd-enhanced. Ainda não testado aqui.",
-    },
-    Port {
-        id: "aura-amd",
-        name: "AURA AMD",
-        repo: "nogueiraaaabb/aura",
-        asset: aura_asset,
-        tag: amd_tag,
-        launchers: &["aura.cmd"],
-        games: &["aura.exe"],
-        app_dirs: &[],
-        amd: "Para PCs fracos (20 fps estáveis). Experimental: RX 6000 ou mais nova, testado numa RX 7600. RX 580, RX 5000 e Vega não funcionam.",
-    },
-    Port {
-        id: "aura",
-        name: "AURA (NVIDIA GTX 16)",
-        repo: "nogueiraaaabb/aura",
-        asset: aura_asset,
-        tag: not_amd_tag,
-        launchers: &["aura.cmd"],
-        games: &["aura.exe"],
-        app_dirs: &[],
-        amd: "Para PCs fracos com NVIDIA GTX 16 (sem ray tracing). Não abre em AMD nem Intel.",
-    },
+fn not_nvidia_tag(tag: &str) -> bool {
+    !lower(tag).contains("nvidia")
+}
+
+const LARP_GAMES: &[&str] = &["larp.exe", "victory.exe"];
+
+macro_rules! port {
+    ($id:literal, $name:literal, $repo:literal, $gpu:ident, $pre:literal, $asset:ident, $tag:ident, [$($l:literal),*], $games:expr, [$($a:literal),*], $note:literal) => {
+        Port { id: $id, name: $name, repo: $repo, gpu: Gpu::$gpu, pre: $pre, asset: $asset, tag: $tag, launchers: &[$($l),*], games: $games, app_dirs: &[$($a),*], note: $note }
+    };
+}
+
+/// The builds the hub knows. Every one publishes its source under the GPL on GitHub, ships no
+/// program without that source, and points to no download outside its GitHub releases (checked
+/// December 2026). File names of the newer ones come from their own scripts and READMEs; when a
+/// release has no file the hub recognises, it says so instead of guessing.
+pub const PORTS: [Port; 28] = [
+    port!("vodka", "VODKA", "skuza-oss/vodka", Both, false, vodka_asset, any_tag, ["vodka-launcher.exe"], &["vodka.exe"], ["app.skuza.vodka"],
+        "NVIDIA e AMD (AMD experimental desde a 0.7.0). O melhor resultado medido numa RX 9070 XT."),
+    port!("whiskey", "Whiskey", "nerofrizzy/Whiskey", Both, false, whiskey_asset, any_tag, ["whiskey-launcher.exe"], &["whiskey.exe", "vodka.exe"], ["app.whiskey.launcher"],
+        "Baseado na VODKA 0.7.0: otimizado para NVIDIA RTX, roda também em AMD."),
+    port!("clancy", "Clancy", "ka1qux/clancy-larp", Both, false, clancy_asset, any_tag, ["Clancy Launcher.exe"], &["clancy.exe"], [],
+        "Roda em AMD, NVIDIA e Intel Arc. DLSS, Ray Reconstruction e geração de quadros."),
+    port!("minixs", "MiniXS", "Androtim/MiniXS", Both, true, windows_zip, any_tag, ["MiniXS.exe"], &["MiniXS.exe", "larp.exe"], [],
+        "NVIDIA e AMD, a que menos usa memória de vídeo e RAM. Só publica versões de teste."),
+    port!("linkoarts", "LinkoArts", "linkoovosh/LinkoArts-build", Both, false, linko_asset, any_tag, ["LinkoArts-Launcher.exe"], LARP_GAMES, [],
+        "LarpCity com correções para AMD e launcher próprio (em russo)."),
+    port!("nomesh", "larp-nomesh-patch", "cgz12345/larp-nomesh-patch", Both, false, nomesh_asset, any_tag, ["vodka-launcher.exe", "Play-LARP-NoMesh.cmd"], &["vodka.exe", "larp.exe"], [],
+        "PC fraco: GTX 10 (Pascal) e RX 5000 (RDNA 1), placas sem mesh shaders. Base VODKA 0.7.0."),
+    port!("larpcity-amd", "LarpCity (AMD)", "larpcity/larp", Amd, true, larp_amd_asset, amd_tag, ["series-x.cmd"], LARP_GAMES, [],
+        "O projeto principal, canal AMD (versões de teste com as correções para Radeon). Rode o configure.cmd uma vez."),
+    port!("sherex", "Sherex AMD", "lyrio4148-code/Sherex-AMD", Amd, false, sherex_asset, any_tag, ["sherex-launcher.exe"], &["vodka.exe"], ["sherex-amd", "app.sherex.amd"],
+        "Feito para AMD (testado numa RX 6600)."),
+    port!("san", "San AMD-Enhanced", "san7712/San-AMD-Enhanced", Amd, false, san_asset, any_tag, ["SanLauncher.exe"], &["larp.exe"], [],
+        "Feito para AMD (RX 6000 em diante; FSR 4 nativo na RX 9000)."),
+    port!("vodka-rdna", "vodka-rdna", "VGLALALA/vodka-rdna", Amd, false, vodka_rdna_asset, any_tag, ["vodka-launcher.exe"], &["vodka.exe"], ["app.vglalala.vodka-rdna"],
+        "VODKA adaptada para Radeon (RX 6000 em diante)."),
+    port!("revictory", "ReVictory-RDNA", "VGLALALA/ReVictory-RDNA", Amd, false, larp_fork_amd, any_tag, ["ReVictory-RDNA3.exe"], LARP_GAMES, [],
+        "Ajustado para AMD RX 7000 (RDNA 3)."),
+    port!("darp", "Darp", "Zackpaul15/Darp", Amd, false, darp_asset, any_tag, ["Darp.exe"], &["darp-core.exe", "larp.exe"], [],
+        "LarpCity AMD focado em FSR 4 e geração de quadros suave."),
+    port!("rockstche", "ROCKSTCHE", "rockstche/rockstche", Amd, false, windows_zip, any_tag, ["ROCKSTCHE.exe"], &["ROCKSTCHE-motor.exe", "rockstche.exe", "larp.exe"], [],
+        "Em português. AMD RX 6000, 7000 e 9000."),
+    port!("wizardslop", "wizardslop", "wizard369op/wizardslop", Amd, false, windows_zip, any_tag, ["larpslop.exe"], LARP_GAMES, [],
+        "Fork do larp para AMD Radeon."),
+    port!("aura-amd", "AURA AMD", "nogueiraaaabb/aura", Amd, false, aura_asset, amd_tag, ["aura.cmd"], &["aura.exe"], [],
+        "PC fraco: 20 fps estáveis. RX 6000 ou mais nova (testado numa RX 7600)."),
+    port!("lumegx", "LumeGX-RDNA1", "gabztoo/LumeGX-RDNA1", Amd, true, larp_fork_amd, any_tag, ["play-rx5700xt.cmd", "series-x.cmd"], LARP_GAMES, [],
+        "PC fraco: AMD RX 5000 (RDNA 1, RX 5700 XT)."),
+    port!("gellhorn", "port-gellhorn", "luannzin/port-gellhorn", Amd, false, windows_zip, any_tag, ["port-gellhorn.exe"], LARP_GAMES, [],
+        "PC fraco: ajustado numa RX 7600 8 GB com 16 GB de RAM."),
+    port!("nextena", "Nextena", "xSavunBeyHD/Nextena", Amd, false, nextena_asset, not_nvidia_tag, [], &["victory.exe", "larp.exe"], [],
+        "PC fraco: AMD RX 6000 em diante com 8 GB de vídeo e 16 GB de RAM (em turco)."),
+    port!("larpcity-nvidia", "LarpCity (NVIDIA)", "larpcity/larp", Nvidia, false, larp_nvidia_asset, not_amd_tag, ["series-x.cmd"], LARP_GAMES, [],
+        "O projeto principal, canal estável para NVIDIA. Rode o configure.cmd uma vez."),
+    port!("tequila", "Tequila", "recompdev/tequila", Nvidia, false, tequila_asset, any_tag, ["tequila-launcher.exe"], &["tequila.exe", "vodka.exe"], ["app.tequila.launcher"],
+        "Fork da VODKA para NVIDIA RTX, com foco na imagem e no ray tracing."),
+    port!("sixmoon", "sixmoon", "srmooon/sixmoon", Nvidia, false, sixmoon_asset, any_tag, ["sixmoon.exe"], &["sixmoon.exe"], [],
+        "Só NVIDIA RTX: recusa AMD e Intel ao abrir."),
+    port!("tahiti", "Tahiti", "BeNulster/tahiti", Nvidia, false, tahiti_asset, any_tag, ["tahiti-launcher.exe"], &["tahiti.exe", "vodka.exe"], ["app.tahiti.port"],
+        "NVIDIA RTX com 8 GB ou mais."),
+    port!("funk", "funk-larp", "funkyraptorzz/funk-larp", Nvidia, false, funk_asset, any_tag, ["play-1440p.cmd", "play-1080p.cmd"], LARP_GAMES, [],
+        "Fork pessoal do larp para NVIDIA."),
+    port!("larpception", "LarpCeption", "codyrainy-bit/LarpCeption", Nvidia, false, larp_fork_nvidia, any_tag, ["series-x.cmd"], LARP_GAMES, [],
+        "Fork do larp para NVIDIA com ganhos de desempenho e correções visuais."),
+    port!("nvidia-lite", "VIctory-NVIDIA-Lite", "Dipuuu111/VIctory-NVIDIA-Lite", Nvidia, false, larp_fork_nvidia, any_tag, ["series-x.cmd"], LARP_GAMES, [],
+        "Versão leve para NVIDIA."),
+    port!("lnx", "LNX-xsp", "Linox-IDK/LNX-xsp", Nvidia, false, windows_zip, any_tag, ["play.cmd"], LARP_GAMES, [],
+        "PC fraco: NVIDIA com 8 GB de vídeo."),
+    port!("aura", "AURA (NVIDIA GTX 16)", "nogueiraaaabb/aura", Nvidia, false, aura_asset, not_amd_tag, ["aura.cmd"], &["aura.exe"], [],
+        "PC fraco: NVIDIA GTX 16 (sem ray tracing). 20 fps estáveis."),
+    port!("pascal", "pascal-gtx10", "cicicitroen/pascal-gtx10", Nvidia, false, windows_zip, any_tag, ["Jouer-GTX10.cmd"], LARP_GAMES, [],
+        "PC fraco: NVIDIA GTX 10 (Pascal), em francês."),
 ];
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -176,7 +264,13 @@ fn find_in(dir: &Path, names: &[&str]) -> Option<PathBuf> {
 }
 
 /// Game programs of larp and the ports built on it, for a port the hub does not know.
-pub const GAME_NAMES: [&str; 6] = ["vodka.exe", "whiskey.exe", "clancy.exe", "larp.exe", "porto.exe", "aura.exe"];
+pub const GAME_NAMES: [&str; 14] = [
+    "vodka.exe", "whiskey.exe", "clancy.exe", "larp.exe", "porto.exe", "aura.exe", "victory.exe", "MiniXS.exe", "darp-core.exe",
+    "ROCKSTCHE-motor.exe", "rockstche.exe", "tequila.exe", "sixmoon.exe", "tahiti.exe",
+];
+
+/// Scripts many larp-based builds share: they do not tell one build from another.
+const SHARED_STARTS: [&str; 4] = ["series-x.cmd", "series-s.cmd", "play.cmd", "configure.cmd"];
 
 /// A launcher in `root` or one level below for a port the hub does not know: a program whose
 /// name has "launcher" in it.
@@ -285,9 +379,16 @@ impl Place {
     }
 }
 
-/// The known port in `root`, by its launcher's name.
+/// The known port in `root`, by its launcher's name. Scripts several builds share do not
+/// count; when several builds use the same launcher (VODKA and its forks), the one whose name
+/// is in the folder's path wins, else the first.
 pub fn identify(root: &Path) -> Option<&'static Port> {
-    PORTS.iter().find(|p| find_in(root, p.launchers).is_some())
+    let own = |p: &Port| p.launchers.iter().copied().filter(|l| !SHARED_STARTS.iter().any(|s| s.eq_ignore_ascii_case(l))).collect::<Vec<_>>();
+    let found: Vec<&'static Port> = PORTS.iter().filter(|p| find_in(root, &own(p)).is_some()).collect();
+    let path = root.to_string_lossy().to_ascii_lowercase();
+    let squash = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    let path_squashed = squash(&path);
+    found.iter().copied().filter(|p| p.id != "vodka").find(|p| path_squashed.contains(&squash(p.id)) || path_squashed.contains(&squash(p.name))).or_else(|| found.first().copied())
 }
 
 /// Folders below the user's Desktop, Downloads, Documents and `C:\Games` (two levels down)
@@ -319,9 +420,10 @@ mod tests {
     #[test]
     fn each_port_knows_its_own_package_only() {
         let names = ["vodka-win64.zip", "whiskey-win64.zip", "Sherex-AMD-1.15.28-win64.zip", "Clancy-1.8.0.zip"];
-        for (port, own) in PORTS.iter().take(4).zip([0, 1, 2, 3]) {
+        for (id, own) in [("vodka", 0), ("whiskey", 1), ("sherex", 2), ("clancy", 3)] {
+            let port = by_id(id).unwrap();
             for (i, name) in names.iter().enumerate() {
-                assert_eq!((port.asset)(name), i == own, "{} {name}", port.id);
+                assert_eq!((port.asset)(name), i == own, "{id} {name}");
             }
         }
         assert!(!sherex_asset("Sherex-AMD-1.15.28-update.zip"));
@@ -332,6 +434,48 @@ mod tests {
         assert!(aura_asset("AURA-v1.0.3-windows-FULL.zip") && !aura_asset("aura-source.zip"));
         let (amd, nv) = (by_id("aura-amd").unwrap(), by_id("aura").unwrap());
         assert!((amd.tag)("v1.0.3-amd") && !(amd.tag)("v1.0.3") && (nv.tag)("v1.0.3") && !(nv.tag)("v1.0.3-amd"));
+    }
+
+    #[test]
+    fn larpcity_gives_each_card_its_own_full_package() {
+        let (amd, nv) = (by_id("larpcity-amd").unwrap(), by_id("larpcity-nvidia").unwrap());
+        assert!((amd.asset)("larp-v1.3.2-windows-amd-FULL.zip") && !(amd.asset)("larp-v1.3.2-windows-amd-UPDATE.zip"));
+        assert!((nv.asset)("larp-v1.3.2-windows-nvidia-FULL.zip") && !(nv.asset)("larp-v1.3.2-linux-proton-FULL.zip"));
+        assert!(!(amd.asset)("larp-v1.3.2-windows-nvidia-FULL.zip") && !(nv.asset)("larp-v1.3.2-windows-amd-FULL.zip"));
+        assert!(amd.pre && (amd.tag)("v1.3.2-amd") && (nv.tag)("v1.3.2") && !(nv.tag)("v1.3.2-amd"));
+        assert!(larp_fork_amd("ReVictory-RDNA3-v3.8.1.zip") && !larp_fork_amd("larp-v1-windows-nvidia-FULL.zip"));
+        assert!(!windows_zip("larp-v1-linux-proton-FULL.zip") && !windows_zip("Source code.zip") && !windows_zip("x.7z"));
+        assert!(nomesh_asset("vodka-nomesh-v0.8.5-win64.zip") && !nomesh_asset("larp-nomesh-test-win64.zip"));
+        assert!(nextena_asset("Nextena-v1.2.0-core-windows-x64.zip") && !(by_id("nextena").unwrap().tag)("v1.1.0-nvidia-beta"));
+        assert!(sixmoon_asset("sixmoon-1.3.11-windows.zip") && darp_asset("Darp-v1.3.1-darp.1-windows-x64.zip"));
+    }
+
+    #[test]
+    fn ids_are_unique_and_each_card_has_builds() {
+        let mut ids: Vec<&str> = PORTS.iter().map(|p| p.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), PORTS.len());
+        assert!(PORTS.iter().filter(|p| p.gpu.listed_for(Gpu::Amd)).count() >= 10);
+        assert!(PORTS.iter().filter(|p| p.gpu.listed_for(Gpu::Nvidia)).count() >= 10);
+        assert!(!Gpu::Amd.listed_for(Gpu::Nvidia) && Gpu::Both.listed_for(Gpu::Nvidia));
+    }
+
+    #[test]
+    fn a_fork_with_the_same_launcher_is_told_apart_by_its_folder() {
+        let base = std::env::temp_dir().join(format!("porthub-id-{}", std::process::id()));
+        let (plain, rdna) = (base.join("vodka-win64"), base.join("vodka-rdna-1.4"));
+        for d in [&plain, &rdna] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("vodka-launcher.exe"), b"MZ").unwrap();
+        }
+        assert_eq!(identify(&plain).map(|p| p.id), Some("vodka"));
+        assert_eq!(identify(&rdna).map(|p| p.id), Some("vodka-rdna"));
+        let larp = base.join("Larp");
+        std::fs::create_dir_all(&larp).unwrap();
+        std::fs::write(larp.join("series-x.cmd"), b"@echo").unwrap();
+        assert!(identify(&larp).is_none());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

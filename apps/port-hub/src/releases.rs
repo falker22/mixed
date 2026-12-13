@@ -25,6 +25,9 @@ pub struct Release {
     pub url: String,
     pub size: u64,
     pub sha: Sha,
+    /// How many times this build's Windows package was downloaded, all its versions together
+    /// (GitHub counts each file; the page does not show it).
+    pub downloads: u64,
 }
 
 /// Where the package's SHA-256 comes from.
@@ -42,10 +45,27 @@ fn hex(s: &str) -> Option<String> {
     (s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())).then(|| s.to_ascii_uppercase())
 }
 
+fn num(v: Option<&Json>) -> u64 {
+    match v {
+        Some(Json::Num(n)) if *n > 0.0 => *n as u64,
+        _ => 0,
+    }
+}
+
 /// The newest release of the list GitHub gave (`text`, newest first) with `port`'s package.
+/// Pre-releases count only for a port that publishes nothing else ([`Port::pre`]).
 pub fn release_in(text: &str, port: &Port) -> Option<Release> {
     let json = parse_json(text)?;
-    json.arr().iter().filter(|r| !r.get("draft").is_some_and(Json::truth) && !r.get("prerelease").is_some_and(Json::truth)).find_map(|rel| {
+    let ours = |r: &&Json| r.get("tag_name").and_then(Json::str).is_some_and(port.tag) && !r.get("draft").is_some_and(Json::truth);
+    let downloads: u64 = json
+        .arr()
+        .iter()
+        .filter(ours)
+        .flat_map(|r| r.get("assets").map_or(&[][..], Json::arr))
+        .filter(|a| a.get("name").and_then(Json::str).is_some_and(port.asset))
+        .map(|a| num(a.get("download_count")))
+        .sum();
+    json.arr().iter().filter(ours).filter(|r| port.pre || !r.get("prerelease").is_some_and(Json::truth)).find_map(|rel| {
         if !rel.get("tag_name").and_then(Json::str).is_some_and(port.tag) {
             return None;
         }
@@ -62,11 +82,8 @@ pub fn release_in(text: &str, port: &Port) -> Option<Release> {
             .map(Sha::Known)
             .or_else(|| by_name("SHA256SUMS.txt").map(Sha::Sums))
             .or_else(|| by_name(&format!("{name}.sha256")).map(Sha::Single))?;
-        let size = match pkg.get("size") {
-            Some(Json::Num(n)) => *n as u64,
-            _ => 0,
-        };
-        Some(Release { tag: field(rel, "tag_name"), asset: name, url: field(pkg, "browser_download_url"), size, sha })
+        let size = num(pkg.get("size"));
+        Some(Release { tag: field(rel, "tag_name"), asset: name, url: field(pkg, "browser_download_url"), size, sha, downloads })
     })
 }
 
@@ -150,9 +167,9 @@ mod tests {
     use crate::ports::by_id;
 
     const LIST: &str = r#"[
-      {"tag_name":"v0.8.0-rc1","draft":false,"prerelease":true,"assets":[{"name":"vodka-win64.zip","size":1,"browser_download_url":"https://x/rc"}]},
+      {"tag_name":"v0.8.0-rc1","draft":false,"prerelease":true,"assets":[{"name":"vodka-win64.zip","size":1,"browser_download_url":"https://x/rc","download_count":5}]},
       {"tag_name":"v0.7.0","draft":false,"prerelease":false,"assets":[
-        {"name":"vodka-win64.zip","size":123,"browser_download_url":"https://x/v","digest":null},
+        {"name":"vodka-win64.zip","size":123,"browser_download_url":"https://x/v","digest":null,"download_count":100},
         {"name":"SHA256SUMS.txt","size":9,"browser_download_url":"https://x/sums"}]},
       {"tag_name":"rdna-1.13.28","draft":false,"prerelease":false,"assets":[
         {"name":"Sherex-RDNA-1.13.28-win64.zip","size":5,"browser_download_url":"https://x/r","digest":"sha256:aa"}]},
@@ -167,6 +184,7 @@ mod tests {
     fn the_newest_release_with_the_package_and_a_sha_is_taken() {
         let v = release_in(LIST, by_id("vodka").unwrap()).unwrap();
         assert_eq!((v.tag.as_str(), v.size, &v.sha), ("v0.7.0", 123, &Sha::Sums("https://x/sums".into())));
+        assert_eq!(v.downloads, 105, "every version's package counts, the test one too");
         let s = release_in(LIST, by_id("sherex").unwrap()).unwrap();
         assert_eq!(s.tag, "v1.15.28");
         assert_eq!(s.sha, Sha::Known("0FCC0D50BCA39A522C2D0BAF2D7551D56680827B1914EDEAAB642FAC0ACDC675".into()));

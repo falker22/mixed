@@ -298,7 +298,7 @@ impl Hub {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.heading(port.name);
-                    ui.hyperlink_to("GitHub", format!("https://github.com/{}", port.repo));
+                    link(ui, "GitHub", &format!("https://github.com/{}", port.repo));
                 });
                 ui.label(egui::RichText::new(port.amd).weak());
                 match &folder {
@@ -455,7 +455,7 @@ impl Hub {
                 {
                     open(&setup.to_string_lossy());
                 }
-                ui.hyperlink_to("Página oficial", neural::NEURALHUB_PAGE);
+                link(ui, "Página oficial", neural::NEURALHUB_PAGE);
             });
         });
         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -480,7 +480,7 @@ impl Hub {
             ui.label("Opcionais (o NeuralHub também importa estes, no TechPowerUp):");
             for (file, what, url) in neural::OPTIONAL_DLLS {
                 ui.horizontal(|ui| {
-                    ui.hyperlink_to(format!("{what} ({file})"), url);
+                    link(ui, &format!("{what} ({file})"), url);
                 });
             }
         });
@@ -672,6 +672,14 @@ impl Hub {
                 self.say(true, msg);
             }
         });
+    }
+}
+
+/// A link: blue underlined text that opens `url` in the default browser.
+fn link(ui: &mut egui::Ui, text: &str, url: &str) {
+    let label = egui::RichText::new(text).underline().color(ui.visuals().hyperlink_color);
+    if ui.add(egui::Label::new(label).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url).clicked() {
+        util::open_url(url);
     }
 }
 

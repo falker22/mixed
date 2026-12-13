@@ -97,6 +97,20 @@ pub fn open(target: &str) {
     let _ = target;
 }
 
+/// Opens a web address in the default browser (through Windows' URL handler, as a link the
+/// user clicked would). Only `https://` addresses.
+pub fn open_url(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("rundll32.exe").arg("url.dll,FileProtocolHandler").arg(url).creation_flags(CREATE_NO_WINDOW).spawn();
+    }
+}
+
 /// A local time stamp for file names (`2026-12-13_21-05-09`), from the system clock (UTC; good
 /// enough to tell backups apart and keep them in order).
 pub fn stamp() -> String {

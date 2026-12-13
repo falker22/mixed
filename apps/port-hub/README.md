@@ -1,6 +1,6 @@
 # Port Hub
 
-Uma janela só para os ports de PC feitos sobre o larp: **VODKA**, **Whiskey**, **Sherex AMD**, **Clancy**, **AURA** (AMD e NVIDIA GTX 16) e qualquer outro que você adicionar pela pasta.
+Uma janela só para os ports de PC feitos sobre o larp: **VODKA**, **Whiskey**, **Sherex AMD**, **San AMD-Enhanced**, **Clancy**, **AURA** (AMD e NVIDIA GTX 16) e qualquer outro que você adicionar pela pasta.
 
 O Port Hub não traz nada do jogo, de nenhum port nem da NVIDIA. Ele baixa cada port da página oficial no GitHub e confere o SHA-256 publicado. Os arquivos da NVIDIA ele não baixa: só confere a assinatura de um arquivo que você já tem.
 

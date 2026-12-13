@@ -3,7 +3,7 @@
 //!
 //! What a port supports is what its own README says (December 2026): VODKA 0.7.0 and its forks
 //! run on Radeon RX 6000 and newer (RDNA 2+); AURA AMD on RX 6000 and newer (tested on an
-//! RX 7600), AURA on NVIDIA GTX 16; Whiskey's speed-ups are for NVIDIA RTX. Measured on an
+//! RX 7600), AURA on NVIDIA GTX 16; San AMD-Enhanced on RX 6000 and newer, FSR 4 on RX 9000; Whiskey's speed-ups are for NVIDIA RTX. Measured on an
 //! RX 9070 XT: VODKA with neural rendering 29-30 fps (60 with frame generation), Whiskey about the
 //! same, Sherex and Clancy lower.
 
@@ -65,11 +65,13 @@ pub fn for_card(card: Card, vram_gb: f64) -> (Vec<(&'static str, &'static str)>,
             ("VODKA", "melhor resultado medido numa RX 9070 XT: 30 fps firmes, 60 com geração de quadros, com renderização neural"),
             ("Whiskey", "baseado na VODKA 0.7.0; rendeu igual numa AMD"),
             ("Sherex AMD", "feito para AMD; rendeu um pouco menos"),
+            ("San AMD-Enhanced", "feito para AMD primeiro, com FSR 4 nativo; ainda sem medição aqui"),
             ("Clancy", "o único com Ray Reconstruction numa AMD (pesado)"),
         ],
         Card::Rdna2 => vec![
             ("VODKA", "suporte a RX 6000 desde a 0.7.0"),
             ("Sherex AMD", "feito e testado numa RX 6600"),
+            ("San AMD-Enhanced", "feito para AMD primeiro, com modos para placas de 8 GB"),
             ("AURA AMD", "para PCs fracos: segura 20 fps estáveis (experimental)"),
             ("Whiskey", "baseado na VODKA 0.7.0"),
         ],

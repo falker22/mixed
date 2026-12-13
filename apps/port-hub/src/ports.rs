@@ -52,6 +52,11 @@ fn sherex_asset(name: &str) -> bool {
     lower.starts_with("sherex-amd-") && lower.ends_with("-win64.zip")
 }
 
+fn san_asset(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("san-amd-enhanced-") && lower.ends_with("-portable.zip")
+}
+
 fn any_tag(_: &str) -> bool {
     true
 }
@@ -69,7 +74,7 @@ fn not_amd_tag(tag: &str) -> bool {
     !amd_tag(tag)
 }
 
-pub const PORTS: [Port; 6] = [
+pub const PORTS: [Port; 7] = [
     Port {
         id: "vodka",
         name: "VODKA",
@@ -113,6 +118,17 @@ pub const PORTS: [Port; 6] = [
         games: &["clancy.exe"],
         app_dirs: &[],
         amd: "Roda em AMD. O launcher dele instala o AMDNR na página Mods.",
+    },
+    Port {
+        id: "san",
+        name: "San AMD-Enhanced",
+        repo: "san7712/San-AMD-Enhanced",
+        asset: san_asset,
+        tag: any_tag,
+        launchers: &["SanLauncher.exe"],
+        games: &["larp.exe"],
+        app_dirs: &[],
+        amd: "Feito para AMD primeiro (RX 6000 em diante; FSR 4 nativo na RX 9000). Baseado no larp-amd-enhanced. Ainda não testado aqui.",
     },
     Port {
         id: "aura-amd",
@@ -312,6 +328,7 @@ mod tests {
         assert!(!sherex_asset("Sherex-RDNA-1.13.28-win64.zip"));
         assert!(!clancy_asset("Clancy-1.7.0-test.1.zip"));
         assert!(!vodka_asset("whiskey-source.zip"));
+        assert!(san_asset("San-AMD-Enhanced-1.3.1-Portable.zip") && !san_asset("San-AMD-Enhanced-1.3.1-Setup.exe"));
         assert!(aura_asset("AURA-v1.0.3-windows-FULL.zip") && !aura_asset("aura-source.zip"));
         let (amd, nv) = (by_id("aura-amd").unwrap(), by_id("aura").unwrap());
         assert!((amd.tag)("v1.0.3-amd") && !(amd.tag)("v1.0.3") && (nv.tag)("v1.0.3") && !(nv.tag)("v1.0.3-amd"));

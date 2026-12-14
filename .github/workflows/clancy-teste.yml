@@ -1,0 +1,42 @@
+# Builds clancy.exe of this branch on a Windows machine of GitHub's and publishes it as a test
+# release, so it can be swapped into a 1.8.5 install (bin\clancy.exe) to try it.
+name: clancy-teste
+
+on:
+  push:
+    branches: [claude/game-events]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup show
+      - name: Build clancy.exe
+        run: cargo build --locked --release -p clancy
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory pkg | Out-Null
+          Copy-Item target\release\clancy.exe pkg\
+          @"
+          Clancy 1.8.5 de teste: grava no play.log os eventos que o jogo manda (linhas "game event").
+          Troque o bin\clancy.exe de uma instalacao 1.8.5 por este (guarde o original).
+          Branch: claude/game-events, commit ${{ github.sha }}
+          "@ | Set-Content pkg\LEIA-ME.txt
+          Compress-Archive -Path pkg\* -DestinationPath clancy-teste-eventos.zip
+          $h = (Get-FileHash pkg\clancy.exe -Algorithm SHA256).Hash
+          "SHA=$h" | Out-File -Append $env:GITHUB_ENV
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release delete clancy-teste-eventos --yes --cleanup-tag 2>$null
+          gh release create clancy-teste-eventos clancy-teste-eventos.zip --prerelease --target ${{ github.sha }} --title "Clancy 1.8.5 de teste: eventos do jogo" --notes "Teste: grava no play.log os eventos que o jogo manda. SHA-256 do clancy.exe: $env:SHA"

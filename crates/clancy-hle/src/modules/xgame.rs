@@ -1,6 +1,6 @@
 //! The title's own id (from its manifest), which runtime areas exist, and
 //! game invites and events. Offline no invite arrives and events go
-//! nowhere.
+//! nowhere but `play.log`.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{CStr, c_char, c_void};
@@ -140,20 +140,43 @@ extern "system" fn unregister(_: This, _token: u64, _wait: bool) -> bool {
     true
 }
 
-/// Accepted and dropped; the name goes to the debug log.
+/// How many times each event name was written, so a busy one does not flood the log.
+static EVENT_COUNTS: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> = std::sync::Mutex::new(None);
+
+/// Whether the `n`th event of a name goes to `play.log`: the first 20, then one in 100.
+fn worth_logging(n: u64) -> bool {
+    n <= 20 || n % 100 == 0
+}
+
+/// Accepted; nothing is sent anywhere offline. Each event (name, dimensions and measurements, as
+/// the title wrote them) goes to `play.log` as a `game event` line, so what the title reports when
+/// something happens in the game (an item picked up, a mission done) can be read, for a map or
+/// for achievements. A busy event is written its first 20 times, then once in 100 (with its count).
 extern "system" fn write_event(
     _: This,
     _user: *const c_void,
     _service_config: *const c_char,
     _session: *const c_char,
     name: *const c_char,
-    _dimensions: *const c_char,
-    _measurements: *const c_char,
+    dimensions: *const c_char,
+    measurements: *const c_char,
 ) -> HRESULT {
-    if !name.is_null() {
-        // SAFETY: a non-null name is a NUL-terminated string.
-        let name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
-        tracing::trace!(%name, "game event: dropped");
+    if name.is_null() {
+        return S_OK;
+    }
+    // SAFETY: each non-null argument is a NUL-terminated string, as the API documents.
+    let read = |p: *const c_char| if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() };
+    let name = read(name);
+    let n = {
+        let mut counts = EVENT_COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = counts.get_or_insert_with(Default::default).entry(name.clone()).or_insert(0);
+        *n += 1;
+        *n
+    };
+    if worth_logging(n) {
+        let dimensions = read(dimensions);
+        let measurements = read(measurements);
+        tracing::info!(%name, count = n, %dimensions, %measurements, "game event");
     }
     S_OK
 }
@@ -187,3 +210,13 @@ static EVENTS_VTABLE: Methods<4> = Methods([
     add_ref as *const (),
     write_event as *const (), // 0x18
 ]);
+
+#[cfg(test)]
+mod event_tests {
+    #[test]
+    fn a_busy_event_is_logged_first_then_one_in_a_hundred() {
+        let logged: Vec<u64> = (1..=250).filter(|n| super::worth_logging(*n)).collect();
+        assert_eq!(logged.len(), 22);
+        assert_eq!(&logged[20..], &[100, 200]);
+    }
+}

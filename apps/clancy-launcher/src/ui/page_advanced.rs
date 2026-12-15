@@ -44,6 +44,8 @@ impl App {
         self.toggle_card(ui, "mx_prio_cap", "mx_prio_cap", "mx_prio_cap_note", true);
         self.toggle_card(ui, "mx_root_amd", "mx_root_amd", "mx_root_amd_note", true);
         self.toggle_card(ui, "mx_root_static", "mx_root_static", "mx_root_static_note", true);
+        self.toggle_card(ui, "mx_bcpack_fast", "mx_bcpack_fast", "mx_bcpack_fast_note", true);
+        self.toggle_card(ui, "mx_tex_workers", "mx_tex_workers", "mx_tex_workers_note", true);
         self.toggle_card(ui, "mx_texheap", "mx_texheap", "mx_texheap_note", true);
         self.toggle_card(ui, "mx_rt_compact", "mx_rt_compact", "mx_rt_compact_note", true);
         self.toggle_card(ui, "mx_low_ram", "mx_low_ram", "mx_low_ram_note", true);

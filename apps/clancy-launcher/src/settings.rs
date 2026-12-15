@@ -63,6 +63,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("mx_prio_cap", "on"),
     ("mx_root_amd", "on"),
     ("mx_root_static", "off"),
+    ("mx_bcpack_fast", "on"),
+    ("mx_tex_workers", "on"),
     ("mx_texheap", "off"),
     ("mx_rt_compact", "off"),
     ("mx_low_ram", "off"),

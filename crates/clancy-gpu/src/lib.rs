@@ -156,6 +156,7 @@ pub mod wcheap;
 pub mod wcdemand;
 #[cfg(feature = "diagnostics")]
 mod writers;
+mod work_queue;
 #[cfg(test)]
 mod list_boundary_bench;
 

@@ -41,7 +41,7 @@ const BUILTIN: &[u8] = include_bytes!("bcpack-tables.bin");
 /// What decides this decoder's output: its source and its tables. The
 /// storage module's store of decoded results is valid only for the decoder
 /// that filled it, and is emptied when either changes.
-pub const IDENTITY: [&[u8]; 2] = [include_bytes!("bcpack.rs"), BUILTIN];
+pub const IDENTITY: [&[u8]; 3] = [include_bytes!("bcpack.rs"), BUILTIN, fast_bcpack::VERSION.as_bytes()];
 
 /// Bytes of the table file (see [`Tables::parse`]).
 pub const TABLES_SIZE: usize = MODELS * BUCKETS * 2
@@ -299,6 +299,37 @@ thread_local! {
 /// the block count. The stream carries no size: bytes after the last one the
 /// lanes need are ignored, a stream that runs out is an error.
 pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
+    // the crate leaves `dst` untouched on a refusal: this decoder then tries
+    if fast_reading()
+        && !old_bc7_reading()
+        && let Some(fast) = fast_tables()
+        && fast_bcpack::decode(bc, src, dst, fast).is_ok()
+    {
+        return Ok(());
+    }
+    decode_own(bc, src, dst, tables)
+}
+
+/// `CLANCY_BCPACK_FAST=0`: decode with clancy's own decoder only. On by
+/// default: the fast-bcpack crate (larp 9791c96) decodes about 4.5 times
+/// faster with AVX2, matches the GDK's `BCPackDecompress`, and takes streams
+/// clancy's decoder refused (larp #1855). A stream it refuses still goes to
+/// clancy's decoder.
+pub fn fast_reading() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var_os("CLANCY_BCPACK_FAST").is_some_and(|v| v == "0" || v == "off")
+    })
+}
+
+fn fast_tables() -> Option<&'static fast_bcpack::Tables> {
+    static TABLES: std::sync::OnceLock<Option<fast_bcpack::Tables>> = std::sync::OnceLock::new();
+    TABLES
+        .get_or_init(|| fast_bcpack::Tables::parse(BUILTIN).ok())
+        .as_ref()
+}
+
+fn decode_own(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
     let block = match bc {
         1 | 4 => 8,
         3 | 5 | 6 | 7 => 16,
@@ -1235,6 +1266,27 @@ fn bc6<'a>(
 
 #[cfg(test)]
 mod tests {
+
+    /// larp #1855's streams; the expected blocks are GDK `BCPackDecompress`
+    /// output.
+    #[test]
+    fn fast_path_decodes_the_streams_of_larp_1855() {
+        fn unhex(s: &str) -> Vec<u8> {
+            (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        }
+        const BC1: &str = "101010101010101003030303030303030101204020204020010104100404100400000000000000000202051105051105101010100303030301010101010101010000000002020202";
+        const BC4: &str = "101010101010101003030303030303030101010140404040010101011010101000000000000000000202020211111111101010100303030340404040101010100000000011111111";
+        if !super::fast_reading() {
+            return; // clancy's own decoder refuses these
+        }
+        let tables = super::Tables::builtin().unwrap();
+        for (bc, packed, expected) in [(1, BC1, "00000000aaaaaaaa"), (4, BC4, "8080499224499224")] {
+            let mut out = [0; 8];
+            super::decode(bc, &unhex(packed), &mut out, &tables).unwrap();
+            assert_eq!(out[..], unhex(expected)[..], "BC{bc}");
+        }
+    }
+
     use super::*;
 
     /// The BC7 dictionary as the console's decoder reads it: the word after

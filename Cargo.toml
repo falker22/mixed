@@ -12,6 +12,8 @@ publish = false
 [workspace.dependencies]
 # Internal crates
 clancy-core = { path = "crates/clancy-core" }
+# BCPack decoder (MIT OR Apache-2.0), the one larp moved to; exact pin, see clancy-formats bcpack.rs
+fast-bcpack = "=0.2.0"
 clancy-pe = { path = "crates/clancy-pe" }
 clancy-loader = { path = "crates/clancy-loader" }
 clancy-hle = { path = "crates/clancy-hle" }

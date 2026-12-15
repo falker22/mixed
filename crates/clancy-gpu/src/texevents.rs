@@ -1096,28 +1096,30 @@ fn read_late(late: &Late, by_drain: bool) {
     }
 }
 
-/// Hands `late` to the texture thread, started at the first one. Without
-/// the thread the drain reads it.
+/// Maximum workers in the [`send_late`] pool that reads and detiles
+/// textures (larp 58f4edc; capped to keep the workers' read buffers bounded;
+/// `CLANCY_TEXTURE_WORKERS` sets the count).
+const LATE_MAX_WORKERS: usize = 3;
+
+/// The `clancy-textures` workers, started outside the locks ([`placed`]).
+fn late_pool() -> Option<&'static Arc<crate::work_queue::WorkQueue<Arc<Late>>>> {
+    static POOL: OnceLock<Option<Arc<crate::work_queue::WorkQueue<Arc<Late>>>>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        crate::work_queue::spawn_pool(
+            "clancy-textures",
+            crate::work_queue::texture_workers(LATE_MAX_WORKERS),
+            None,
+            crate::host::frame_thread,
+            |late: Arc<Late>| read_late(&late, false),
+        )
+    })
+    .as_ref()
+}
+
+/// Hands `late` to the texture workers. Without workers the drain reads it.
 fn send_late(late: &Arc<Late>) {
-    static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Arc<Late>>>>> = OnceLock::new();
-    let thread = THREAD.get_or_init(|| {
-        let (send, receive) = std::sync::mpsc::channel::<Arc<Late>>();
-        let work = move || {
-            crate::host::frame_thread();
-            for late in receive {
-                read_late(&late, false);
-            }
-        };
-        match std::thread::Builder::new().name("clancy-textures".into()).spawn(work) {
-            Ok(_) => Some(Mutex::new(send)),
-            Err(e) => {
-                tracing::warn!("texture events: no texture thread, the drains read the textures' bytes: {e}");
-                None
-            }
-        }
-    });
-    if let Some(send) = thread {
-        let _ = send.lock().unwrap_or_else(|e| e.into_inner()).send(late.clone());
+    if let Some(pool) = late_pool() {
+        let _ = pool.push(late.clone());
     }
 }
 
@@ -1468,6 +1470,8 @@ pub(crate) fn placed(view: &View) {
         told(address);
         return;
     };
+    // the texture workers start before `REGISTRY` is taken, never under it
+    let _ = late_pool();
     let (kind, refill, others) = with_registry(|r| {
         let found = match r.entries.get(&address) {
             Some(e) if e.key == key && e.first == first => (AGAIN, Some(e.hosted.clone())),

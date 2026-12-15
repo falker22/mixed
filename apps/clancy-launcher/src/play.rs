@@ -846,6 +846,12 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if !s.on("mx_geometry_whole") {
         set(&mut e, "CLANCY_GEOMETRY_WHOLE", "0".into());
     }
+    if !s.on("mx_bcpack_fast") {
+        set(&mut e, "CLANCY_BCPACK_FAST", "0".into());
+    }
+    if !s.on("mx_tex_workers") {
+        set(&mut e, "CLANCY_TEXTURE_WORKERS", "1".into());
+    }
     if !s.on("mx_prio_cap") {
         set(&mut e, "CLANCY_TITLE_PRIORITY_MAX", "off".into());
     }

@@ -25,6 +25,8 @@ const MAX_SCALE: f32 = 48.0;
 const FOLLOW_AGAIN: f64 = 8.0;
 /// The zoom the map goes to around the player: a few streets around them.
 const PLAYER_SCALE: f32 = 10.0;
+/// Seconds "did you pick it up?" stays unanswered before it counts as picked up.
+const ASK_SECONDS: f32 = 10.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Sel {
@@ -70,7 +72,7 @@ pub struct State {
     /// What the person said no to, and when (not asked again for a while).
     declined: HashMap<String, std::time::Instant>,
     ask_found: Option<String>,
-    /// Since when the question is on screen (5 seconds unanswered: it counts as picked up).
+    /// Since when the question is on screen (10 seconds unanswered: it counts as picked up).
     ask_since: Option<std::time::Instant>,
     /// The game the map last saw (a new one closes in on the player again).
     seen_session: u64,
@@ -1121,7 +1123,7 @@ impl Hub {
     }
 
     /// "Did you pick it up?": at the top right of the launcher, or (the launcher in the
-    /// background) in a small window over the game. Five seconds unanswered: picked up.
+    /// background) in a small window over the game. Ten seconds unanswered: picked up.
     pub(super) fn ask_popup(&mut self, ctx: &egui::Context) {
         let Some(id) = self.mapv.ask_found.clone() else { return };
         let Some(a) = self.mapv.atlas.clone() else { return };
@@ -1138,7 +1140,7 @@ impl Hub {
             return;
         }
         let since = *self.mapv.ask_since.get_or_insert_with(std::time::Instant::now);
-        let left = 5.0 - since.elapsed().as_secs_f32();
+        let left = ASK_SECONDS - since.elapsed().as_secs_f32();
         let kind = a.kind(&l.kind).map(|k| crate::mapa::achievements::kind_name(&k.key, &k.name)).unwrap_or_default();
         let pin = a.pins.iter().any(|p| p == l.pin()).then(|| Asset::Pin(l.pin().to_owned())).and_then(|p| self.texture(&p));
         let name = crate::mapa::tradu::name(&l.name);
@@ -1166,7 +1168,7 @@ impl Hub {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), egui::Sense::hover());
             ui.painter().rect_filled(r, 3.0, Color32::from_rgb(52, 36, 78));
             let mut full = r;
-            full.set_width(r.width() * (left / 5.0).clamp(0.0, 1.0));
+            full.set_width(r.width() * (left / ASK_SECONDS).clamp(0.0, 1.0));
             ui.painter().rect_filled(full, 3.0, Color32::from_rgb(255, 79, 154));
             ui.label(egui::RichText::new(trf!("Conta como pego em {} s, se você não disser que não.", "Counts as picked up in {} s unless you say no.", left.ceil().max(0.0) as u32)).size(12.0).color(Color32::from_rgb(170, 160, 195)));
             ui.horizontal(|ui| {

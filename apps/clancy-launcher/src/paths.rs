@@ -27,7 +27,7 @@ pub const XESS_PAGE: &str = "https://github.com/intel/xess/releases/tag/v3.0.2";
 pub const GAME_EXE: &str = "game_scarlett_master.exe";
 /// The launcher's own file name in a packaged folder (not `clancy.exe`: a process of that name
 /// is the game to [`game_running`]).
-pub const LAUNCHER_EXE: &str = "Clancy Launcher.exe";
+pub const LAUNCHER_EXE: &str = "Mixed Launcher.exe";
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()

@@ -7,7 +7,8 @@ Its changes: the game's events and the player's place written to play.log; test 
 a picture of each game event; the launcher has a Map page (map data from Open GTA 6 Map,
 https://github.com/fbritoferreira/gta6, CC BY 4.0, and collectible places from GTAVIMap,
 https://jeanropke.github.io/GTAVIMap/, reused as its author allows), and leaves out
-Clancy's donation, Discord and update parts. Everything else is Clancy's, credited below.
+Clancy's donation, Discord and update parts. Its launcher has its own look and an
+Achievements page of its own (not the game's), worked out from what the Map page found. Everything else is Clancy's, credited below.
 
 Clancy: origin of the code and notices
 ======================================
@@ -83,6 +84,12 @@ native keyboard and mouse controls (its release's files and licences are kept
 in bin\truekeys; apps/clancy-launcher/src/nativekeys.rs runs its installer).
 
 Changes in this tree were made with Claude Code (https://claude.com/claude-code).
+
+The Mixed Map page is adapted from Build Hub (https://github.com/falker22/build-hub,
+GPL-3.0-or-later). It fetches map data and tiles from Open GTA 6 Map by
+fbritoferreira (https://github.com/fbritoferreira/gta6, CC BY 4.0,
+https://creativecommons.org/licenses/by/4.0/) and collectible locations from
+GTAVIMap by jeanropke (https://jeanropke.github.io/GTAVIMap/).
 
 This repository contains no game files, code or assets, and it is not
 affiliated with or endorsed by any game's developer or publisher.

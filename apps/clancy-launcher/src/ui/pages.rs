@@ -7,14 +7,33 @@ use super::*;
 
 impl App {
     pub(super) fn page_home(&mut self, ui: &mut egui::Ui) {
-        self.hero(ui);
-        ui.add_space(6.0);
-        if let Some(hw) = self.hw.as_ref().filter(|h| h.unsupported) {
-            banner(ui, &fmt(self.t("m_gpu_unsupported"), &[&hw.gpu]), true);
-        }
-        self.page_game(ui);
+        ui.label(RichText::new(if self.ok() { self.t("hero_ready") } else { self.t("hero_missing") }).font(head_font(30.0)).color(c::WHITE));
+        ui.label(RichText::new(format!("Mixed · Clancy {} · {}", self.root.version, if self.lang == Lang::Pt { "Seus ajustes são salvos automaticamente." } else { "Your settings are saved automatically." })).font(body()).color(c::SUB));
+        ui.add_space(28.0);
+        let note = self.hw.as_ref().map(|hw| format!("{} · {} · {} × {} · {:.0} GB RAM", hw.gpu, system::cpu_short(&hw.cpu), hw.screen_w, hw.screen_h, hw.ram_gb)).unwrap_or_else(|| self.t("reco_wait").to_owned());
+        let mut apply = false;
+        egui::Frame::new().fill(Color32::from_rgb(22, 25, 48)).stroke(Stroke::new(1.0, c::GOOD.gamma_multiply(0.6))).corner_radius(16).inner_margin(22).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(self.t("reco")).font(head_font(17.0)).color(c::GOOD));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(note).font(body()).color(c::SUB));
+                apply = ui.add_enabled(self.hw.is_some(), egui::Button::new(self.t("b_reco"))).clicked();
+            });
+        });
+        if apply { self.recommend(false, false); }
+        ui.add_space(28.0);
+        head(ui, if self.lang == Lang::Pt { "AJUSTES RÁPIDOS" } else { "QUICK SETTINGS" }, true);
+        self.picker_card(ui, "console", "console", "console_note", true);
+        self.picker_card(ui, "resolution", "resolution", "resolution_note", true);
+        self.picker_card(ui, "upscaler", "upscaler", "upscaler_note", true);
+        self.picker_card(ui, "frame_generation", "framegen", "framegen_note", true);
+        self.picker_card(ui, "frame_rate", "rate", "rate_note", true);
+        ui.add_space(18.0);
+        egui::CollapsingHeader::new(self.t("game_folder")).default_open(self.s.get("game_dir").is_empty()).show(ui, |ui| self.game_folder(ui));
+        ui.add_space(12.0);
+        self.facts(ui);
     }
-
     /// Home's top: the brand's block, charcoal going into deep red, the mark faded behind, with
     /// the state, the version, the PC's facts and the shortcuts.
     fn hero(&mut self, ui: &mut egui::Ui) {
@@ -26,11 +45,8 @@ impl App {
             ui.set_width(width - 56.0);
             let ok = self.ok();
             let title = if ok { self.t("hero_ready") } else { self.t("hero_missing") };
-            ui.label(RichText::new(title.to_uppercase()).font(cond(24.0)).color(c::TEXT));
-            let sub = match &self.check {
-                Check::New(r) => fmt(self.t("upd_banner"), &[&r.version_text()]),
-                _ => fmt(self.t("hero_sub"), &[&self.root.version]),
-            };
+            ui.label(RichText::new(title).font(cond(24.0)).color(c::TEXT));
+            let sub = format!("Mixed · Clancy {} · {}", self.root.version, if self.lang == Lang::Pt { "Seus ajustes são salvos automaticamente." } else { "Your settings are saved automatically." });
             ui.label(RichText::new(sub).font(desc()).color(if matches!(self.check, Check::New(_)) { c::ACCENT } else { c::SUB }));
             ui.add_space(14.0);
             self.facts(ui);
@@ -49,7 +65,7 @@ impl App {
         let rect = Rect::from_min_max(pos2(ui.min_rect().left(), top), pos2(ui.min_rect().left() + width, inner.response.rect.bottom()));
         let mut shapes = Vec::new();
         let mut mesh = egui::Mesh::default();
-        let (left, right) = (Color32::from_rgb(0x34, 0x10, 0x14), Color32::from_rgb(0x1A, 0x18, 0x1B));
+        let (left, right) = (Color32::from_rgb(44, 18, 61), Color32::from_rgb(19, 13, 39));
         mesh.colored_vertex(rect.left_top(), left);
         mesh.colored_vertex(rect.right_top(), right);
         mesh.colored_vertex(rect.right_bottom(), right);
@@ -57,13 +73,6 @@ impl App {
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(0, 2, 3);
         shapes.push(egui::Shape::mesh(mesh));
-        let mark = Rect::from_center_size(pos2(rect.right() - 90.0, rect.center().y), vec2(150.0, 176.0));
-        shapes.extend(super::brand::mark_shapes(mark).into_iter().map(|mut shape| {
-            if let egui::Shape::Path(path) = &mut shape {
-                path.fill = path.fill.gamma_multiply(0.14);
-            }
-            shape
-        }));
         shapes.push(egui::Shape::rect_filled(Rect::from_min_size(rect.left_top(), vec2(3.0, rect.height())), 0.0, c::ACCENT));
         ui.painter().set(back, egui::Shape::Vec(shapes));
         ui.add_space(8.0);
@@ -95,6 +104,7 @@ impl App {
     }
 
     pub(super) fn page_graphics(&mut self, ui: &mut egui::Ui) {
+        self.page_game(ui);
         self.profile_card(ui);
         self.page_display(ui);
         ui.add_space(12.0);
@@ -118,10 +128,7 @@ impl App {
         head(ui, self.t("tab_advanced"), false);
         banner(ui, self.t("adv_show_note"), false);
         self.page_advanced(ui);
-        if !paths::MIXED {
-            ui.add_space(12.0);
-            self.donors_section(ui);
-        }
+        ui.add_space(12.0);
     }
 }
 

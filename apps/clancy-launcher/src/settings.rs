@@ -73,7 +73,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("rebar_seen", ""),
     ("save_backup", "on"),
     ("memory_check", "on"),
-    ("close_on_play", "on"),
+    ("close_on_play", "off"),
     ("last_tab", "game"),
     ("nv_heap", "ask"),
     ("nv_heap_crash", "0"),

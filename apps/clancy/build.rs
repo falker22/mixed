@@ -78,6 +78,13 @@ fn main() {
         // its first use, after `agility::choose` set it in `main`.
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:d3d12.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    } else if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+    {
+        let exports = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("agility.def");
+        std::fs::write(&exports, "EXPORTS\nD3D12SDKVersion DATA\nD3D12SDKPath DATA\n")
+            .expect("write Agility SDK exports");
+        println!("cargo:rustc-link-arg-bins={}", exports.display());
     }
     // The build the command line and `zip-logs` name: the tag the checkout is
     // at, with -dirty for local changes (`git describe`);

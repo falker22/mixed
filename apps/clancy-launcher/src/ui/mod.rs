@@ -36,13 +36,14 @@ pub use theme::{fonts, style, window_icon};
 use widgets::*;
 
 /// The pages: id, text key, glyph.
-const PAGES: [(&str, &str, char); 6] = [
+const PAGES: [(&str, &str, char); 7] = [
     ("home", "tab_home", '\u{E80F}'),
-    ("map", "tab_map", '\u{E707}'),
     ("graphics", "tab_graphics", '\u{E7F4}'),
     ("controls", "tab_controls", '\u{E962}'),
     ("game_mods", "tab_game_mods", '\u{E7FC}'),
     ("support", "tab_support", '\u{E90F}'),
+    ("map", "tab_map", '\u{E707}'),
+    ("achievements", "tab_achievements", '\u{E734}'),
 ];
 
 enum Check {
@@ -1491,7 +1492,7 @@ impl App {
         let mut play = false;
         ctx.input(|i| {
             if i.modifiers.ctrl && !i.modifiers.alt {
-                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6];
+                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7];
                 for (n, k) in keys.iter().enumerate() {
                     if i.key_pressed(*k) {
                         self.page = n;
@@ -1507,7 +1508,7 @@ impl App {
                 play = true;
             }
         });
-        play && !egui::Popup::is_any_open(ctx) && self.task.is_none() && self.dialogs.is_empty() && self.folder_rx.is_none()
+        play && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx) && self.task.is_none() && self.dialogs.is_empty() && self.folder_rx.is_none()
     }
 }
 
@@ -1518,6 +1519,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.first_frames(&ctx);
         self.poll(&ctx);
+        self.map.update(&ctx, !matches!(self.lang, Lang::Pt));
         let enter = self.keys(&ctx);
         let nav_w = {
             let widest = PAGES.iter().map(|p| ctx.fonts_mut(|f| f.layout_no_wrap(self.t(p.1).to_owned(), head_font(12.5), c::TEXT).size().x)).fold(0.0, f32::max);
@@ -1535,6 +1537,11 @@ impl eframe::App for App {
             if PAGES[self.page].0 == "map" {
                 page_title(ui, self.t(PAGES[self.page].1), self.t("sub_map"));
                 self.map.page(ui, !matches!(self.lang, Lang::Pt));
+                return;
+            }
+            if PAGES[self.page].0 == "achievements" {
+                page_title(ui, self.t("tab_achievements"), self.t("sub_achievements"));
+                self.map.page_achievements(ui, !matches!(self.lang, Lang::Pt));
                 return;
             }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -1556,6 +1563,7 @@ impl eframe::App for App {
             });
         });
         self.s.set("last_tab", PAGES[self.page].0);
+        self.map.notifications(&ctx);
         // The mods folders read again when the Mods page is next shown.
         if PAGES[self.page].0 != "game_mods" {
             self.mods_view = None;

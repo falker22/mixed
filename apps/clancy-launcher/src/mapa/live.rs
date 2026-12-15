@@ -1,6 +1,5 @@
-//! The map, live: where the player is, read from the log of a Mixed build (VODKA with the
-//! `whereabouts: camera` and `game event` lines) while the game runs. A thread follows the end of
-//! `launcher.log`; the map page asks [`Live::snapshot`] each frame.
+//! Live position and progress from the `whereabouts: camera` and `game event` lines in
+//! Clancy's `play.log`. The map page asks [`Live::snapshot`] for the latest state.
 //!
 //! The game's world units map to the map's units (Open GTA 6 Map, 1024 a side) as
 //! `x = (16384 - wx) / 32`, `y = (16384 + wy) / 32`: checked against three places found in the
@@ -57,11 +56,10 @@ pub fn to_map(wx: f32, wy: f32) -> Pos2 {
 /// The logs a Mixed build may write to: VODKA's own folder in AppData, and a portable folder
 /// beside the launcher (the person points to it once, in `extra`).
 pub fn candidates(extra: Option<&PathBuf>) -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    // Clancy's own: `<home>\logs\play.log`, written again at each start.
     if let Some(log) = crate::mapa::util::play_log() {
-        v.push(log);
+        return vec![log];
     }
+    let mut v = Vec::new();
     if let Some(e) = extra {
         v.push(if e.is_dir() { e.join("logs").join("launcher.log") } else { e.clone() });
         if e.is_dir() {
@@ -92,6 +90,7 @@ fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 impl Shared {
     /// The counters of the log's last session so far, with no rises and no position.
     fn catch_up(&mut self, bytes: &[u8]) {
+        self.new_session();
         let text = String::from_utf8_lossy(bytes);
         let from = text.rfind("] Play •").map_or(0, |i| text[..i].rfind('\n').map_or(0, |n| n + 1));
         for line in text[from..].lines() {
@@ -150,8 +149,7 @@ impl Shared {
             }
         } else if line.contains("] Play •") {
             // A new session: its first counters are the save's, not rises.
-            self.stats.clear();
-            self.achievements.clear();
+            self.new_session();
         }
         while self.trail.front().is_some_and(|(_, t)| t.elapsed() > TRAIL) {
             self.trail.pop_front();
@@ -166,7 +164,7 @@ impl Live {
         let shared = live.0.clone();
         std::thread::spawn(move || {
             let mut open: Option<(PathBuf, File, u64)> = None;
-            let mut carry = String::new();
+            let mut carry = Vec::new();
             let mut looked = Instant::now() - Duration::from_secs(10);
             loop {
                 std::thread::sleep(Duration::from_millis(200));
@@ -177,16 +175,21 @@ impl Live {
                         && let Some(p) = want
                         && let Ok(mut f) = File::open(&p)
                     {
-                        let end = f.seek(SeekFrom::End(0)).unwrap_or(0);
+                        let Ok(end) = f.seek(SeekFrom::End(0)) else { continue };
                         // Opened while a game is on: what its session has sent so far is read
                         // quietly, so the next rise of a counter is seen as one (not as the
                         // save's starting value).
+                        let Ok(start) = f.seek(SeekFrom::Start(end.saturating_sub(8 << 20))) else { continue };
+                        let mut history = Vec::new();
+                        let Ok(read) = (&mut f).take(end - start).read_to_end(&mut history) else { continue };
+                        let complete = history.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
                         let mut s = shared.lock().unwrap();
-                        s.catch_up(&std::fs::read(&p).unwrap_or_default()[..end as usize]);
+                        s.catch_up(&history[..complete]);
                         s.file = Some(p.clone());
                         drop(s);
-                        open = Some((p, f, end));
                         carry.clear();
+                        carry.extend_from_slice(&history[complete..]);
+                        open = Some((p, f, start + read as u64));
                     }
                 }
                 let Some((_, f, at)) = open.as_mut() else { continue };
@@ -195,20 +198,25 @@ impl Live {
                     // Started over (a new log, a new session): read it from the top, the
                     // counters' first values taken again as where the save is.
                     *at = 0;
+                    carry.clear();
                     shared.lock().unwrap().new_session();
                 }
                 if len == *at {
                     continue;
                 }
-                let _ = f.seek(SeekFrom::Start(*at));
+                if f.seek(SeekFrom::Start(*at)).is_err() {
+                    continue;
+                }
                 let mut buf = Vec::new();
-                let read = f.take(8 << 20).read_to_end(&mut buf).unwrap_or(0);
+                let Ok(read) = f.take(8 << 20).read_to_end(&mut buf) else { continue };
                 *at += read as u64;
-                carry.push_str(&String::from_utf8_lossy(&buf));
+                carry.extend_from_slice(&buf);
                 let mut s = shared.lock().unwrap();
-                while let Some(i) = carry.find('\n') {
-                    let line: String = carry.drain(..=i).collect();
-                    s.line(&line);
+                if let Some(last) = carry.iter().rposition(|&b| b == b'\n') {
+                    for line in carry[..last].split(|&b| b == b'\n') {
+                        s.line(&String::from_utf8_lossy(line));
+                    }
+                    carry.drain(..=last);
                 }
                 drop(s);
                 ctx.request_repaint();
@@ -277,5 +285,16 @@ mod tests {
         assert!(s.rises.is_empty() && s.pos.is_none());
         s.line(r#"[stderr] x INFO xgame: game event name=AchievementUpdate count=3 dimensions={"AchievementId":"30","PercentComplete":4} measurements= position=2938.4,6436.9,-4.5 (0 s ago)"#);
         assert_eq!(s.rises.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), vec![Rise::Achievement("30".into(), 4)]);
+    }
+
+    #[test]
+    fn a_new_play_drops_the_previous_position_and_progress() {
+        let mut state = Shared::default();
+        state.line("INFO clancy_gpu::whereabouts: whereabouts: camera x=2658.9 y=6061.5 z=-40.9");
+        state.line(r#"[stderr] INFO clancy_hle::modules::xgame: game event name=AchievementUpdate count=1 dimensions={"AchievementId":"30","PercentComplete":2} measurements= position=unknown"#);
+        assert!(state.pos.is_some() && !state.achievements.is_empty());
+
+        state.line("[launcher] Play • clancy.exe");
+        assert!(state.pos.is_none() && state.trail.is_empty() && state.achievements.is_empty());
     }
 }

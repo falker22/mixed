@@ -5,37 +5,46 @@ use std::sync::Arc;
 use eframe::egui::{self, CornerRadius, FontFamily, FontId, Stroke, vec2};
 
 pub(super) mod ui_colors {
-    //! The brand kit's palette: charcoal and panel greys, paper for text, muted grey for what
-    //! is secondary, signal red for what acts (deep red pressed).
     use eframe::egui::Color32;
-    pub const BASE: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0C);
-    pub const PAGE: Color32 = Color32::from_rgb(0x15, 0x14, 0x16);
-    pub const CARD: Color32 = Color32::from_rgb(0x17, 0x17, 0x19);
-    pub const CARD_LINE: Color32 = Color32::from_rgb(0x26, 0x26, 0x2A);
-    pub const FIELD: Color32 = Color32::from_rgb(0x20, 0x1F, 0x22);
-    pub const FIELD_HOVER: Color32 = Color32::from_rgb(0x2A, 0x29, 0x2D);
-    pub const FIELD_DOWN: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1F);
-    pub const FIELD_LINE: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3F);
-    pub const FIELD_OFF: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x20);
-    pub const TEXT: Color32 = Color32::from_rgb(0xE8, 0xE1, 0xD6);
-    pub const SUB: Color32 = Color32::from_rgb(0xA3, 0x9E, 0x97);
-    pub const DIM: Color32 = Color32::from_rgb(0x77, 0x74, 0x77);
-    pub const WHITE: Color32 = Color32::from_rgb(0xFF, 0xFA, 0xF2);
-    pub const LINE: Color32 = Color32::from_rgb(0x24, 0x23, 0x26);
-    pub const ACCENT: Color32 = Color32::from_rgb(0xE1, 0x26, 0x2F);
-    pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0xEE, 0x3F, 0x48);
-    pub const ACCENT_DOWN: Color32 = Color32::from_rgb(0x9F, 0x17, 0x20);
-    pub const OFF: Color32 = Color32::from_rgb(0x3A, 0x38, 0x3A);
-    pub const FOCUS: Color32 = Color32::from_rgb(0xF0, 0x5A, 0x62);
-    pub const GOOD: Color32 = Color32::from_rgb(102, 187, 106);
-    pub const WARN: Color32 = Color32::from_rgb(230, 184, 0);
-    pub const BAD: Color32 = Color32::from_rgb(0xE1, 0x26, 0x2F);
-    pub const NAV_HOVER: Color32 = Color32::from_rgb(0x16, 0x16, 0x18);
-    pub const NAV_SEL: Color32 = Color32::from_rgb(0x1E, 0x1D, 0x20);
-    pub const NAV_TEXT: Color32 = Color32::from_rgb(0xBD, 0xB6, 0xAC);
-    pub const BANNER_TEXT: Color32 = Color32::from_rgb(0xD8, 0xD1, 0xC6);
+    pub const BASE: Color32 = Color32::from_rgb(14, 8, 31);
+    pub const PAGE: Color32 = Color32::from_rgb(18, 10, 37);
+    pub const CARD: Color32 = Color32::from_rgb(29, 16, 49);
+    pub const CARD_LINE: Color32 = Color32::from_rgb(58, 32, 84);
+    pub const FIELD: Color32 = Color32::from_rgb(22, 12, 39);
+    pub const FIELD_HOVER: Color32 = Color32::from_rgb(49, 26, 69);
+    pub const FIELD_DOWN: Color32 = Color32::from_rgb(39, 18, 57);
+    pub const FIELD_LINE: Color32 = Color32::from_rgb(62, 35, 87);
+    pub const FIELD_OFF: Color32 = Color32::from_rgb(27, 18, 40);
+    pub const TEXT: Color32 = Color32::from_rgb(247, 237, 247);
+    pub const SUB: Color32 = Color32::from_rgb(183, 164, 207);
+    pub const DIM: Color32 = Color32::from_rgb(124, 104, 151);
+    pub const WHITE: Color32 = Color32::from_rgb(255, 246, 244);
+    pub const LINE: Color32 = Color32::from_rgb(49, 29, 66);
+    pub const ACCENT: Color32 = Color32::from_rgb(255, 42, 145);
+    pub const ACCENT_HOVER: Color32 = Color32::from_rgb(255, 86, 161);
+    pub const ACCENT_DOWN: Color32 = Color32::from_rgb(174, 28, 103);
+    pub const OFF: Color32 = Color32::from_rgb(51, 33, 64);
+    pub const FOCUS: Color32 = Color32::from_rgb(38, 221, 225);
+    pub const GOOD: Color32 = Color32::from_rgb(38, 221, 225);
+    pub const WARN: Color32 = Color32::from_rgb(255, 205, 76);
+    pub const BAD: Color32 = Color32::from_rgb(237, 61, 103);
+    pub const NAV_HOVER: Color32 = Color32::from_rgb(33, 18, 52);
+    pub const NAV_SEL: Color32 = Color32::from_rgb(48, 18, 60);
+    pub const NAV_TEXT: Color32 = Color32::from_rgb(183, 164, 207);
+    pub const BANNER_TEXT: Color32 = Color32::from_rgb(220, 207, 236);
 }
 pub(super) use ui_colors as c;
+
+pub(super) fn gradient(painter: &egui::Painter, rect: egui::Rect, left: egui::Color32, right: egui::Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), left);
+    mesh.colored_vertex(rect.right_top(), right);
+    mesh.colored_vertex(rect.right_bottom(), right);
+    mesh.colored_vertex(rect.left_bottom(), left);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
 
 /// Point sizes of `launcher.ps1` as pixels at 96 DPI (egui scales by the screen's own).
 pub(super) fn pt(points: f32) -> f32 {
@@ -95,14 +104,10 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
     let ui = load("segoe", &["segoeui.ttf"]);
     let semi = load("segoe-semibold", &["seguisb.ttf"]);
     let icons = load("icons", &["SegoeIcons.ttf", "segmdl2.ttf"]);
-    // The map's category icons are emoji: Windows' emoji and symbol fonts, last (in one colour).
     let emoji = load("emoji", &["seguiemj.ttf"]);
-    let symbols = load("symbols", &["seguisym.ttf"]);
     let mut fallback: Vec<String> = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    for (have, name) in [(emoji, "emoji"), (symbols, "symbols")] {
-        if have {
-            fallback.push(name.to_owned());
-        }
+    if emoji {
+        fallback.insert(0, "emoji".to_owned());
     }
     if ui {
         fallback.insert(0, "segoe".to_owned());
@@ -174,7 +179,7 @@ pub(super) fn dark_title_bar() {
                 if DwmSetWindowAttribute(hwnd, 20, (&raw const on).cast(), 4) != 0 {
                     DwmSetWindowAttribute(hwnd, 19, (&raw const on).cast(), 4);
                 }
-                let caption: u32 = 0x000C_0B0B;
+                let caption: u32 = 0x001F_080E;
                 DwmSetWindowAttribute(hwnd, 35, (&raw const caption).cast(), 4);
             }
         }
@@ -187,5 +192,15 @@ pub(super) fn dark_title_bar() {
 /// The window's icon: the brand kit's app icon, the mark on a charcoal rounded square.
 pub fn window_icon() -> egui::IconData {
     const N: usize = 64;
-    egui::IconData { rgba: super::brand::icon_rgba(N), width: N as u32, height: N as u32 }
+    let mut rgba = vec![0; N * N * 4];
+    for y in 0..N {
+        for x in 0..N {
+            let inside = (12..52).contains(&x) && (14..50).contains(&y);
+            let mark = inside && (x < 20 || x >= 44 || (y < 36 && ((x as i32 - 20) - (y as i32 - 14) / 2).abs() < 5)
+                || (y < 36 && ((44 - x as i32) - (y as i32 - 14) / 2).abs() < 5));
+            let colour = if mark { [255, (42 + x * 91 / N) as u8, (145 - x * 84 / N) as u8, 255] } else { [18, 10, 37, 255] };
+            rgba[(y * N + x) * 4..(y * N + x) * 4 + 4].copy_from_slice(&colour);
+        }
+    }
+    egui::IconData { rgba, width: N as u32, height: N as u32 }
 }

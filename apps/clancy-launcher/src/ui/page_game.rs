@@ -3,6 +3,34 @@
 use super::*;
 
 impl App {
+    pub(super) fn game_folder(&mut self, ui: &mut egui::Ui) {
+        // The game folder: a field and Browse.
+        let mut dir = self.s.get("game_dir").to_owned();
+        let mut browse = false;
+        let folder = egui::Frame::new().inner_margin(egui::Margin::symmetric(2, 13)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(self.t("game_folder")).font(title_font()));
+            ui.label(RichText::new(self.t("browse_desc")).font(desc()).color(c::SUB));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let bw = ui.fonts_mut(|f| f.layout_no_wrap(self.t("browse").to_owned(), body(), c::TEXT).size().x) + 36.0;
+                ui.add_sized(vec2(ui.available_width() - bw - 10.0, 32.0), egui::TextEdit::singleline(&mut dir).font(body()).align(Align2::LEFT_CENTER).margin(vec2(10.0, 6.0)));
+                browse = button(ui, self.t("browse"), false, bw, 32.0).clicked();
+            });
+        });
+        ui.painter().hline(folder.response.rect.x_range(), folder.response.rect.bottom() + 0.5, Stroke::new(1.0, c::LINE));
+        ui.add_space(1.0);
+        if browse && self.folder_rx.is_none() {
+            let (tx, rx) = channel();
+            let (title, start) = (self.t("browse_desc"), dir.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(paths::pick_folder(title, &start, false));
+            });
+            self.folder_rx = Some((rx, "game_dir"));
+        }
+        self.s.set("game_dir", dir.trim_end_matches('\\'));
+    }
+
     pub(super) fn page_game(&mut self, ui: &mut egui::Ui) {
         if let Check::New(r) = &self.check {
             let mut title = fmt(self.t("home_upd"), &[&r.version_text()]);
@@ -61,31 +89,7 @@ impl App {
             banner(ui, self.t("rtss_note"), true);
         }
         head(ui, self.t("grp_game"), true);
-        // The game folder: a field and Browse.
-        let mut dir = self.s.get("game_dir").to_owned();
-        let mut browse = false;
-        let folder = egui::Frame::new().inner_margin(egui::Margin::symmetric(2, 13)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(self.t("game_folder")).font(title_font()));
-            ui.label(RichText::new(self.t("browse_desc")).font(desc()).color(c::SUB));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let bw = ui.fonts_mut(|f| f.layout_no_wrap(self.t("browse").to_owned(), body(), c::TEXT).size().x) + 36.0;
-                ui.add_sized(vec2(ui.available_width() - bw - 10.0, 32.0), egui::TextEdit::singleline(&mut dir).font(body()).align(Align2::LEFT_CENTER).margin(vec2(10.0, 6.0)));
-                browse = button(ui, self.t("browse"), false, bw, 32.0).clicked();
-            });
-        });
-        ui.painter().hline(folder.response.rect.x_range(), folder.response.rect.bottom() + 0.5, Stroke::new(1.0, c::LINE));
-        ui.add_space(1.0);
-        if browse && self.folder_rx.is_none() {
-            let (tx, rx) = channel();
-            let (title, start) = (self.t("browse_desc"), dir.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send(paths::pick_folder(title, &start, false));
-            });
-            self.folder_rx = Some((rx, "game_dir"));
-        }
-        self.s.set("game_dir", dir.trim_end_matches('\\'));
+        self.game_folder(ui);
         // The suggestion for this PC.
         let note = match &self.hw {
             Some(hw) => {

@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 
 use crate::mapa::json::{Json, parse_json};
 
-pub const SITE: &str = "https://fbritoferreira.github.io/gta6";
+pub const SITE: &str = "https://gta6.fbritoferreira.com";
 pub const REPO: &str = "https://github.com/fbritoferreira/gta6";
 /// The deepest tile zoom the project has.
 pub const MAX_Z: u32 = 5;

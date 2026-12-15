@@ -37,7 +37,7 @@ type Loaded = (Asset, Option<egui::ColorImage>);
 pub struct State {
     pub map: Map,
     loaded: bool,
-    atlas: Option<Arc<Atlas>>,
+    pub(super) atlas: Option<Arc<Atlas>>,
     data: Option<mpsc::Receiver<Result<Atlas, String>>>,
     data_error: Option<String>,
     ask: Option<mpsc::Sender<Asset>>,
@@ -59,7 +59,7 @@ pub struct State {
     pub after: Option<PathBuf>,
     changes: Option<Vec<map::FileChange>>,
     /// The map, live: the game's position and counters, from the build's log.
-    live: Option<crate::mapa::live::Live>,
+    pub(super) live: Option<crate::mapa::live::Live>,
     follow: bool,
     /// Whether following has brought the map close to the player yet (once each time it starts).
     near_player: bool,
@@ -136,7 +136,17 @@ fn decode(asset: &Asset, bytes: &[u8]) -> Option<egui::ColorImage> {
         Asset::Pin(_) => 128,
     };
     let img = if img.width() > most || img.height() > most { img.resize(most, most, image::imageops::FilterType::Triangle) } else { img };
-    let rgba = img.to_rgba8();
+    let mut rgba = img.to_rgba8();
+    if matches!(asset, Asset::Tile(..)) {
+        for pixel in rgba.pixels_mut() {
+            let [red, green, blue, alpha] = pixel.0;
+            pixel.0 = if blue > red.saturating_add(25) && blue > green {
+                [12, 25 + green / 14, 44 + blue / 14, alpha]
+            } else {
+                [27 + red / 4, 30 + green / 4, 46 + blue / 4, alpha]
+            };
+        }
+    }
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
@@ -258,7 +268,7 @@ impl Hub {
         self.mapv.got = Some(got);
     }
 
-    fn take_loaded(&mut self, ctx: &egui::Context) {
+    pub(super) fn take_loaded(&mut self, ctx: &egui::Context) {
         let mut done = Vec::new();
         if let Some(got) = &self.mapv.got {
             while let Ok(x) = got.try_recv() {
@@ -376,17 +386,18 @@ impl Hub {
         }
         ui.separator();
 
-        let height = ui.available_height().max(320.0);
+        let height = ui.available_height().max(1.0);
+        let sidebar = (ui.available_width() * 0.4).clamp(170.0, 300.0);
         ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(vec2(300.0, height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(300.0);
+            ui.allocate_ui_with_layout(vec2(sidebar, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(sidebar);
                 ui.set_height(height);
                 egui::ScrollArea::vertical().id_salt("filtros-mapa").auto_shrink([false, false]).show(ui, |ui| {
-                    ui.set_width(286.0);
+                    ui.set_width((ui.available_width() - 14.0).max(1.0));
                     self.side_panel(ui);
                 });
             });
-            let width = ui.available_width().max(300.0);
+            let width = ui.available_width().max(1.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click_and_drag());
             self.map_canvas(ui, rect, resp);
         });
@@ -666,13 +677,13 @@ impl Hub {
     }
 
     /// The counters that went up: the nearest item of their kind on the path just walked, ticked.
-    fn live_rises(&mut self) {
+    pub(super) fn live_rises(&mut self) {
+        let Some(a) = self.mapv.atlas.clone() else { return };
         let Some(live) = &self.mapv.live else { return };
         let (rises, trail) = live.take_rises();
         if rises.is_empty() {
             return;
         }
-        let Some(a) = self.mapv.atlas.clone() else { return };
         for r in rises {
             let kind = match &r {
                 crate::mapa::live::Rise::Stat(n, _) if n == "HERO_STAT_2" => "card",

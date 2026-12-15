@@ -25,9 +25,11 @@ const KEEP: usize = 5;
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 
-/// A game event came: the first one starts the looking (`CLANCY_JSAV=0`: never).
+/// A game event came: the first one starts the looking, only where `CLANCY_JSAV=1` asks for it.
+/// (Off by default: in a test a look through the memory took 5 to 7 minutes of a processor core
+/// and found no save.)
 pub fn noticed() {
-    if std::env::var("CLANCY_JSAV").is_ok_and(|v| v.trim() == "0") || STARTED.swap(true, Relaxed) {
+    if !std::env::var("CLANCY_JSAV").is_ok_and(|v| v.trim() == "1") || STARTED.swap(true, Relaxed) {
         return;
     }
     let spawned = std::thread::Builder::new().name("mixed jsav".into()).spawn(|| {

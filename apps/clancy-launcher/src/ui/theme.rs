@@ -132,12 +132,15 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
 
 /// The dark style: the window's colours on egui's widgets (text fields, lists, scroll bars).
 pub fn style(ctx: &egui::Context) {
+    // Always the dark look, whatever Windows' own theme (a light Windows made the fields white).
+    ctx.set_theme(egui::Theme::Dark);
     ctx.global_style_mut(|s| {
         let v = &mut s.visuals;
         *v = egui::Visuals::dark();
         v.panel_fill = c::PAGE;
         v.window_fill = c::CARD;
         v.extreme_bg_color = c::FIELD;
+        v.text_edit_bg_color = Some(c::FIELD);
         v.override_text_color = Some(c::TEXT);
         v.selection.bg_fill = c::ACCENT;
         v.selection.stroke = Stroke::new(1.0, c::WHITE);

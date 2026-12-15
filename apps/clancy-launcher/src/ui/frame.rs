@@ -56,8 +56,11 @@ impl App {
 
     pub(super) fn nav(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
-        paint_text(ui, pos2(rect.left() + 26.0, rect.top() + 52.0), Align2::LEFT_CENTER, "MIXED", cond(35.0), c::ACCENT);
-        let badge = Rect::from_min_size(pos2(rect.left() + 28.0, rect.top() + 86.0), vec2(76.0, 25.0));
+        // The bar's ground: deep purple at the top into night blue.
+        super::art::vertical(ui.painter(), rect, Color32::from_rgb(28, 12, 44), Color32::from_rgb(12, 14, 36));
+        ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, c::LINE));
+        super::art::gradient_word(ui.painter(), pos2(rect.left() + 24.0, rect.top() + 54.0), "MIXED", cond(40.0));
+        let badge = Rect::from_min_size(pos2(rect.left() + 28.0, rect.top() + 90.0), vec2(76.0, 25.0));
         ui.painter().rect_stroke(badge, 5, Stroke::new(1.0, c::GOOD), StrokeKind::Inside);
         paint_text(ui, badge.center(), Align2::CENTER_CENTER, "B U I L D", strong(), c::GOOD);
         let top = rect.top() + 156.0;
@@ -72,6 +75,7 @@ impl App {
             let p = ui.painter();
             if sel {
                 p.rect_filled(r, CornerRadius::same(9), c::NAV_SEL);
+                super::theme::gradient(p, r.shrink2(vec2(4.0, 1.0)), Color32::from_rgba_unmultiplied(255, 42, 145, 40), Color32::from_rgba_unmultiplied(255, 42, 145, 0));
                 p.rect_filled(Rect::from_min_size(pos2(r.left(), r.top() + 11.0), vec2(3.0, r.height() - 22.0)), CornerRadius::same(1), c::ACCENT);
             } else if resp.hovered() {
                 p.rect_filled(r, CornerRadius::same(9), c::NAV_HOVER);
@@ -160,7 +164,7 @@ impl App {
         if prepare.left() > sr.right() + 20.0 {
             let ready = self.root.layer.is_some() && self.task.is_none() && self.preparing.is_none();
             let response = ui.scope_builder(egui::UiBuilder::new().max_rect(prepare), |ui| {
-                ui.add_enabled(ready, egui::Button::new(self.t("t_prepare")).min_size(prepare.size()))
+                ui.add_enabled(ready, egui::Button::new(RichText::new(format!("\u{2B21}  {}", self.t("t_prepare"))).font(strong())).fill(Color32::TRANSPARENT).min_size(prepare.size()))
             });
             if response.inner.clicked() {
                 self.prepare_shaders();

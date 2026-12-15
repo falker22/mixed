@@ -7,33 +7,185 @@ use super::*;
 
 impl App {
     pub(super) fn page_home(&mut self, ui: &mut egui::Ui) {
+        let pt_br = self.lang == Lang::Pt;
         ui.label(RichText::new(if self.ok() { self.t("hero_ready") } else { self.t("hero_missing") }).font(head_font(30.0)).color(c::WHITE));
-        ui.label(RichText::new(format!("Mixed · Clancy {} · {}", self.root.version, if self.lang == Lang::Pt { "Seus ajustes são salvos automaticamente." } else { "Your settings are saved automatically." })).font(body()).color(c::SUB));
-        ui.add_space(28.0);
-        let note = self.hw.as_ref().map(|hw| format!("{} · {} · {} × {} · {:.0} GB RAM", hw.gpu, system::cpu_short(&hw.cpu), hw.screen_w, hw.screen_h, hw.ram_gb)).unwrap_or_else(|| self.t("reco_wait").to_owned());
-        let mut apply = false;
-        egui::Frame::new().fill(Color32::from_rgb(22, 25, 48)).stroke(Stroke::new(1.0, c::GOOD.gamma_multiply(0.6))).corner_radius(16).inner_margin(22).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(self.t("reco")).font(head_font(17.0)).color(c::GOOD));
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(note).font(body()).color(c::SUB));
-                apply = ui.add_enabled(self.hw.is_some(), egui::Button::new(self.t("b_reco"))).clicked();
+        ui.label(RichText::new(format!("Mixed · Clancy {} · {}", self.root.version, if pt_br { "os ajustes são salvos sozinhos." } else { "your settings save themselves." })).font(body()).color(c::SUB));
+        ui.add_space(24.0);
+        self.reco_card(ui);
+        ui.add_space(24.0);
+        let mut all = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(if pt_br { "AJUSTES RÁPIDOS" } else { "QUICK SETTINGS" }).font(cond(10.5)).color(c::SUB));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let link = ui.add(egui::Label::new(RichText::new(if pt_br { "Todos os ajustes  →" } else { "All settings  →" }).font(strong()).color(c::TEXT)).sense(Sense::click()));
+                all = link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
             });
         });
-        if apply { self.recommend(false, false); }
-        ui.add_space(28.0);
-        head(ui, if self.lang == Lang::Pt { "AJUSTES RÁPIDOS" } else { "QUICK SETTINGS" }, true);
+        if all {
+            self.page = PAGES.iter().position(|p| p.0 == "graphics").unwrap_or(self.page);
+        }
+        ui.add_space(4.0);
+        rule(ui);
         self.picker_card(ui, "console", "console", "console_note", true);
         self.picker_card(ui, "resolution", "resolution", "resolution_note", true);
-        self.picker_card(ui, "upscaler", "upscaler", "upscaler_note", true);
-        self.picker_card(ui, "frame_generation", "framegen", "framegen_note", true);
+        self.upscaler_row(ui);
+        self.framegen_row(ui);
         self.picker_card(ui, "frame_rate", "rate", "rate_note", true);
         ui.add_space(18.0);
-        egui::CollapsingHeader::new(self.t("game_folder")).default_open(self.s.get("game_dir").is_empty()).show(ui, |ui| self.game_folder(ui));
-        ui.add_space(12.0);
+        egui::CollapsingHeader::new(RichText::new(self.t("game_folder")).font(strong()).color(c::SUB)).default_open(self.s.get("game_dir").is_empty()).show(ui, |ui| self.game_folder(ui));
+        ui.add_space(14.0);
         self.facts(ui);
     }
+
+    /// "Recommended for your PC": what the suggestion sets, in one line, and Apply.
+    fn reco_card(&mut self, ui: &mut egui::Ui) {
+        let pt_br = self.lang == Lang::Pt;
+        let line = match &self.hw {
+            Some(hw) => {
+                let mut parts = vec![hw.gpu.clone()];
+                if hw.threads > 0 {
+                    parts.push(format!("{} {}", (hw.threads / 2).max(1), if pt_br { "núcleos" } else { "cores" }));
+                }
+                let mut head = parts.join(" · ");
+                let picks: Vec<String> = system::recommendation(hw)
+                    .into_iter()
+                    .filter(|(k, v)| matches!(*k, "console" | "resolution" | "upscaler" | "frame_generation" | "frame_rate") && v != "off")
+                    .map(|(k, v)| {
+                        let label = self.label_of(k, &v);
+                        if k == "frame_rate" { format!("{} {label}", if pt_br { "limite de" } else { "cap" }) } else { label }
+                    })
+                    .collect();
+                if !picks.is_empty() {
+                    head.push_str(" · ");
+                    head.push_str(&picks.join(", "));
+                }
+                head
+            }
+            None => self.t("reco_wait").to_owned(),
+        };
+        let mut apply = false;
+        egui::Frame::new()
+            .fill(Color32::from_rgb(18, 22, 46))
+            .stroke(Stroke::new(1.0, c::GOOD.gamma_multiply(0.55)))
+            .corner_radius(16)
+            .inner_margin(egui::Margin { left: 22, right: 22, top: 18, bottom: 18 })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::Sides::new().shrink_left().spacing(24.0).show(
+                    ui,
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("\u{2728}").font(FontId::new(pt(20.0), egui::FontFamily::Proportional)).color(c::WARN));
+                            ui.add_space(8.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.label(RichText::new(if pt_br { "Recomendado para o seu PC" } else { "Recommended for your PC" }).font(head_font(14.0)).color(c::GOOD));
+                                ui.add(egui::Label::new(RichText::new(&line).font(body()).color(c::SUB)).wrap());
+                            });
+                        });
+                    },
+                    |ui| {
+                        ui.add_enabled_ui(self.hw.is_some(), |ui| {
+                            apply = outline_button(ui, if pt_br { "Aplicar" } else { "Apply" }, c::GOOD).clicked();
+                        });
+                    },
+                );
+            });
+        if apply {
+            self.recommend(false, false);
+        }
+    }
+
+    /// The upscaler as the mockup has it: who (off, FSR, DLSS) in pills, how much in a list.
+    fn upscaler_row(&mut self, ui: &mut egui::Ui) {
+        let pt_br = self.lang == Lang::Pt;
+        let (values, _) = self.choices("upscaler");
+        let cur = self.s.get("upscaler").to_owned();
+        let (maker, mode) = match cur.split_once(' ') {
+            Some((m, rest)) if m == "fsr" || m == "dlss" => (m.to_owned(), rest.to_owned()),
+            _ => ("off".to_owned(), "quality".to_owned()),
+        };
+        let mut makers = vec![("off".to_owned(), if pt_br { "Desligado" } else { "Off" }.to_owned())];
+        for (m, l) in [("fsr", "FSR"), ("dlss", "DLSS")] {
+            if values.iter().any(|v| v.starts_with(&format!("{m} "))) {
+                makers.push((m.to_owned(), l.to_owned()));
+            }
+        }
+        let modes: [(&str, &str, &str); 6] = [
+            ("native", "Nativo", "Native"),
+            ("ultra quality", "Ultra qualidade", "Ultra quality"),
+            ("quality", "Qualidade", "Quality"),
+            ("balanced", "Equilibrado", "Balanced"),
+            ("performance", "Desempenho", "Performance"),
+            ("ultra performance", "Ultra desempenho", "Ultra performance"),
+        ];
+        let (mvals, mlabels): (Vec<String>, Vec<String>) = modes.iter().map(|(v, p, e)| ((*v).to_owned(), (if pt_br { *p } else { *e }).to_owned())).unzip();
+        let (kv, kl): (Vec<String>, Vec<String>) = makers.into_iter().unzip();
+        let mut new_maker = maker.clone();
+        let mut new_mode = mode.clone();
+        let note = if pt_br { "Desenha numa resolução menor e amplia a imagem." } else { "Draws smaller and scales the picture up." };
+        card(ui, self.t("upscaler"), note, true, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(new_maker != "off", |ui| {
+                    picker(ui, "upscaler_mode", &mvals, &mlabels, &mut new_mode, 170.0);
+                });
+                ui.add_space(6.0);
+                segmented(ui, "upscaler_maker", &kv, &kl, &mut new_maker);
+            });
+        });
+        let want = if new_maker == "off" { "game taa".to_owned() } else { format!("{new_maker} {new_mode}") };
+        if want != cur && values.contains(&want) {
+            self.s.set("upscaler", want);
+        }
+    }
+
+    /// Frame generation as the mockup has it: how many (off, 2x, 3x, 4x) and whose, both in pills.
+    fn framegen_row(&mut self, ui: &mut egui::Ui) {
+        let pt_br = self.lang == Lang::Pt;
+        let (values, _) = self.choices("frame_generation");
+        let cur = self.s.get("frame_generation").to_owned();
+        let (maker, times) = cur.split_once(' ').map_or(("".to_owned(), "off".to_owned()), |(m, n)| (m.to_owned(), n.to_owned()));
+        let names = [("fsr", "FSR"), ("mvfg", "MVFG"), ("xess", "XeSS"), ("dlss", "DLSS")];
+        let mut tv = vec!["off".to_owned()];
+        let mut tl = vec![if pt_br { "Desligado" } else { "Off" }.to_owned()];
+        for n in ["2x", "3x", "4x"] {
+            if values.iter().any(|v| v.ends_with(&format!(" {n}"))) {
+                tv.push(n.to_owned());
+                tl.push(n.replace('x', "×"));
+            }
+        }
+        let mut new_times = times.clone();
+        let mut new_maker = maker.clone();
+        let shown_times = new_times.clone();
+        let (mv, ml): (Vec<String>, Vec<String>) = names
+            .iter()
+            .filter(|(m, _)| values.iter().any(|v| v.starts_with(&format!("{m} "))))
+            .map(|(m, l)| ((*m).to_owned(), (*l).to_owned()))
+            .unzip();
+        let note = if pt_br { "Cria quadros extras entre os desenhados." } else { "Makes extra frames between the drawn ones." };
+        card(ui, self.t("framegen"), note, true, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(shown_times != "off", |ui| {
+                    segmented(ui, "framegen_maker", &mv, &ml, &mut new_maker);
+                });
+                ui.add_space(6.0);
+                segmented(ui, "framegen_times", &tv, &tl, &mut new_times);
+            });
+        });
+        let want = if new_times == "off" {
+            "off".to_owned()
+        } else {
+            // The maker kept where it makes that many, else the first that does.
+            let fits = |m: &str| values.contains(&format!("{m} {new_times}"));
+            let m = if fits(&new_maker) { new_maker.clone() } else { mv.iter().find(|m| fits(m)).cloned().unwrap_or_default() };
+            let t = if values.contains(&format!("{m} {new_times}")) { new_times.clone() } else { "2x".to_owned() };
+            format!("{m} {t}")
+        };
+        if want != cur && values.contains(&want) {
+            self.s.set("frame_generation", want);
+        }
+    }
+
     /// Home's top: the brand's block, charcoal going into deep red, the mark faded behind, with
     /// the state, the version, the PC's facts and the shortcuts.
     fn hero(&mut self, ui: &mut egui::Ui) {

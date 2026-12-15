@@ -17,6 +17,7 @@ use crate::texts::{Lang, fmt, text};
 use crate::update::{self, Progress, Release};
 use crate::{cachesize, keymap, nativekeys, deps, donors, mods, optiscaler, options, play, services};
 
+mod art;
 mod brand;
 mod theme;
 mod widgets;
@@ -1543,6 +1544,10 @@ impl eframe::App for App {
                 page_title(ui, self.t("tab_achievements"), self.t("sub_achievements"));
                 self.map.page_achievements(ui, !matches!(self.lang, Lang::Pt));
                 return;
+            }
+            // Play's page: the sunset with palms in its corner, behind the settings.
+            if PAGES[self.page].0 == "home" {
+                art::sunset(ui.painter(), ui.max_rect().expand2(vec2(14.0, 6.0)));
             }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 22, top: 0, bottom: 20 }).show(ui, |ui| {

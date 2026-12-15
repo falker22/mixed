@@ -187,7 +187,7 @@ pub(super) fn picker(ui: &mut egui::Ui, id: &str, values: &[String], labels: &[S
 /// Choices side by side in one pill, the chosen one in the accent; true when it changed.
 /// `id` is the row's own on its page: the rows of a page share a scope, and of two controls with
 /// the same id a click on one is a click on both.
-fn segmented(ui: &mut egui::Ui, id: &str, values: &[String], labels: &[String], current: &mut String) -> bool {
+pub(super) fn segmented(ui: &mut egui::Ui, id: &str, values: &[String], labels: &[String], current: &mut String) -> bool {
     let font = strong();
     let widths: Vec<f32> = labels.iter().map(|l| ui.fonts_mut(|f| f.layout_no_wrap(l.clone(), font.clone(), c::TEXT).size().x) + 26.0).collect();
     let total: f32 = widths.iter().sum::<f32>() + 8.0;
@@ -322,4 +322,25 @@ mod tests {
         }
         assert_eq!(after, ["off default default", "default off default", "default default off"]);
     }
+}
+
+/// A hairline across the page.
+pub(super) fn rule(ui: &mut egui::Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, c::LINE));
+}
+
+/// A button drawn as an outline of `colour`, its words in it.
+pub(super) fn outline_button(ui: &mut egui::Ui, s: &str, colour: Color32) -> egui::Response {
+    let font = FontId::new(pt(12.0), FontFamily::Name("semibold".into()));
+    let w = ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font.clone(), colour).size().x) + 44.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
+    let on = ui.is_enabled();
+    let colour = if on { colour } else { c::DIM };
+    if on && resp.hovered() {
+        ui.painter().rect_filled(r, CornerRadius::same(10), colour.gamma_multiply(0.12));
+    }
+    ui.painter().rect_stroke(r, CornerRadius::same(10), Stroke::new(1.5, colour), StrokeKind::Inside);
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, s, font, colour);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

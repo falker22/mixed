@@ -176,7 +176,10 @@ extern "system" fn write_event(
     if worth_logging(n) {
         let dimensions = read(dimensions);
         let measurements = read(measurements);
-        tracing::info!(%name, count = n, %dimensions, %measurements, "game event");
+        // Where the player was, for the map to tell which item an event is about.
+        let position = larp_gpu::whereabouts::last()
+            .map_or_else(|| "unknown".to_owned(), |p| format!("{:.1},{:.1},{:.1}", p[0], p[1], p[2]));
+        tracing::info!(%name, count = n, %dimensions, %measurements, %position, "game event");
     }
     S_OK
 }

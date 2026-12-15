@@ -7108,6 +7108,12 @@ impl State {
     }
 
     fn observe_rr_dispatch(&self, p: &HostPipeline) {
+        if crate::whereabouts::due() && p.stages.iter().any(|s| s.shader.hash == "71883e40620a567a") {
+            let words = self.probe_view_words(true, 1, 152, 0, 120);
+            if !words.is_empty() {
+                crate::whereabouts::note(&words);
+            }
+        }
         if !crate::rr::ready() {
             return;
         }

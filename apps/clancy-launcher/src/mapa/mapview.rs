@@ -701,7 +701,8 @@ impl Hub {
         }
         for r in rises {
             let kind = match &r {
-                crate::mapa::live::Rise::Stat(n, _) if n == "HERO_STAT_2" => "card",
+                // (HERO_STAT_2 is not the cards: in the 15 December test two cards and two
+                // magazines were picked with no rise of it, and it rose where no card was.)
                 crate::mapa::live::Rise::Stat(n, _) if n == "HERO_STAT_4" => "vehicle",
                 crate::mapa::live::Rise::Achievement(id, _) if id == "30" => "waink",
                 _ => continue,
@@ -776,6 +777,23 @@ impl Hub {
             return;
         }
         let Some(a) = self.mapv.atlas.clone() else { return };
+        // Standing on an item picked up by hand (within 2 m, the position is the player's own to
+        // half a metre): ticked by itself, no question. In the test every card and magazine
+        // picked up was passed at 0.4 to 0.6 m.
+        const PICKED: [&str; 7] = ["card", "magazine", "watch", "flamingo", "doubloon", "kenton", "bookswap"];
+        let on = a
+            .locs
+            .iter()
+            .filter(|l| PICKED.contains(&l.kind.as_str()) && !self.mapv.map.taken.contains(&l.id) && !self.mapv.map.wrong.contains(&l.id))
+            .find(|l| pos2(l.x, l.y).distance(p) < 2.0 / 32.0)
+            .map(|l| (l.id.clone(), l.name.clone()));
+        if let Some((id, name)) = on {
+            self.mapv.map.taken.insert(id.clone());
+            self.mapv.near = None;
+            self.save_map();
+            self.say(true, trf!("Marcado sozinho: {name} (clique no ponto para desmarcar)", "Ticked by itself: {name} (click the point to undo)"));
+            return;
+        }
         let near = a
             .locs
             .iter()

@@ -42,6 +42,8 @@ diagnostics = []
 replay = []
 # NVIDIA's Aftermath (`aftermath.rs`): off in every build unless asked for.
 aftermath = []
+# Mixed test builds only: a picture and a line for each game event (`capture::event`).
+event-shots = []
 
 [lints]
 workspace = true

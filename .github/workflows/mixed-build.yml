@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      variant:
+        description: "teste: with a picture at each game event (for mapping); aberta: without"
+        type: choice
+        options: [teste, aberta]
+        default: teste
 
 permissions:
   contents: read
@@ -32,8 +38,11 @@ jobs:
       - name: Build vodka.exe (MSVC, as the official release)
         env:
           VODKA_BUILD_ID: mixed-${{ github.sha }}
+          # Pushes make test builds; the open build is asked for by hand.
+          VARIANT: ${{ inputs.variant || 'teste' }}
         run: |
-          cargo build --release --locked -p larp --target x86_64-pc-windows-msvc
+          $features = if ($env:VARIANT -eq 'teste') { @('--features', 'event-shots') } else { @() }
+          cargo build --release --locked -p larp --target x86_64-pc-windows-msvc @features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package
         run: |
@@ -43,6 +52,6 @@ jobs:
           (Get-FileHash out\vodka.exe -Algorithm SHA256).Hash | Out-File out\vodka.exe.sha256 -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: mixed-vodka-exe
+          name: mixed-vodka-exe-${{ inputs.variant || 'teste' }}
           path: out\
           retention-days: 14

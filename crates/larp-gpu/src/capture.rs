@@ -248,8 +248,88 @@ pub(crate) fn frame_drew(frame: u64, drawn: u64) {
     }
 }
 
+/// Event shots: when the title reports an event (an item picked up, a scan, an achievement's
+/// progress), the next frame is saved as a picture, with a line about the event, for working out
+/// which item it was and where. In test builds only (the `event-shots` feature); there on by
+/// default, the first few of each event a session; in
+/// `%APPDATA%\app.skuza.vodka\capturas`, or the folder `LARP_EVENT_SHOTS` names (`0`: none).
+/// The pictures stay on this PC.
+pub(crate) fn event_folder() -> Option<&'static PathBuf> {
+    if !cfg!(feature = "event-shots") {
+        return None;
+    }
+    static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| match std::env::var_os("LARP_EVENT_SHOTS") {
+            Some(v) if v == "0" || v.is_empty() => None,
+            Some(v) => Some(PathBuf::from(v)),
+            None => std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("app.skuza.vodka").join("capturas")),
+        })
+        .as_ref()
+}
+
+/// How many pictures each event gets in a session, and all events together.
+const SHOTS_PER_EVENT: u32 = 10;
+const SHOTS_IN_ALL: u32 = 200;
+
+/// The frame an event picture is wanted from, and its file name.
+static EVENT_SHOT: std::sync::Mutex<Option<(u64, String)>> = std::sync::Mutex::new(None);
+
+/// The title reported `name`: the frame after this one is saved, and `line` (what the event said
+/// and where the player was) goes to `eventos.txt` with the picture's name.
+pub fn event(name: &str, line: &str) {
+    use std::collections::HashMap;
+    use std::io::Write;
+    static COUNTS: std::sync::Mutex<Option<(HashMap<String, u32>, u32)>> = std::sync::Mutex::new(None);
+    let Some(folder) = event_folder() else { return };
+    {
+        let mut counts = COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (each, all) = counts.get_or_insert_with(Default::default);
+        let n = each.entry(name.to_owned()).or_insert(0);
+        if *n >= SHOTS_PER_EVENT || *all >= SHOTS_IN_ALL {
+            return;
+        }
+        *n += 1;
+        *all += 1;
+    }
+    let _ = std::fs::create_dir_all(folder);
+    let stamp = {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let (d, s) = (secs / 86400, secs % 86400);
+        // Days since 1970 to a date (UTC), for file names that sort.
+        let z = d as i64 + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        format!("{year:04}-{month:02}-{day:02}_{:02}-{:02}-{:02}", s / 3600, s % 3600 / 60, s % 60)
+    };
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '-' }).collect();
+    let file = format!("{stamp}_UTC_{safe}");
+    let frame = crate::queue::presented() + 1;
+    // Events before the picture is taken share it: it is the same frame.
+    let picture = {
+        let mut shot = EVENT_SHOT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        shot.get_or_insert((frame, file)).1.clone()
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("eventos.txt")) {
+        let _ = writeln!(f, "{stamp} UTC\t{name}\t{line}\t{picture}.png");
+    }
+}
+
+fn event_due(n: u64) -> bool {
+    EVENT_SHOT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(|(f, _)| n >= *f)
+}
+
 /// Whether frame `n` is saved.
 pub(crate) fn wanted(n: u64) -> bool {
+    if event_due(n) {
+        return true;
+    }
     // Before the world, with `LARP_CAPTURE_WORLD`: every 16th frame too
     // (small pictures of menus, loading screens and title cards).
     let before_world = world_on() && n.is_multiple_of(16) && WORLD.load(std::sync::atomic::Ordering::Relaxed) == u64::MAX;
@@ -270,15 +350,29 @@ pub(crate) fn wanted(n: u64) -> bool {
 
 /// Saves 8-bit RGBA or BGRA rows (`pitch` bytes apart) as frame `n`.
 pub(crate) fn save(n: u64, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
-    save_as(&format!("frame-{n}"), width, height, pitch, bgra, rows);
+    let event = {
+        let mut shot = EVENT_SHOT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shot.as_ref().is_some_and(|(f, _)| n >= *f) { shot.take().map(|(_, name)| name) } else { None }
+    };
+    if let (Some(name), Some(folder)) = (event, event_folder()) {
+        save_in(folder, &name, width, height, pitch, bgra, rows);
+    }
+    if let Some(folder) = folder() {
+        save_in(folder, &format!("frame-{n}"), width, height, pitch, bgra, rows);
+    }
 }
 
 /// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size. The rows
 /// are taken here; the picture is compressed and written by a thread of
 /// its own (on the submitting thread that was 18% of its time with every
 /// 8th frame saved: a run's profile).
+#[cfg(feature = "diagnostics")]
 fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
     let Some(folder) = folder() else { return };
+    save_in(folder, name, width, height, pitch, bgra, rows);
+}
+
+fn save_in(folder: &std::path::Path, name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
     let step = if full_res() { 1usize } else { 2usize };
     let (w, h) = ((width / step as u32).max(1), (height / step as u32).max(1));
     // Filter byte 0 per row, then RGB of every `step`-th pixel of every `step`-th row.

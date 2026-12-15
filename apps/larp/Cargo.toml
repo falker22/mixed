@@ -32,6 +32,8 @@ tracing.workspace = true
 
 [features]
 replay = ["larp-gpu/replay"]
+# Mixed test builds only: a picture of the screen at each game event, for mapping the items.
+event-shots = ["larp-gpu/event-shots"]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
 # the host debug layer, scripted keys). Off in a plain release build.
 diagnostics = [

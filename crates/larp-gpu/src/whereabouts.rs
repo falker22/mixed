@@ -19,11 +19,13 @@ static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static SEEN: AtomicU64 = AtomicU64::new(0);
 static PARSED: AtomicU64 = AtomicU64::new(0);
 static SAID_MS: AtomicU64 = AtomicU64::new(0);
+/// When the position last went to the log, as milliseconds since the first.
+static LOGGED_MS: AtomicU64 = AtomicU64::new(0);
 
 /// How often the constants are read.
 const EVERY: Duration = Duration::from_millis(250);
 /// How often the position goes to the log.
-const LOG_EVERY: Duration = Duration::from_secs(2);
+const LOG_EVERY: Duration = Duration::from_secs(1);
 
 fn now_ms() -> u64 {
     u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -52,11 +54,11 @@ pub(crate) fn note(words: &[u32]) {
     TAKEN_MS.store(now, Relaxed);
     PARSED.fetch_add(1, Relaxed);
     let p = view.position;
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let log = last.is_none_or(|(_, at)| at.elapsed() >= LOG_EVERY);
-    *last = Some((p, Instant::now()));
-    drop(last);
-    if log {
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((p, Instant::now()));
+    let logged = LOGGED_MS.load(Relaxed);
+    if (logged == 0 || now.saturating_sub(logged) >= LOG_EVERY.as_millis() as u64)
+        && LOGGED_MS.compare_exchange(logged, now, Relaxed, Relaxed).is_ok()
+    {
         tracing::info!(x = p[0], y = p[1], z = p[2], "whereabouts: camera");
     }
 }

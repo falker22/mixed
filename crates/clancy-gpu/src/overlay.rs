@@ -1111,7 +1111,11 @@ mod copy {
             return None;
         }
         let at = match place {
-            Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
+            Place::Corner => {
+                // A picture as wide as the output (the Mixed strip) sits on the edge itself.
+                let margin = if f.Width == width { 0 } else { (14 * height).div_ceil(941) };
+                super::panels::place((f.Width, f.Height), (width, height), margin)
+            }
             _ => ((width - f.Width) / 2, (height - f.Height) / 2),
         };
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))

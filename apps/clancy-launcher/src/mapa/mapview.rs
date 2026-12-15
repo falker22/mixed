@@ -76,6 +76,8 @@ pub struct State {
     show_trail: bool,
     check_kind: String,
     check_area: String,
+    /// The filters' panel folded away, the map the whole width (as IGN's).
+    panel_hidden: bool,
 }
 
 impl Default for State {
@@ -115,6 +117,7 @@ impl Default for State {
             show_trail: false,
             check_kind: "card".into(),
             check_area: String::new(),
+            panel_hidden: false,
         }
     }
 }
@@ -336,6 +339,11 @@ impl Hub {
         self.live_rises();
 
         ui.horizontal_wrapped(|ui| {
+            let fold = if self.mapv.panel_hidden { tr!("☰ Filtros", "☰ Filters") } else { tr!("◀ Esconder filtros", "◀ Hide filters") };
+            if ui.button(fold).clicked() {
+                self.mapv.panel_hidden = !self.mapv.panel_hidden;
+            }
+            ui.separator();
             match (&self.mapv.atlas, &self.mapv.data) {
                 (_, Some(_)) => {
                     ui.spinner();
@@ -346,6 +354,19 @@ impl Hub {
                 }
                 (None, None) => {}
             }
+            ui.menu_button(tr!("⚙ Opções", "⚙ Options"), |ui| {
+            let mut changed = false;
+            changed |= ui.checkbox(&mut self.mapv.map.only_checked, tr!("Só pontos confirmados", "Only confirmed points")).changed();
+            changed |= ui.checkbox(&mut self.mapv.map.balloons, tr!("Ícones em balão (com ponta)", "Balloon icons (with a tail)")).changed();
+            changed |= ui.checkbox(&mut self.mapv.map.standard, tr!("Tenho a edição padrão (esconder Ultimate)", "I have the standard edition (hide Ultimate)")).changed();
+            if !self.mapv.map.wrong.is_empty() && ui.button(trf!("Mostrar de novo os {} que não tinham nada", "Show again the {} with nothing there", self.mapv.map.wrong.len())).clicked() {
+                self.mapv.map.wrong.clear();
+                changed = true;
+            }
+            if changed {
+                self.save_map();
+            }
+            ui.separator();
             if ui
                 .add_enabled(self.mapv.data.is_none(), egui::Button::new(tr!("🔄 Atualizar pontos", "🔄 Update points")))
                 .on_hover_text(tr!("Baixa de novo a lista do Open GTA 6 Map (ela cresce toda semana)", "Downloads the Open GTA 6 Map list again (it grows every week)"))
@@ -353,7 +374,6 @@ impl Hub {
             {
                 self.fetch_data(&ctx, true);
             }
-            ui.separator();
             if ui.add_enabled(!self.mapv.map.points.is_empty(), egui::Button::new(tr!("📤 Exportar meus pontos", "📤 Export my points"))).clicked() {
                 match map::export(&self.mapv.map.points) {
                     Ok(p) => {
@@ -367,6 +387,7 @@ impl Hub {
                 let _ = std::fs::create_dir_all(map::dir());
                 crate::mapa::util::open(&map::dir().display().to_string());
             }
+            });
         });
         self.live_bar(ui);
         if let Some(e) = self.mapv.data_error.clone() {
@@ -379,7 +400,9 @@ impl Hub {
 
         let height = ui.available_height().max(1.0);
         let sidebar = (ui.available_width() * 0.4).clamp(170.0, 300.0);
+        let folded = self.mapv.panel_hidden;
         ui.horizontal_top(|ui| {
+            if !folded {
             ui.allocate_ui_with_layout(vec2(sidebar, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(sidebar);
                 ui.set_height(height);
@@ -388,6 +411,7 @@ impl Hub {
                     self.side_panel(ui);
                 });
             });
+            }
             let width = ui.available_width().max(1.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click_and_drag());
             self.map_canvas(ui, rect, resp);
@@ -1096,8 +1120,14 @@ impl Hub {
 
     fn found_box(&mut self, ui: &mut egui::Ui, id: &str) -> bool {
         let mut found = self.mapv.map.taken.contains(id);
-        let text = egui::RichText::new(tr!("✔ Já peguei / encontrei", "✔ Found it")).strong();
-        if ui.checkbox(&mut found, text).changed() {
+        let (text, fill) = if found {
+            (tr!("✔ Já peguei (clique para desmarcar)", "✔ Found (click to undo)"), Color32::from_rgb(52, 140, 86))
+        } else {
+            (tr!("Marcar como pego", "Mark as found"), Color32::from_rgb(214, 62, 140))
+        };
+        let b = egui::Button::new(egui::RichText::new(text).strong().size(15.0).color(Color32::WHITE)).fill(fill).min_size(vec2(ui.available_width(), 34.0));
+        if ui.add(b).clicked() {
+            found = !found;
             if found {
                 self.mapv.map.taken.insert(id.to_owned());
             } else {
@@ -1269,13 +1299,6 @@ impl Hub {
             self.mapv.checklist = true;
         }
         ui.checkbox(&mut self.mapv.hide_taken, tr!("Esconder os que já peguei", "Hide what I found"));
-        changed |= ui.checkbox(&mut self.mapv.map.only_checked, tr!("Só pontos confirmados", "Only confirmed points")).on_hover_text(tr!("Esconde os pontos que a comunidade ainda não confirmou", "Hides the points not confirmed yet")).changed();
-        if !self.mapv.map.wrong.is_empty() && ui.small_button(trf!("Mostrar de novo os {} que não tinham nada", "Show again the {} with nothing there", self.mapv.map.wrong.len())).clicked() {
-            self.mapv.map.wrong.clear();
-            changed = true;
-        }
-        changed |= ui.checkbox(&mut self.mapv.map.balloons, tr!("Ícones em balão (com ponta)", "Balloon icons (with a tail)")).changed();
-        changed |= ui.checkbox(&mut self.mapv.map.standard, tr!("Tenho a edição padrão (esconder Ultimate)", "I have the standard edition (hide Ultimate)")).changed();
         if let Some(a) = &atlas {
             ui.horizontal(|ui| {
                 if ui.small_button(tr!("Só colecionáveis", "Collectibles only")).on_hover_text(tr!("O mapa limpo do começo", "The clean map from the start")).clicked() {

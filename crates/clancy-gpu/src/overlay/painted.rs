@@ -11,6 +11,7 @@ mod canvas;
 mod medium;
 mod paint;
 mod small;
+mod strip;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -144,7 +145,12 @@ fn card_loop(number: u64, from: Receiver<super::perf::Figures>) {
         if !ours() {
             continue;
         }
-        let canvas = medium::paint(&f, output().1, &mut widest);
+        // Mixed: a strip across the top unless CLANCY_PERF_LAYOUT=card asks for the card.
+        let canvas = if strip_layout() {
+            strip::paint(&f, output(), false)
+        } else {
+            medium::paint(&f, output().1, &mut widest)
+        };
         let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
         // Under the card's lock, which a change of size takes: a card made as the panel is hidden
         // is not shown after.
@@ -185,6 +191,11 @@ impl Recorder {
             height,
         }
     }
+}
+
+/// Whether the figures show as the Mixed strip (the default) rather than the card.
+fn strip_layout() -> bool {
+    !matches!(std::env::var("CLANCY_PERF_LAYOUT").as_deref(), Ok("card"))
 }
 
 fn output() -> (u32, u32) {

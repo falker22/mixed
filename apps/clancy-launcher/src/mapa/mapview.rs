@@ -140,8 +140,142 @@ fn decode(asset: &Asset, bytes: &[u8]) -> Option<egui::ColorImage> {
     };
     let img = if img.width() > most || img.height() > most { img.resize(most, most, image::imageops::FilterType::Triangle) } else { img };
     // The tiles keep their own colours: a tint over them flattened streets and buildings.
-    let rgba = img.to_rgba8();
+    let mut rgba = img.to_rgba8();
+    match asset {
+        Asset::Pin(n) if n == "magazine" => magazine_glyph(&mut rgba),
+        // Clothes and shoes: a pale pink pin with a black figure, hard to see on the map; a
+        // strong pink with the figure in white, as the Mixed pink.
+        Asset::Pin(n) if n == "clothing" || n == "footwear" => recolour_pin(&mut rgba, [214, 62, 140], [255, 255, 255]),
+        _ => {}
+    }
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+}
+
+/// The magazines' pin has a "V" on it, which says nothing: the letter is painted over in the pin's
+/// own colour and a small magazine is drawn in its place. The letter is told from the pin's edge as
+/// the dark that the outside does not reach without crossing the pin's colour.
+fn magazine_glyph(img: &mut image::RgbaImage) {
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    if w < 8 || h < 8 {
+        return;
+    }
+    // The pin's colour: the most common bright opaque one.
+    let mut counts: HashMap<[u8; 3], u32> = HashMap::new();
+    for p in img.pixels() {
+        let [r, g, b, a] = p.0;
+        if a > 250 && u32::from(r) + u32::from(g) + u32::from(b) > 300 {
+            *counts.entry([r / 8, g / 8, b / 8]).or_default() += 1;
+        }
+    }
+    let Some((&[r, g, b], _)) = counts.iter().max_by_key(|e| *e.1) else { return };
+    let fill = [r * 8 + 4, g * 8 + 4, b * 8 + 4];
+    let at = |x: i32, y: i32| (y * w + x) as usize;
+    let is_fill = |p: [u8; 4]| p[3] > 128 && (0..3).map(|i| (i32::from(p[i]) - i32::from(fill[i])).abs()).sum::<i32>() < 90;
+    let mut reached = vec![false; (w * h) as usize];
+    let mut queue = std::collections::VecDeque::new();
+    for y in 0..h {
+        for x in 0..w {
+            if img.get_pixel(x as u32, y as u32).0[3] < 128 {
+                reached[at(x, y)] = true;
+                queue.push_back((x, y));
+            }
+        }
+    }
+    while let Some((x, y)) = queue.pop_front() {
+        for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+            let (nx, ny) = (x + dx, y + dy);
+            if (0..w).contains(&nx) && (0..h).contains(&ny) && !reached[at(nx, ny)] && !is_fill(img.get_pixel(nx as u32, ny as u32).0) {
+                reached[at(nx, ny)] = true;
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+    let (mut x0, mut x1, mut y0, mut y1) = (w, -1, h, -1);
+    for y in 0..h {
+        for x in 0..w {
+            if !reached[at(x, y)] && !is_fill(img.get_pixel(x as u32, y as u32).0) {
+                (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+            }
+        }
+    }
+    if x1 < 0 {
+        return;
+    }
+    let (x0, x1, y0, y1) = ((x0 - 2).max(0), (x1 + 2).min(w - 1), (y0 - 2).max(0), (y1 + 2).min(h - 1));
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if !reached[at(x, y)] {
+                img.put_pixel(x as u32, y as u32, image::Rgba([fill[0], fill[1], fill[2], 255]));
+            }
+        }
+    }
+    // The magazine: a white page, its edge and title band dark, three lines of text.
+    let (cx, cy) = ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
+    let (pw, ph) = (w as f32 * 0.36, w as f32 * 0.46);
+    let (px0, py0) = (cx - pw / 2.0, cy - ph / 2.0);
+    let edge = (w as f32 / 28.0).max(1.0);
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32, y as f32);
+            if fx < px0 || fx >= px0 + pw || fy < py0 || fy >= py0 + ph {
+                continue;
+            }
+            let border = fx < px0 + edge || fx >= px0 + pw - edge || fy < py0 + edge || fy >= py0 + ph - edge;
+            let band = fy < py0 + ph * 0.28;
+            let line = [0.5, 0.66, 0.82].iter().any(|f| (fy - (py0 + ph * f)).abs() < edge / 2.0 + 0.5) && fx > px0 + pw * 0.2 && fx < px0 + pw * 0.8;
+            let c = if border || band || line { [22, 28, 48, 255] } else { [250, 250, 252, 255] };
+            img.put_pixel(x as u32, y as u32, image::Rgba(c));
+        }
+    }
+}
+
+/// The pin in `new_fill`, its figure in `glyph`: the pin's colour and the figure are told apart
+/// as [`magazine_glyph`] does, and each pixel between the two keeps its share of each.
+fn recolour_pin(img: &mut image::RgbaImage, new_fill: [u8; 3], glyph: [u8; 3]) {
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let mut counts: HashMap<[u8; 3], u32> = HashMap::new();
+    for p in img.pixels() {
+        let [r, g, b, a] = p.0;
+        if a > 250 && u32::from(r) + u32::from(g) + u32::from(b) > 300 {
+            *counts.entry([r / 8, g / 8, b / 8]).or_default() += 1;
+        }
+    }
+    let Some((&[r, g, b], _)) = counts.iter().max_by_key(|e| *e.1) else { return };
+    let fill = [r * 8 + 4, g * 8 + 4, b * 8 + 4];
+    let luma = |c: [u8; 3]| 0.3 * f32::from(c[0]) + 0.59 * f32::from(c[1]) + 0.11 * f32::from(c[2]);
+    let at = |x: i32, y: i32| (y * w + x) as usize;
+    let is_fill = |p: [u8; 4]| p[3] > 128 && (0..3).map(|i| (i32::from(p[i]) - i32::from(fill[i])).abs()).sum::<i32>() < 90;
+    let mut reached = vec![false; (w * h) as usize];
+    let mut queue = std::collections::VecDeque::new();
+    for y in 0..h {
+        for x in 0..w {
+            if img.get_pixel(x as u32, y as u32).0[3] < 128 {
+                reached[at(x, y)] = true;
+                queue.push_back((x, y));
+            }
+        }
+    }
+    while let Some((x, y)) = queue.pop_front() {
+        for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+            let (nx, ny) = (x + dx, y + dy);
+            if (0..w).contains(&nx) && (0..h).contains(&ny) && !reached[at(nx, ny)] && !is_fill(img.get_pixel(nx as u32, ny as u32).0) {
+                reached[at(nx, ny)] = true;
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+    let top = luma(fill).max(1.0);
+    for y in 0..h {
+        for x in 0..w {
+            if reached[at(x, y)] {
+                continue;
+            }
+            let p = img.get_pixel(x as u32, y as u32).0;
+            let t = (luma([p[0], p[1], p[2]]) / top).clamp(0.0, 1.0);
+            let c: [u8; 3] = std::array::from_fn(|i| (f32::from(glyph[i]) + (f32::from(new_fill[i]) - f32::from(glyph[i])) * t).round() as u8);
+            img.put_pixel(x as u32, y as u32, image::Rgba([c[0], c[1], c[2], p[3]]));
+        }
+    }
 }
 
 /// Something drawn at a place on the map, for clicks and the tooltip.

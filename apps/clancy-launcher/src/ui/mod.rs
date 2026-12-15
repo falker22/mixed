@@ -185,6 +185,8 @@ pub struct App {
     donors: (Vec<donors::Donor>, Option<Receiver<Vec<donors::Donor>>>),
     /// The side bar's top supporters were clicked: Support scrolls to its supporters' list.
     scroll_to_donors: bool,
+    /// "Analyze my last game": its lines, once asked.
+    last_report: Option<Vec<String>>,
     /// The game started to prepare its shaders (Tools), while it runs, and when it started.
     preparing: Option<(std::process::Child, std::time::Instant)>,
     /// The native keyboard and mouse controls were set up once by themselves this session (or
@@ -268,6 +270,7 @@ impl App {
             last_crash: None,
             donors: (Vec::new(), None),
             scroll_to_donors: false,
+            last_report: None,
             preparing: None,
             keys_tried: false,
             cache_sizes: None,

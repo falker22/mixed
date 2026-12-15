@@ -20,6 +20,7 @@ mod optiscaler;
 mod options;
 mod paths;
 mod play;
+mod report;
 mod services;
 mod settings;
 mod system;

@@ -36,6 +36,14 @@ impl App {
         head(ui, self.t("grp_cpu"), false);
         self.toggle_card(ui, "priority", "prio", "prio_note", true);
         self.toggle_card(ui, "mmcss", "mmcss", "mmcss_note", true);
+        head(ui, self.t("grp_mixed_opt"), false);
+        banner(ui, self.t("mixed_opt_note"), false);
+        self.toggle_card(ui, "mx_mimalloc", "mx_mimalloc", "mx_mimalloc_note", true);
+        self.toggle_card(ui, "mx_skip_lists", "mx_skip_lists", "mx_skip_lists_note", true);
+        self.toggle_card(ui, "mx_alias_share", "mx_alias_share", "mx_alias_share_note", true);
+        self.toggle_card(ui, "mx_texheap", "mx_texheap", "mx_texheap_note", true);
+        self.toggle_card(ui, "mx_rt_compact", "mx_rt_compact", "mx_rt_compact_note", true);
+        self.toggle_card(ui, "mx_low_ram", "mx_low_ram", "mx_low_ram_note", true);
         head(ui, self.t("grp_store"), false);
         self.toggle_card(ui, "store_ultimate", "store_ultimate", "store_ultimate_note", true);
         self.toggle_card(ui, "store_vice_city", "store_vice_city", "store_vice_city_note", true);

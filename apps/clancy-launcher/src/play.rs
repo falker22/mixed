@@ -243,6 +243,70 @@ fn ultra_values(on: bool, current: &str) -> Values {
         .collect()
 }
 
+/// Mixed's "PS5 Pro" look: the title's options above the Series X's own where the PS5 Pro's
+/// version goes higher (the community's preset for larp-more-better, its upscaler left to the
+/// launcher's own choice). Each option at the level the preset gives it.
+pub const PS5PRO: &[(&str, &str)] = &[
+    ("lighting_quality", "high"),
+    ("particle_quality", "high"),
+    ("subsurface_scatter_quality", "high"),
+    ("tessellation", "high"),
+    ("texture_quality", "high"),
+    ("water_quality", "high"),
+    ("decal_quality", "high"),
+    ("deepsurface_quality", "high"),
+    ("fur_display_quality", "high"),
+    ("hair_gpu_memory_budget", "high"),
+    ("hair_simulation_quality", "high"),
+    ("people_texture_limit", "high"),
+    ("people_props_texture_limit", "high"),
+    ("pom_quality", "high"),
+    ("shadow_alpha_shadow_quality", "high"),
+    ("shadow_grass_shadows", "high"),
+    ("shadow_long_shadows", "on"),
+    ("tree_tessellation_enabled", "on"),
+    ("vehicle_texture_limit", "ultra"),
+    ("volumetrics_raymarch_resolution_unclamped", "on"),
+    ("water_lighting_quality", "high"),
+    ("water_simulation_quality", "high"),
+    ("water_surface_wave_sim_quality", "high"),
+    ("map_msaa", "on"),
+    ("bvh_quality", "ultra"),
+    ("rt_lod_light_shadows", "on"),
+    ("global_illumination_quality", "high"),
+    ("reflection_quality", "high"),
+    ("mirror_quality", "high"),
+];
+
+/// The PS5 Pro switch as settings.ini lines: on, each option at its level; off, back to
+/// `default` only those the file (`current`) still has at the preset's level.
+fn ps5pro_values(on: bool, current: &str) -> Values {
+    let at = |k: &str, v: &str| {
+        current.lines().rev().find_map(|l| {
+            let (key, value) = l.split_once('=')?;
+            key.trim().eq_ignore_ascii_case(k).then(|| value.trim().eq_ignore_ascii_case(v))
+        }) == Some(true)
+    };
+    PS5PRO
+        .iter()
+        .filter(|(k, v)| on || at(k, v))
+        .map(|&(k, v)| (k, if on { v } else { "default" }.to_owned()))
+        .collect()
+}
+
+/// The PS5 Pro switch turned off: its options back to the title's own.
+pub fn ps5pro_off(layer: &Layer, game_dir: &str) -> std::io::Result<()> {
+    let Some(id) = crate::paths::title_id(game_dir) else { return Ok(()) };
+    let ini = layer.home.join("data").join(id).join("settings.ini");
+    let now = match std::fs::read_to_string(&ini) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let back = ps5pro_values(false, &now);
+    if back.is_empty() { Ok(()) } else { set_ini_values(&ini, &back) }
+}
+
 /// The launcher's record, in the title's data folder, of the values it last wrote to
 /// `settings.ini` and `menu_style.ini` at a Play ([`to_write`]).
 const WRITTEN: &str = "launcher_written.ini";
@@ -752,6 +816,19 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if s.on("mmcss") {
         set(&mut e, "CLANCY_MMCSS", "1".into());
     }
+    // Mixed: the optimizations to measure one at a time (Advanced), off until chosen.
+    for (key, var, value) in [
+        ("mx_mimalloc", "CLANCY_ALLOCATOR", "mimalloc"),
+        ("mx_skip_lists", "CLANCY_OPT_SKIP_UNTOUCHED_LISTS", "1"),
+        ("mx_alias_share", "CLANCY_ALIAS_SHARE", "1"),
+        ("mx_texheap", "CLANCY_TEXHEAP_COMPACT", "1"),
+        ("mx_rt_compact", "CLANCY_RT_COMPACT_PREBUILT", "1"),
+        ("mx_low_ram", "CLANCY_LOW_RAM", "1"),
+    ] {
+        if s.on(key) {
+            set(&mut e, var, value.into());
+        }
+    }
     if s.get("pipeline_wait") != "off" {
         set(&mut e, "CLANCY_PIPELINE_WAIT_MS", s.get("pipeline_wait").into());
     }
@@ -861,6 +938,9 @@ fn launch(s: &Settings, layer: &Layer, preload: bool) -> anyhow::Result<(Vec<Str
         let mut file = file;
         // Ultra only while the switch is on: turned off, [`ultra_off`] put the options back once,
         // so that a level chosen on the Game options page (or in F10) stays.
+        if s.on("quality_ps5pro") {
+            file.extend(ps5pro_values(true, ""));
+        }
         if s.on("quality_ultra") {
             file.extend(ultra_values(true, ""));
         }

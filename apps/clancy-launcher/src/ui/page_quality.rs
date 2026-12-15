@@ -117,6 +117,15 @@ impl App {
         self.picker_card(ui, "stream_budget", "budget", "budget_note", true);
         self.picker_card(ui, "texture_upgrades", "upgrades", "upgrades_note", true);
         head(ui, self.t("grp_ultra"), false);
+        let was_pro = self.s.on("quality_ps5pro");
+        self.toggle_card(ui, "quality_ps5pro", "ps5pro", "ps5pro_note", true);
+        if was_pro
+            && !self.s.on("quality_ps5pro")
+            && let Some(layer) = &self.root.layer
+            && let Err(e) = play::ps5pro_off(layer, self.s.get("game_dir"))
+        {
+            eprintln!("PS5 Pro look not put back: {e}");
+        }
         let was_ultra = self.s.on("quality_ultra");
         self.toggle_card(ui, "quality_ultra", "ultra", "ultra_note", true);
         if was_ultra

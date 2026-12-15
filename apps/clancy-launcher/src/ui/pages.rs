@@ -42,10 +42,65 @@ impl App {
                 self.s.set("frame_rate", cur);
             }
         }
+        ui.add_space(22.0);
+        self.last_game(ui);
         ui.add_space(18.0);
         egui::CollapsingHeader::new(RichText::new(self.t("game_folder")).font(strong()).color(c::SUB)).default_open(self.s.get("game_dir").is_empty()).show(ui, |ui| self.game_folder(ui));
         ui.add_space(14.0);
         self.facts(ui);
+    }
+
+    /// "Your last game": the build's log read back in a few lines, and every log of that game
+    /// put together in one file on the Desktop, to send.
+    fn last_game(&mut self, ui: &mut egui::Ui) {
+        let pt_br = self.lang == Lang::Pt;
+        ui.label(RichText::new(if pt_br { "ÚLTIMO JOGO" } else { "LAST GAME" }).font(cond(10.5)).extra_letter_spacing(2.0).color(c::SUB));
+        ui.add_space(4.0);
+        rule(ui);
+        ui.add_space(8.0);
+        let log = crate::mapa::util::play_log().filter(|p| p.is_file());
+        let mut analyze = false;
+        let mut bundle = false;
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(log.is_some(), |ui| {
+                analyze = outline_button(ui, if pt_br { "Analisar meu último jogo" } else { "Analyze my last game" }, c::ACCENT).clicked();
+                ui.add_space(8.0);
+                bundle = outline_button(ui, if pt_br { "Juntar logs para enviar" } else { "Bundle the logs to send" }, c::SUB)
+                    .on_hover_text(if pt_br { "Junta o resumo, o play-out.log e o play.log num arquivo só, na Área de Trabalho" } else { "Puts the summary, play-out.log and play.log in one file on the Desktop" })
+                    .clicked();
+            });
+            if log.is_none() {
+                ui.label(RichText::new(if pt_br { "Ainda não há log: jogue uma vez pela Mixed." } else { "No log yet: play once through Mixed." }).font(desc()).color(c::DIM));
+            }
+        });
+        if let Some(log) = &log {
+            if analyze {
+                match std::fs::read_to_string(log) {
+                    Ok(t) => self.last_report = Some(crate::report::summary(&crate::report::analyze(&crate::report::plain(&t)), !pt_br)),
+                    Err(e) => self.say(format!("{e}"), Kind::Error),
+                }
+            }
+            if bundle {
+                match crate::report::bundle(log, !pt_br) {
+                    Ok(p) => {
+                        self.say(if pt_br { format!("Pronto: {}", p.display()) } else { format!("Done: {}", p.display()) }, Kind::Info);
+                        if let Some(dir) = p.parent() {
+                            crate::paths::open(&dir.display().to_string());
+                        }
+                    }
+                    Err(e) => self.say(format!("{e}"), Kind::Error),
+                }
+            }
+        }
+        if let Some(lines) = &self.last_report {
+            ui.add_space(8.0);
+            egui::Frame::new().fill(c::FIELD).corner_radius(12).inner_margin(14).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for l in lines {
+                    ui.label(RichText::new(l).font(body()).color(c::TEXT));
+                }
+            });
+        }
     }
 
     /// "Recommended for your PC": what the suggestion sets, in one line, and Apply.

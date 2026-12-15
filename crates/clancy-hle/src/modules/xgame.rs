@@ -164,6 +164,8 @@ extern "system" fn write_event(
     if name.is_null() {
         return S_OK;
     }
+    // Mixed: the save as the game opened it, for the map (the events come as a save loads).
+    crate::jsav::noticed();
     // SAFETY: each non-null argument is a NUL-terminated string, as the API documents.
     let read = |p: *const c_char| if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() };
     let name = read(name);

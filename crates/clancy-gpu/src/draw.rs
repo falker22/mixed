@@ -5734,6 +5734,10 @@ impl State {
     /// specular hit-distance texture and fallback camera view constants for
     /// DLSS Ray Reconstruction. Zero-cost fast return when tracking is off.
     fn observe_rr_dispatch(&self, p: &HostPipeline) {
+        if crate::whereabouts::due() && p.stages.iter().any(|s| s.shader.hash == "71883e40620a567a") {
+            let words = self.probe_view_words(true, 1, 152, 0, 120);
+            crate::whereabouts::note(&words);
+        }
         if !crate::gbuffer::should_track() {
             return;
         }

@@ -176,7 +176,11 @@ extern "system" fn write_event(
     if worth_logging(n) {
         let dimensions = read(dimensions);
         let measurements = read(measurements);
-        tracing::info!(%name, count = n, %dimensions, %measurements, "game event");
+        // Where the player was, for the map to tell which item an event is about.
+        let position = clancy_gpu::whereabouts::last()
+            .map_or_else(|| "unknown".to_owned(), |(p, age)| format!("{:.1},{:.1},{:.1} ({age} s ago)", p[0], p[1], p[2]));
+        tracing::info!(%name, count = n, %dimensions, %measurements, %position, "game event");
+        clancy_gpu::capture::event(&name, &format!("count={n}\tdimensions={dimensions}\tmeasurements={measurements}\tposition={position}"));
     }
     S_OK
 }

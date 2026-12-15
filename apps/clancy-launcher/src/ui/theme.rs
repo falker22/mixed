@@ -95,7 +95,15 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
     let ui = load("segoe", &["segoeui.ttf"]);
     let semi = load("segoe-semibold", &["seguisb.ttf"]);
     let icons = load("icons", &["SegoeIcons.ttf", "segmdl2.ttf"]);
+    // The map's category icons are emoji: Windows' emoji and symbol fonts, last (in one colour).
+    let emoji = load("emoji", &["seguiemj.ttf"]);
+    let symbols = load("symbols", &["seguisym.ttf"]);
     let mut fallback: Vec<String> = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    for (have, name) in [(emoji, "emoji"), (symbols, "symbols")] {
+        if have {
+            fallback.push(name.to_owned());
+        }
+    }
     if ui {
         fallback.insert(0, "segoe".to_owned());
     }

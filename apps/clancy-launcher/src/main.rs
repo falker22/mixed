@@ -13,6 +13,7 @@ mod deps;
 mod iconres;
 mod donors;
 mod keymap;
+mod mapa;
 mod mods;
 mod nativekeys;
 mod optiscaler;

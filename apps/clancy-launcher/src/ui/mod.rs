@@ -36,8 +36,9 @@ pub use theme::{fonts, style, window_icon};
 use widgets::*;
 
 /// The pages: id, text key, glyph.
-const PAGES: [(&str, &str, char); 5] = [
+const PAGES: [(&str, &str, char); 6] = [
     ("home", "tab_home", '\u{E80F}'),
+    ("map", "tab_map", '\u{E707}'),
     ("graphics", "tab_graphics", '\u{E7F4}'),
     ("controls", "tab_controls", '\u{E962}'),
     ("game_mods", "tab_game_mods", '\u{E7FC}'),
@@ -197,6 +198,8 @@ pub struct App {
     key_wait: Option<(usize, bool)>,
     /// What the key editor's last change did.
     key_note: String,
+    /// The Map page (Mixed): its view, its points and the game followed live.
+    map: crate::mapa::Hub,
 }
 
 /// The Game options page's state: F10's catalogue (asked of `clancy.exe` once a language) and
@@ -270,8 +273,13 @@ impl App {
             old_offered: false,
             key_wait: None,
             key_note: String::new(),
+            map: crate::mapa::Hub::default(),
             root,
         };
+        crate::mapa::config::set_data_dir(app.root.dir.clone());
+        if let Some(layer) = &app.root.layer {
+            crate::mapa::util::set_play_log(layer.home.join("logs").join("play.log"));
+        }
         app.take_f10_changes();
         app
     }
@@ -1482,7 +1490,7 @@ impl App {
         let mut play = false;
         ctx.input(|i| {
             if i.modifiers.ctrl && !i.modifiers.alt {
-                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5];
+                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6];
                 for (n, k) in keys.iter().enumerate() {
                     if i.key_pressed(*k) {
                         self.page = n;
@@ -1522,6 +1530,12 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c::BASE).inner_margin(egui::Margin { left: 0, right: 12, top: 12, bottom: 0 })).show(ui, |ui| {
             egui::Frame::new().fill(c::PAGE).corner_radius(CornerRadius::same(14)).inner_margin(egui::Margin { left: 36, right: 14, top: 26, bottom: 6 }).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
+            // The map fills the page and scrolls in itself (wheel = zoom), outside the page's scroll.
+            if PAGES[self.page].0 == "map" {
+                page_title(ui, self.t(PAGES[self.page].1), self.t("sub_map"));
+                self.map.page(ui, !matches!(self.lang, Lang::Pt));
+                return;
+            }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 22, top: 0, bottom: 20 }).show(ui, |ui| {
                     ui.set_width((ui.available_width()).max(360.0));
@@ -1529,11 +1543,11 @@ impl eframe::App for App {
                     if id != "home" {
                         page_title(ui, self.t(PAGES[self.page].1), self.t(&format!("sub_{id}")));
                     }
-                    match self.page {
-                        0 => self.page_home(ui),
-                        1 => self.page_graphics(ui),
-                        2 => self.page_controls(ui),
-                        3 => self.page_game_mods(ui),
+                    match PAGES[self.page].0 {
+                        "home" => self.page_home(ui),
+                        "graphics" => self.page_graphics(ui),
+                        "controls" => self.page_controls(ui),
+                        "game_mods" => self.page_game_mods(ui),
                         _ => self.page_support(ui),
                     }
                 });

@@ -1,3 +1,14 @@
+Mixed: changes made to Clancy
+=============================
+
+Mixed is a fan-made test build of Clancy 1.9.1 (https://github.com/ka1qux/clancy-larp,
+GPL-3.0-or-later), modified from 15/12/2026, under the same license. It takes no donations.
+Its changes: the game's events and the player's place written to play.log; test builds keep
+a picture of each game event; the launcher has a Map page (map data from Open GTA 6 Map,
+https://github.com/fbritoferreira/gta6, CC BY 4.0, and collectible places from GTAVIMap,
+https://jeanropke.github.io/GTAVIMap/, reused as its author allows), and leaves out
+Clancy's donation, Discord and update parts. Everything else is Clancy's, credited below.
+
 Clancy: origin of the code and notices
 ======================================
 

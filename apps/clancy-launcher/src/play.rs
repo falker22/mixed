@@ -846,8 +846,16 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if !s.on("mx_geometry_whole") {
         set(&mut e, "CLANCY_GEOMETRY_WHOLE", "0".into());
     }
+    if !s.on("mx_prio_cap") {
+        set(&mut e, "CLANCY_TITLE_PRIORITY_MAX", "off".into());
+    }
+    if !s.on("mx_root_amd") {
+        set(&mut e, "CLANCY_ROOT_CONSTANTS_FIRST", "0".into());
+        set(&mut e, "CLANCY_ROOT_DENY_UNUSED", "0".into());
+    }
     for (key, var, value) in [
         ("mx_sendprep", "CLANCY_SENDPREP", "1"),
+        ("mx_root_static", "CLANCY_ROOT_STATIC_META", "1"),
         ("mx_texheap", "CLANCY_TEXHEAP_COMPACT", "1"),
         ("mx_rt_compact", "CLANCY_RT_COMPACT_PREBUILT", "1"),
         ("mx_low_ram", "CLANCY_LOW_RAM", "1"),

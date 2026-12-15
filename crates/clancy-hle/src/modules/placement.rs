@@ -544,6 +544,68 @@ pub extern "system" fn SetThreadGroupAffinity(
     }
 }
 
+/// The highest priority a title thread may ask for, below time-critical: on processors with 12
+/// logical processors or fewer (a 6-core Ryzen) `THREAD_PRIORITY_ABOVE_NORMAL` (+1), so the
+/// console's high-priority workers cannot starve the threads that record and send the card's
+/// work; none on larger ones. `CLANCY_TITLE_PRIORITY_MAX=off` lifts it, a number sets it.
+/// (VIctory Bogdy, `BOGDY_TITLE_PRIORITY_MAX`, from MiniXS #501: frames over 50 ms 2% of a
+/// 4-minute run against 13-28% without.)
+fn title_priority_max() -> Option<i32> {
+    static MAX: OnceLock<Option<i32>> = OnceLock::new();
+    *MAX.get_or_init(|| {
+        if let Ok(raw) = std::env::var("CLANCY_TITLE_PRIORITY_MAX") {
+            let s = raw.trim();
+            if s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("none") {
+                tracing::info!("title thread priority: no cap (CLANCY_TITLE_PRIORITY_MAX=off)");
+                return None;
+            }
+            if let Ok(v) = s.parse::<i32>() {
+                tracing::info!(max_priority = v, "title thread priority capped (CLANCY_TITLE_PRIORITY_MAX)");
+                return Some(v.clamp(-2, 14));
+            }
+        }
+        let logical = std::thread::available_parallelism().map_or(8, |n| n.get());
+        if logical <= 12 {
+            tracing::info!(
+                max_priority = 1,
+                logical,
+                "title thread priority capped at above normal on 12 logical processors or fewer (CLANCY_TITLE_PRIORITY_MAX=off lifts it)"
+            );
+            Some(1)
+        } else {
+            None
+        }
+    })
+}
+
+/// A title priority after the cap: time-critical (15 and up: the audio mixer) passes as asked.
+fn capped_priority(priority: i32, max: Option<i32>) -> i32 {
+    const THREAD_PRIORITY_TIME_CRITICAL: i32 = 15;
+    match max {
+        Some(max) if priority < THREAD_PRIORITY_TIME_CRITICAL && priority > max => max,
+        _ => priority,
+    }
+}
+
+/// The title's `SetThreadPriority`, capped at [`title_priority_max`].
+pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
+    let capped = capped_priority(priority, title_priority_max());
+    host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, capped)
+}
+
+/// Keeps Windows' wake boosts when the title turns them off (`CLANCY_PRIORITY_BOOST=0` lets it).
+pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i32) -> i32 {
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    let keep = *KEEP.get_or_init(|| {
+        !std::env::var("CLANCY_PRIORITY_BOOST").is_ok_and(|v| v.trim() == "0" || v.trim().eq_ignore_ascii_case("allow"))
+    });
+    if keep && disable != 0 {
+        tracing::debug!("priority boost: Windows' wake boosts kept");
+        return 1;
+    }
+    host!("kernel32.dll", "SetProcessPriorityBoost": extern "system" fn(*mut c_void, i32) -> i32)(process, disable)
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "placement",
@@ -553,13 +615,28 @@ pub(crate) fn module() -> HleModule {
             "api-ms-win-core-processtopology-*",
             "api-ms-win-core-processthreads-*",
         ],
-        exports: vec![hle_export!(SetThreadGroupAffinity), hle_export!(SetThreadAffinityMask), hle_export!(CreateThread)],
+        exports: vec![
+            hle_export!(SetThreadGroupAffinity),
+            hle_export!(SetThreadAffinityMask),
+            hle_export!(CreateThread),
+            hle_export!(SetThreadPriority),
+            hle_export!(SetProcessPriorityBoost),
+        ],
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CONSOLE_PROCESSORS, Mode, largest_cache_mask, parse_mode};
+    use super::{CONSOLE_PROCESSORS, Mode, capped_priority, largest_cache_mask, parse_mode};
+
+    #[test]
+    fn title_priorities_are_capped_but_time_critical_passes() {
+        assert_eq!(capped_priority(2, Some(1)), 1);
+        assert_eq!(capped_priority(1, Some(1)), 1);
+        assert_eq!(capped_priority(-1, Some(1)), -1);
+        assert_eq!(capped_priority(15, Some(1)), 15);
+        assert_eq!(capped_priority(2, None), 2);
+    }
     use std::ffi::OsStr;
 
     #[test]

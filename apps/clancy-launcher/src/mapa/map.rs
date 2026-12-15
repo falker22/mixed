@@ -85,6 +85,8 @@ pub struct Map {
     pub defaults_set: bool,
     /// The pins as balloons with a tail (the first look); otherwise small square icons on the spot.
     pub balloons: bool,
+    /// No "you are at an item" window outside the launcher (on top of the game).
+    pub no_popup: bool,
 }
 
 /// The kinds shown at first: the collectibles, without the hundreds of random loot boxes and
@@ -195,8 +197,9 @@ pub fn load() -> Map {
     Map {
         points: parse_points(&read("pontos.tsv")),
         taken: read("pegos.txt").lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect(),
-        hidden: read("filtros.txt").lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("edicao=") && *l != "so-confirmados" && *l != "filtros-iniciais" && *l != "icones=baloes").map(str::to_owned).collect(),
+        hidden: read("filtros.txt").lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("edicao=") && *l != "so-confirmados" && *l != "filtros-iniciais" && *l != "icones=baloes" && *l != "aviso-fora=nao").map(str::to_owned).collect(),
         balloons: read("filtros.txt").lines().any(|l| l.trim() == "icones=baloes"),
+        no_popup: read("filtros.txt").lines().any(|l| l.trim() == "aviso-fora=nao"),
         defaults_set: read("filtros.txt").lines().any(|l| l.trim() == "filtros-iniciais"),
         wrong: read("nao-estava.txt").lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect(),
         fixed: read("posicoes-corrigidas.txt")
@@ -227,6 +230,9 @@ pub fn save(map: &Map) -> Result<()> {
     }
     if map.balloons {
         filters.push("icones=baloes");
+    }
+    if map.no_popup {
+        filters.push("aviso-fora=nao");
     }
     if map.defaults_set {
         filters.push("filtros-iniciais");

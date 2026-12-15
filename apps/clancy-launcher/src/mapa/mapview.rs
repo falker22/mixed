@@ -70,6 +70,12 @@ pub struct State {
     /// What the person said no to, and when (not asked again for a while).
     declined: HashMap<String, std::time::Instant>,
     ask_found: Option<String>,
+    /// Since when the question is on screen (5 seconds unanswered: it counts as picked up).
+    ask_since: Option<std::time::Instant>,
+    /// The game the map last saw (a new one closes in on the player again).
+    seen_session: u64,
+    /// Which way the player last went (map units, length 1).
+    heading: Option<Vec2>,
     /// The list to tick what was found before (by collection, as the game's Progress screen).
     checklist: bool,
     /// Draw the path of the last minutes behind the player.
@@ -79,7 +85,13 @@ pub struct State {
     /// The filters' panel folded away, the map the whole width (as IGN's).
     panel_hidden: bool,
     /// The question "erase every pickup?" is open.
-    confirm_reset: bool,
+    pub(super) confirm_reset: bool,
+}
+
+impl State {
+    pub(super) fn asking(&self) -> bool {
+        self.ask_found.is_some()
+    }
 }
 
 impl Default for State {
@@ -115,6 +127,9 @@ impl Default for State {
             near: None,
             declined: HashMap::new(),
             ask_found: None,
+            ask_since: None,
+            seen_session: 0,
+            heading: None,
             checklist: false,
             show_trail: false,
             check_kind: "card".into(),
@@ -557,6 +572,14 @@ impl Hub {
             changed |= ui.checkbox(&mut self.mapv.map.only_checked, tr!("Só pontos confirmados", "Only confirmed points")).changed();
             changed |= ui.checkbox(&mut self.mapv.map.balloons, tr!("Ícones em balão (com ponta)", "Balloon icons (with a tail)")).changed();
             changed |= ui.checkbox(&mut self.mapv.map.standard, tr!("Tenho a edição padrão (esconder Ultimate)", "I have the standard edition (hide Ultimate)")).changed();
+            let mut popup = !self.mapv.map.no_popup;
+            if ui.checkbox(&mut popup, tr!("Avisar por cima do jogo quando estiver num item", "Tell me over the game when I am at an item"))
+                .on_hover_text(tr!("Com o launcher minimizado ou atrás do jogo, abre um aviso pequeno no canto de cima, à direita", "With the launcher minimized or behind the game, a small window opens at the top right"))
+                .changed()
+            {
+                self.mapv.map.no_popup = !popup;
+                changed = true;
+            }
             if !self.mapv.map.wrong.is_empty() && ui.button(trf!("Mostrar de novo os {} que não tinham nada", "Show again the {} with nothing there", self.mapv.map.wrong.len())).clicked() {
                 self.mapv.map.wrong.clear();
                 changed = true;
@@ -710,7 +733,7 @@ impl Hub {
                 Mark::Bubble(_, n) => trf!("{n} locais aqui: clique para aproximar", "{n} places here: click to zoom in"),
                 Mark::Loc(i) => self.mapv.atlas.as_ref().map(|a| {
                     let l = &a.locs[i];
-                    if l.what.is_empty() { l.name.clone() } else { format!("{}\n{}", l.name, crate::mapa::achievements::type_name(&l.what)) }
+                    if l.what.is_empty() { crate::mapa::tradu::name(&l.name) } else { format!("{}\n{}", crate::mapa::tradu::name(&l.name), crate::mapa::achievements::type_name(&l.what)) }
                 }).unwrap_or_default(),
                 Mark::Point(i) => self.mapv.map.points[i].name.clone(),
             };
@@ -721,7 +744,6 @@ impl Hub {
         self.map_buttons(ui, rect);
         self.reset_window(ui.ctx());
         self.card(ui, rect);
-        self.ask_found_card(ui, rect);
         self.checklist_window(ui.ctx());
         // The credit CC BY 4.0 asks for, always in sight.
         let credit = tr!("Mapa e pontos: Open GTA 6 Map (fbritoferreira), CC BY 4.0 · colecionáveis: GTAVIMap (jeanropke)", "Map and points: Open GTA 6 Map (fbritoferreira), CC BY 4.0 · collectibles: GTAVIMap (jeanropke)");
@@ -740,14 +762,14 @@ impl Hub {
 
     /// "Erase every pickup?": the list of what was found is kept in a copy first, then emptied,
     /// with the achievements reached.
-    fn reset_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn reset_window(&mut self, ctx: &egui::Context) {
         if !self.mapv.confirm_reset {
             return;
         }
         let n = self.mapv.map.taken.len();
         let mut open = true;
         let mut done = false;
-        egui::Window::new(tr!("Zerar coletas", "Reset pickups"))
+        egui::Window::new(tr!("Zerar coletas e conquistas", "Reset pickups and achievements"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -924,7 +946,7 @@ impl Hub {
                         });
                         for l in items {
                             let mut on = self.mapv.map.taken.contains(&l.id);
-                            let label = if l.area.is_empty() { l.name.clone() } else { format!("{}  ·  {}", l.name, l.area) };
+                            let label = if l.area.is_empty() { crate::mapa::tradu::name(&l.name) } else { format!("{}  ·  {}", crate::mapa::tradu::name(&l.name), l.area) };
                             if ui.checkbox(&mut on, label).changed() {
                                 changed = true;
                                 if on {
@@ -989,6 +1011,14 @@ impl Hub {
             return;
         }
         let now = ui.input(|i| i.time);
+        // A new game: follow again and close in on the player, whatever was done before.
+        if snap.session != self.mapv.seen_session {
+            self.mapv.seen_session = snap.session;
+            self.mapv.follow = true;
+            self.mapv.paused_at = None;
+            self.mapv.near_player = false;
+            self.mapv.heading = None;
+        }
         if dragged && self.mapv.follow {
             self.mapv.follow = false;
             self.mapv.paused_at = Some(now);
@@ -1022,13 +1052,35 @@ impl Hub {
         let s = self.to_screen(rect, p);
         let pulse = (ui.input(|i| i.time) as f32 * 3.0).sin() * 0.5 + 0.5;
         painter.circle_filled(s, 10.0 + 6.0 * pulse, Color32::from_rgba_unmultiplied(60, 220, 200, 50));
+        // Which way they go: from the last point at least 3 m back.
+        if let Some(back) = snap.trail.iter().rev().find(|t| t.distance(p) > 3.0 / 32.0) {
+            self.mapv.heading = Some((p - *back).normalized());
+        }
+        if let Some(d) = self.mapv.heading {
+            let n = vec2(-d.y, d.x);
+            let tip = s + d * 19.0;
+            let base = s + d * 10.0;
+            painter.add(egui::Shape::convex_polygon(vec![tip, base + n * 6.5, base - n * 6.5], Color32::from_rgb(60, 220, 200), egui::Stroke::new(1.5, Color32::WHITE)));
+        }
         painter.circle(s, 7.0, Color32::from_rgb(60, 220, 200), egui::Stroke::new(2.5, Color32::WHITE));
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
 
+    }
+
+    /// The game's position, each frame on any page: an item stood on is ticked, one stood near
+    /// for a few seconds is asked about.
+    pub(super) fn live_watch(&mut self, ctx: &egui::Context) {
+        let Some(live) = &self.mapv.live else { return };
+        let snap = live.snapshot();
+        let Some((pos, ago)) = snap.pos else { return };
+        if self.mapv.ask_found.is_some() || self.mapv.near.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         // Standing at an item not yet found: ask after a few seconds.
         if ago > 15.0 || self.mapv.ask_found.is_some() {
             return;
         }
+        let p = pos;
         let Some(a) = self.mapv.atlas.clone() else { return };
         // Standing on an item picked up by hand (within 2 m, the position is the player's own to
         // half a metre): ticked by itself, no question. In the test every card and magazine
@@ -1044,7 +1096,7 @@ impl Hub {
             self.mapv.map.taken.insert(id.clone());
             self.mapv.near = None;
             self.save_map();
-            self.say(true, trf!("Marcado sozinho: {name} (clique no ponto para desmarcar)", "Ticked by itself: {name} (click the point to undo)"));
+            self.say(true, trf!("Marcado sozinho: {} (clique no ponto para desmarcar)", "Ticked by itself: {} (click the point to undo)", crate::mapa::tradu::name(&name)));
             return;
         }
         let near = a
@@ -1060,6 +1112,7 @@ impl Hub {
             (Some(id), Some((was, since))) if *was == id => {
                 if since.elapsed() > std::time::Duration::from_secs(3) && !self.mapv.declined.contains_key(&id) {
                     self.mapv.ask_found = Some(id);
+                    self.mapv.ask_since = None;
                 }
             }
             (Some(id), _) => self.mapv.near = Some((id, std::time::Instant::now())),
@@ -1067,8 +1120,9 @@ impl Hub {
         }
     }
 
-    /// "Did you pick it up?", over the top of the map.
-    fn ask_found_card(&mut self, ui: &mut egui::Ui, rect: Rect) {
+    /// "Did you pick it up?": at the top right of the launcher, or (the launcher in the
+    /// background) in a small window over the game. Five seconds unanswered: picked up.
+    pub(super) fn ask_popup(&mut self, ctx: &egui::Context) {
         let Some(id) = self.mapv.ask_found.clone() else { return };
         let Some(a) = self.mapv.atlas.clone() else { return };
         // Gone, or already ticked (by the game's own counter, say): nothing left to ask.
@@ -1076,50 +1130,100 @@ impl Hub {
             self.mapv.ask_found = None;
             return;
         };
-        let kind = a.kind(&l.kind).map(|k| format!("{} {}", k.icon, crate::mapa::achievements::kind_name(&k.key, &k.name))).unwrap_or_default();
+        let (focused, minimized, monitor) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.viewport().minimized.unwrap_or(false), i.viewport().monitor_size));
+        let outside = minimized || !focused;
+        if outside && self.mapv.map.no_popup {
+            // Nobody sees it: no counting down either.
+            self.mapv.ask_since = None;
+            return;
+        }
+        let since = *self.mapv.ask_since.get_or_insert_with(std::time::Instant::now);
+        let left = 5.0 - since.elapsed().as_secs_f32();
+        let kind = a.kind(&l.kind).map(|k| crate::mapa::achievements::kind_name(&k.key, &k.name)).unwrap_or_default();
         let pin = a.pins.iter().any(|p| p == l.pin()).then(|| Asset::Pin(l.pin().to_owned())).and_then(|p| self.texture(&p));
-        let (name, what, description, community) = (l.name.clone(), crate::mapa::achievements::type_name(&l.what), l.description.clone(), l.community);
+        let name = crate::mapa::tradu::name(&l.name);
+        let description = crate::mapa::tradu::text(&l.description).0;
+        let community = l.community;
         let mut answer = None;
-        egui::Area::new(egui::Id::unique("pegou-item")).fixed_pos(pos2(rect.center().x - 190.0, rect.top() + 12.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_width(400.0);
-                ui.horizontal_top(|ui| {
-                    if let Some(t) = &pin {
-                        ui.add(egui::Image::new(t).fit_to_exact_size(vec2(48.0, 48.0)));
-                    }
-                    ui.vertical(|ui| {
-                        ui.weak(&kind);
-                        ui.strong(trf!("Você está em cima de: {}", "You are right at: {}", name));
-                        if !what.is_empty() && !kind.contains(&what) {
-                            ui.weak(&what);
-                        }
-                    });
-                });
-                if !description.is_empty() {
-                    ui.label(&description);
+        let body = |ui: &mut egui::Ui, answer: &mut Option<u8>| {
+            ui.horizontal_top(|ui| {
+                if let Some(t) = &pin {
+                    ui.add(egui::Image::new(t).fit_to_exact_size(vec2(40.0, 46.0)));
                 }
-                if community {
-                    ui.colored_label(Color32::from_rgb(240, 180, 60), tr!("⚠ Ponto ainda não confirmado pela comunidade: pode não estar aí.", "⚠ Point not confirmed yet: it may not be there."));
-                }
-                ui.add_space(4.0);
-                ui.label(tr!("Já pegou?", "Did you pick it up?"));
-                ui.horizontal(|ui| {
-                    if ui.button(tr!("✔ Peguei", "✔ Got it")).clicked() {
-                        answer = Some(1);
-                    }
-                    if ui.button(tr!("Ainda não", "Not yet")).clicked() {
-                        answer = Some(0);
-                    }
-                    if ui.button(tr!("✗ Não tem nada aqui", "✗ Nothing here")).on_hover_text(tr!("Esconde este ponto do mapa", "Hides this point from the map")).clicked() {
-                        answer = Some(2);
-                    }
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(kind.to_uppercase()).size(11.0).color(Color32::from_rgb(255, 205, 76)).extra_letter_spacing(1.5));
+                    ui.label(egui::RichText::new(trf!("Você está em cima de: {}", "You are right at: {}", name)).size(15.0).strong().color(Color32::WHITE));
                 });
             });
-        });
+            if !description.is_empty() {
+                ui.label(egui::RichText::new(&description).size(12.5).color(Color32::from_rgb(200, 190, 220)));
+            }
+            if community {
+                ui.colored_label(Color32::from_rgb(240, 180, 60), tr!("⚠ Ponto ainda não confirmado pela comunidade.", "⚠ Point not confirmed yet."));
+            }
+            ui.add_space(4.0);
+            // The countdown: a bar that empties, pink to orange.
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, 3.0, Color32::from_rgb(52, 36, 78));
+            let mut full = r;
+            full.set_width(r.width() * (left / 5.0).clamp(0.0, 1.0));
+            ui.painter().rect_filled(full, 3.0, Color32::from_rgb(255, 79, 154));
+            ui.label(egui::RichText::new(trf!("Conta como pego em {} s, se você não disser que não.", "Counts as picked up in {} s unless you say no.", left.ceil().max(0.0) as u32)).size(12.0).color(Color32::from_rgb(170, 160, 195)));
+            ui.horizontal(|ui| {
+                let go = egui::Button::new(egui::RichText::new(tr!("✔ Peguei", "✔ Got it")).strong().color(Color32::WHITE)).fill(Color32::from_rgb(232, 64, 140)).corner_radius(10);
+                if ui.add(go).clicked() {
+                    *answer = Some(1);
+                }
+                if ui.add(egui::Button::new(tr!("Não peguei", "Not picked up")).corner_radius(10)).clicked() {
+                    *answer = Some(0);
+                }
+                if ui.add(egui::Button::new(tr!("✗ Não tem nada aqui", "✗ Nothing here")).corner_radius(10)).on_hover_text(tr!("Esconde este ponto do mapa", "Hides this point from the map")).clicked() {
+                    *answer = Some(2);
+                }
+            });
+        };
+        let frame = egui::Frame::new()
+            .fill(Color32::from_rgb(28, 16, 46))
+            .stroke(egui::Stroke::new(1.5, Color32::from_rgb(255, 79, 154)))
+            .corner_radius(16)
+            .inner_margin(16);
+        if outside {
+            // Its own little window, on top of everything, at the screen's top right.
+            let width = 430.0;
+            let screen = monitor.unwrap_or(vec2(1920.0, 1080.0));
+            let builder = egui::ViewportBuilder::default()
+                .with_title("Mixed")
+                .with_decorations(false)
+                .with_always_on_top()
+                .with_taskbar(false)
+                .with_resizable(false)
+                .with_inner_size([width, 210.0])
+                .with_position([screen.x - width - 24.0, 24.0]);
+            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("mixed-pegou"), builder, |ctx, _| {
+                egui::CentralPanel::default().frame(frame).show(ctx, |ui| body(ui, &mut answer));
+            });
+        } else {
+            egui::Area::new(egui::Id::new("mixed-pegou"))
+                .anchor(egui::Align2::RIGHT_TOP, [-24.0, 24.0])
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    frame.show(ui, |ui| {
+                        ui.set_width(400.0);
+                        body(ui, &mut answer);
+                    });
+                });
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        if answer.is_none() && left <= 0.0 {
+            answer = Some(3);
+        }
         match answer {
-            Some(1) => {
+            Some(1) | Some(3) => {
                 self.mapv.map.taken.insert(id);
                 self.save_map();
+                if answer == Some(3) {
+                    self.say(true, trf!("Contou como pego: {name}", "Counted as picked up: {name}"));
+                }
                 self.mapv.ask_found = None;
             }
             Some(2) => {
@@ -1177,7 +1281,7 @@ impl Hub {
             for l in &a.labels {
                 let at = self.to_screen(rect, pos2(l.x, l.y));
                 if inside.contains(at) {
-                    outlined(painter, at, &l.name.to_uppercase(), 16.0, Color32::WHITE);
+                    outlined(painter, at, &crate::mapa::tradu::name(&l.name).to_uppercase(), 16.0, Color32::WHITE);
                 }
             }
             // Bubbles while zoomed out: the pins in a cell of the screen counted as one.
@@ -1427,7 +1531,7 @@ impl Hub {
         let Some(l) = a.locs.iter().find(|l| l.id == id) else { return false };
         let kind = a.kind(&l.kind);
         let mut changed = false;
-        ui.heading(&l.name);
+        ui.heading(crate::mapa::tradu::name(&l.name));
         ui.horizontal_wrapped(|ui| {
             if let Some(k) = kind {
                 ui.label(egui::RichText::new(format!("{} {}", k.icon, crate::mapa::achievements::kind_name(&k.key, &k.name))).color(rgb(k.colour)));
@@ -1471,9 +1575,13 @@ impl Hub {
             }
         }
         // No screenshots: they are captures of the game, its owner's work.
-        let (text, rows) = atlas::facts(&l.description);
+        let (pt, all) = crate::mapa::tradu::text(&l.description);
+        let (text, rows) = atlas::facts(&pt);
         if !text.is_empty() {
             ui.label(text);
+        }
+        if !all && ui.small_button(tr!("🌐 Traduzir o resto (Google Tradutor)", "🌐 Translate the rest")).on_hover_text(tr!("Parte do texto veio em inglês; abre no navegador já traduzido", "Part of the text is in English; opens it translated in the browser")).clicked() {
+            crate::mapa::util::open(&crate::mapa::tradu::translator_link(&l.description));
         }
         if !rows.is_empty() {
             egui::Grid::new("fatos").num_columns(2).striped(true).show(ui, |ui| {
@@ -1550,11 +1658,11 @@ impl Hub {
                     if shown >= 80 {
                         break;
                     }
-                    if l.name.to_lowercase().contains(&search) || l.what.to_lowercase().contains(&search) || l.area.to_lowercase().contains(&search) {
+                    if l.name.to_lowercase().contains(&search) || crate::mapa::tradu::name(&l.name).to_lowercase().contains(&search) || l.what.to_lowercase().contains(&search) || l.area.to_lowercase().contains(&search) {
                         shown += 1;
                         let icon = a.kind(&l.kind).map_or("", |k| k.icon.as_str());
                         let found = self.mapv.map.taken.contains(&l.id);
-                        let text = egui::RichText::new(format!("{icon} {}", l.name)).color(if found { Color32::GRAY } else { ui.visuals().text_color() });
+                        let text = egui::RichText::new(format!("{icon} {}", crate::mapa::tradu::name(&l.name))).color(if found { Color32::GRAY } else { ui.visuals().text_color() });
                         if ui.selectable_label(false, text).on_hover_text(&l.area).clicked() {
                             go = Some((Sel::Loc(l.id.clone()), pos2(l.x, l.y)));
                         }

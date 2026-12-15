@@ -25,6 +25,7 @@ impl Hub {
         self.ensure_map_data(ui.ctx(), true);
         self.take_loaded(ui.ctx());
         self.live_rises();
+        self.reset_window(ui.ctx());
         let Some(atlas) = self.mapv.atlas.clone() else {
             ui.spinner();
             ui.label(tr!("Carregando as coleções do mapa…", "Loading map collections…"));
@@ -141,6 +142,18 @@ impl Hub {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let clear = egui::Button::new(RichText::new(tr!("🗑 Zerar conquistas", "🗑 Reset achievements")).font(font("semibold", 14.0)).color(Color32::from_rgb(240, 110, 130)))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(120, 50, 80)))
+                    .corner_radius(16)
+                    .min_size(vec2(0.0, 32.0));
+                if ui.add_enabled(!self.mapv.map.taken.is_empty() || !self.unlocked.is_empty(), clear)
+                    .on_hover_text(tr!("Volta as conquistas a zero (os itens marcados no mapa também). Pede confirmação antes.", "Sets the achievements back to zero (the items ticked on the map too). Asks first."))
+                    .clicked()
+                {
+                    self.mapv.confirm_reset = true;
+                }
+                ui.add_space(6.0);
                 let mut groups: Vec<String> = list.iter().map(|a| a.group.clone()).filter(|g| !g.is_empty()).collect();
                 groups.sort();
                 groups.dedup();

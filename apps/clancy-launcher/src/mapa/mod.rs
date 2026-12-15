@@ -21,6 +21,7 @@ pub mod json;
 pub mod live;
 pub mod map;
 pub mod mapview;
+pub mod tradu;
 
 #[derive(Default)]
 pub struct Hub {
@@ -41,14 +42,18 @@ impl Hub {
             self.mapv.live = Some(live::Live::start(None, ctx.clone()));
         }
         self.live_rises();
+        self.live_watch(ctx);
         self.sync_achievements();
     }
 
     pub fn notifications(&mut self, ctx: &eframe::egui::Context) {
+        self.ask_popup(ctx);
         self.messages.retain(|message| message.2.elapsed().as_secs() < 8);
+        // Below the "did you pick it up?" card when it is open.
+        let y = if self.mapv.asking() { 290.0 } else { 24.0 };
         if let Some((ok, text, _)) = self.messages.last() {
             eframe::egui::Area::new(eframe::egui::Id::new("mixed-notification"))
-                .anchor(eframe::egui::Align2::RIGHT_TOP, [-30.0, 24.0])
+                .anchor(eframe::egui::Align2::RIGHT_TOP, [-30.0, y])
                 .show(ctx, |ui| {
                     eframe::egui::Frame::new().fill(eframe::egui::Color32::from_rgb(28, 16, 46))
                         .stroke(eframe::egui::Stroke::new(1.0, if *ok { eframe::egui::Color32::from_rgb(255, 205, 76) } else { eframe::egui::Color32::from_rgb(237, 61, 103) }))

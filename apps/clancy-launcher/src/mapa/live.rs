@@ -34,6 +34,8 @@ struct Shared {
     stats: std::collections::HashMap<String, f64>,
     achievements: std::collections::HashMap<String, u32>,
     rises: Vec<(Rise, Instant)>,
+    /// Goes up with each new game (a new log, or Play again).
+    session: u64,
 }
 
 /// What the map page needs, read once a frame.
@@ -44,6 +46,8 @@ pub struct Snapshot {
     pub trail: Vec<Pos2>,
     pub stats: Vec<(String, f64)>,
     pub achievements: Vec<(String, u32)>,
+    /// Changes when a new game starts.
+    pub session: u64,
 }
 
 #[derive(Clone, Default)]
@@ -105,6 +109,7 @@ impl Shared {
 
     /// A new game: no position, and the counters' next values are the save's, not rises.
     fn new_session(&mut self) {
+        self.session += 1;
         self.stats.clear();
         self.achievements.clear();
         self.rises.clear();
@@ -237,6 +242,7 @@ impl Live {
             trail: s.trail.iter().map(|(p, _)| *p).collect(),
             stats,
             achievements,
+            session: s.session,
         }
     }
 

@@ -46,6 +46,37 @@ pub(super) fn gradient(painter: &egui::Painter, rect: egui::Rect, left: egui::Co
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// A left-to-right gradient in a rectangle with round corners.
+pub(super) fn gradient_round(painter: &egui::Painter, rect: egui::Rect, radius: f32, left: egui::Color32, right: egui::Color32) {
+    let r = radius.min(rect.height() / 2.0).min(rect.width() / 2.0);
+    let corners = [
+        (egui::pos2(rect.right() - r, rect.top() + r), -90.0f32),
+        (egui::pos2(rect.right() - r, rect.bottom() - r), 0.0),
+        (egui::pos2(rect.left() + r, rect.bottom() - r), 90.0),
+        (egui::pos2(rect.left() + r, rect.top() + r), 180.0),
+    ];
+    let colour = |x: f32| {
+        let t = ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+        egui::Color32::from_rgba_premultiplied(m(left.r(), right.r()), m(left.g(), right.g()), m(left.b(), right.b()), m(left.a(), right.a()))
+    };
+    let mut mesh = egui::Mesh::default();
+    let c = rect.center();
+    mesh.colored_vertex(c, colour(c.x));
+    for (centre, start) in corners {
+        for k in 0..=8 {
+            let a = (start + 90.0 * k as f32 / 8.0).to_radians();
+            let p = centre + egui::vec2(a.cos(), a.sin()) * r;
+            mesh.colored_vertex(p, colour(p.x));
+        }
+    }
+    let n = mesh.vertices.len() as u32;
+    for i in 1..n {
+        mesh.add_triangle(0, i, if i + 1 < n { i + 1 } else { 1 });
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// Point sizes of `launcher.ps1` as pixels at 96 DPI (egui scales by the screen's own).
 pub(super) fn pt(points: f32) -> f32 {
     points * 96.0 / 72.0

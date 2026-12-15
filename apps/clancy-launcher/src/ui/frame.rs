@@ -125,12 +125,12 @@ impl App {
                 } else {
                     c::ACCENT
                 };
-                if on && !ending { gradient(ui.painter(), r, c::ACCENT, Color32::from_rgb(255, 133, 61)); } else { ui.painter().rect_filled(r, CornerRadius::same(10), fill); }
+                if on && !ending { super::theme::gradient_round(ui.painter(), r, 14.0, c::ACCENT, Color32::from_rgb(255, 133, 61)); } else { ui.painter().rect_filled(r, CornerRadius::same(14), fill); }
                 if ending {
-                    ui.painter().rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, c::BAD), StrokeKind::Inside);
+                    ui.painter().rect_stroke(r, CornerRadius::same(14), Stroke::new(1.0, c::BAD), StrokeKind::Inside);
                 }
                 if resp.has_focus() {
-                    ui.painter().rect_stroke(r.shrink(3.0), CornerRadius::same(4), Stroke::new(1.5, c::WHITE), StrokeKind::Inside);
+                    ui.painter().rect_stroke(r.shrink(3.0), CornerRadius::same(11), Stroke::new(1.5, c::WHITE), StrokeKind::Inside);
                 }
                 let tw = ui.fonts_mut(|f| f.layout_no_wrap(play_label.to_owned(), cond(17.0), c::TEXT).size().x);
                 let left = r.center().x - (13.0 + 12.0 + tw) / 2.0;

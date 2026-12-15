@@ -143,25 +143,39 @@ pub(super) fn paint(f: &Figures, (width, height): (u32, u32), small: bool) -> Ca
 
     let all = pieces(f);
     let shown = if small { &all[..1] } else { &all[..] };
-    for (n, p) in shown.iter().enumerate() {
-        // Measure first: a piece that does not fit is left out, with the rest.
-        let key_w = super::canvas::measure(KEY.at(k), p.key);
-        let bits_w: f32 = p.bits.iter().map(|(t, ty, _)| super::canvas::measure(ty.at(k), t) + 4.0 * k).sum();
-        if x + key_w + 6.0 * k + bits_w > right {
+    // Measure first: the pieces that fit (the rest left out), then the room left shared out
+    // between them, so the strip is used from end to end.
+    let width_of = |p: &Piece| {
+        super::canvas::measure(KEY.at(k), p.key) + 6.0 * k + p.bits.iter().map(|(t, ty, _)| super::canvas::measure(ty.at(k), t) + 4.0 * k).sum::<f32>()
+    };
+    let mut fit = Vec::new();
+    let mut used = 0.0;
+    for p in shown {
+        let pw = width_of(p);
+        let gap = if fit.is_empty() { 0.0 } else { GAP * k };
+        if x + used + gap + pw > right {
             break;
         }
+        used += gap + pw;
+        fit.push((p, pw));
+    }
+    let spare = (right - x - used).max(0.0);
+    let gap = if fit.len() > 1 { GAP * k + spare / (fit.len() - 1) as f32 } else { GAP * k };
+    for (n, (p, pw)) in fit.iter().enumerate() {
         if n > 0 {
-            // A thin divider.
-            let dx = (x - GAP * k / 2.0).round() as i32;
+            // A thin divider, in the middle of the gap.
+            let dx = (x - gap / 2.0).round() as i32;
             for y in (h as f32 * 0.3) as i32..(h as f32 * 0.72) as i32 {
                 c.put(dx, y, WHITE, 0.14);
             }
         }
-        x += c.write(x, base, KEY.at(k), LABEL, 0.9, Align::Left, p.key) + 6.0 * k;
+        let start = x;
+        let mut at = x + c.write(x, base, KEY.at(k), LABEL, 0.9, Align::Left, p.key) + 6.0 * k;
         for (t, ty, col) in &p.bits {
-            x += c.write(x, base, ty.at(k), *col, 1.0, Align::Left, t) + 4.0 * k;
+            at += c.write(at, base, ty.at(k), *col, 1.0, Align::Left, t) + 4.0 * k;
         }
-        x += GAP * k - 4.0 * k;
+        debug_assert!(at <= start + pw + 1.0);
+        x = start + pw + gap;
     }
 
     if graph_w > 0.0 && !f.times.is_empty() {
@@ -178,7 +192,8 @@ pub(super) fn paint(f: &Figures, (width, height): (u32, u32), small: bool) -> Ca
         c.put(xx, if bottom { edge + 1 } else { edge - 1 }, col, 0.35);
     }
 
-    let ground = 0.55 + 0.4 * panels::opacity();
+    // Lighter than the card: the game shows through.
+    let ground = 0.3 + 0.35 * panels::opacity();
     super::shade(&mut c.px, w, |_, _| ground);
     c
 }

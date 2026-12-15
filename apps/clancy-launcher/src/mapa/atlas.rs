@@ -221,6 +221,9 @@ impl Asset {
         let d = dir();
         match self {
             Asset::Tile(z, x, y) => (format!("{SITE}/tiles/day/{z}/{z},{y},{x}.webp"), d.join("tiles").join(format!("{z}-{y}-{x}.webp"))),
+            // (The meteorites' own pin is a rock with no pin around it: the hidden packages' pin is
+            // taken and a meteorite drawn on it, kept apart from the site's.)
+            Asset::Pin(p) if p == "meteorite" => (format!("{SITE}/icons/pins/hidden-package.webp"), d.join("pins").join("meteorite-mixed.webp")),
             Asset::Pin(p) => (format!("{SITE}/icons/pins/{p}.webp"), d.join("pins").join(format!("{p}.webp"))),
         }
     }

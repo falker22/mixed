@@ -78,6 +78,8 @@ pub struct State {
     check_area: String,
     /// The filters' panel folded away, the map the whole width (as IGN's).
     panel_hidden: bool,
+    /// The question "erase every pickup?" is open.
+    confirm_reset: bool,
 }
 
 impl Default for State {
@@ -118,6 +120,7 @@ impl Default for State {
             check_kind: "card".into(),
             check_area: String::new(),
             panel_hidden: false,
+            confirm_reset: false,
         }
     }
 }
@@ -143,6 +146,8 @@ fn decode(asset: &Asset, bytes: &[u8]) -> Option<egui::ColorImage> {
     let mut rgba = img.to_rgba8();
     match asset {
         Asset::Pin(n) if n == "magazine" => magazine_glyph(&mut rgba),
+        Asset::Pin(n) if n == "hidden-package" => package_glyph(&mut rgba),
+        Asset::Pin(n) if n == "meteorite" => meteorite_glyph(&mut rgba),
         // Clothes and shoes: a pale pink pin with a black figure, hard to see on the map; a
         // strong pink with the figure in white, as the Mixed pink.
         Asset::Pin(n) if n == "clothing" || n == "footwear" => recolour_pin(&mut rgba, [214, 62, 140], [255, 255, 255]),
@@ -151,23 +156,21 @@ fn decode(asset: &Asset, bytes: &[u8]) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
-/// The magazines' pin has a "V" on it, which says nothing: the letter is painted over in the pin's
-/// own colour and a small magazine is drawn in its place. The letter is told from the pin's edge as
-/// the dark that the outside does not reach without crossing the pin's colour.
-fn magazine_glyph(img: &mut image::RgbaImage) {
+/// A pin's own colour (the most common opaque one that is not the black of its edge) and which
+/// pixels the outside reaches without crossing it: its edge, not the figure inside.
+fn pin_parts(img: &image::RgbaImage) -> Option<([u8; 3], Vec<bool>)> {
     let (w, h) = (img.width() as i32, img.height() as i32);
     if w < 8 || h < 8 {
-        return;
+        return None;
     }
-    // The pin's colour: the most common bright opaque one.
     let mut counts: HashMap<[u8; 3], u32> = HashMap::new();
     for p in img.pixels() {
         let [r, g, b, a] = p.0;
-        if a > 250 && u32::from(r) + u32::from(g) + u32::from(b) > 300 {
+        if a > 250 && u32::from(r) + u32::from(g) + u32::from(b) > 60 {
             *counts.entry([r / 8, g / 8, b / 8]).or_default() += 1;
         }
     }
-    let Some((&[r, g, b], _)) = counts.iter().max_by_key(|e| *e.1) else { return };
+    let (&[r, g, b], _) = counts.iter().max_by_key(|e| *e.1)?;
     let fill = [r * 8 + 4, g * 8 + 4, b * 8 + 4];
     let at = |x: i32, y: i32| (y * w + x) as usize;
     let is_fill = |p: [u8; 4]| p[3] > 128 && (0..3).map(|i| (i32::from(p[i]) - i32::from(fill[i])).abs()).sum::<i32>() < 90;
@@ -190,32 +193,43 @@ fn magazine_glyph(img: &mut image::RgbaImage) {
             }
         }
     }
-    let (mut x0, mut x1, mut y0, mut y1) = (w, -1, h, -1);
+    Some((fill, reached))
+}
+
+/// The pin with its figure taken away (in `fill`, or its own colour), and where the figure was:
+/// its middle. For the pins whose figure says nothing or looks like something else.
+fn blank_pin(img: &mut image::RgbaImage, fill: Option<[u8; 3]>) -> Option<(f32, f32)> {
+    let (own, reached) = pin_parts(img)?;
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let fill = fill.unwrap_or(own);
+    let mut sum = (0.0, 0.0, 0.0);
     for y in 0..h {
         for x in 0..w {
-            if !reached[at(x, y)] && !is_fill(img.get_pixel(x as u32, y as u32).0) {
-                (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
-            }
-        }
-    }
-    if x1 < 0 {
-        return;
-    }
-    let (x0, x1, y0, y1) = ((x0 - 2).max(0), (x1 + 2).min(w - 1), (y0 - 2).max(0), (y1 + 2).min(h - 1));
-    for y in y0..=y1 {
-        for x in x0..=x1 {
-            if !reached[at(x, y)] {
+            if !reached[(y * w + x) as usize] {
+                sum = (sum.0 + x as f32, sum.1 + y as f32, sum.2 + 1.0);
                 img.put_pixel(x as u32, y as u32, image::Rgba([fill[0], fill[1], fill[2], 255]));
             }
         }
     }
-    // The magazine: a white page, its edge and title band dark, three lines of text.
-    let (cx, cy) = ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
-    let (pw, ph) = (w as f32 * 0.36, w as f32 * 0.46);
+    (sum.2 > 0.0).then(|| (sum.0 / sum.2, sum.1 / sum.2))
+}
+
+fn put(img: &mut image::RgbaImage, x: i32, y: i32, c: [u8; 3]) {
+    if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
+        img.put_pixel(x as u32, y as u32, image::Rgba([c[0], c[1], c[2], 255]));
+    }
+}
+
+/// The magazines' pin showed a "V": a small magazine instead (a white page, its edge and title
+/// band dark, three lines of text).
+fn magazine_glyph(img: &mut image::RgbaImage) {
+    let Some((cx, cy)) = blank_pin(img, None) else { return };
+    let w = img.width() as f32;
+    let (pw, ph) = (w * 0.36, w * 0.46);
     let (px0, py0) = (cx - pw / 2.0, cy - ph / 2.0);
-    let edge = (w as f32 / 28.0).max(1.0);
-    for y in 0..h {
-        for x in 0..w {
+    let edge = (w / 28.0).max(1.0);
+    for y in 0..img.height() as i32 {
+        for x in 0..img.width() as i32 {
             let (fx, fy) = (x as f32, y as f32);
             if fx < px0 || fx >= px0 + pw || fy < py0 || fy >= py0 + ph {
                 continue;
@@ -223,8 +237,58 @@ fn magazine_glyph(img: &mut image::RgbaImage) {
             let border = fx < px0 + edge || fx >= px0 + pw - edge || fy < py0 + edge || fy >= py0 + ph - edge;
             let band = fy < py0 + ph * 0.28;
             let line = [0.5, 0.66, 0.82].iter().any(|f| (fy - (py0 + ph * f)).abs() < edge / 2.0 + 0.5) && fx > px0 + pw * 0.2 && fx < px0 + pw * 0.8;
-            let c = if border || band || line { [22, 28, 48, 255] } else { [250, 250, 252, 255] };
-            img.put_pixel(x as u32, y as u32, image::Rgba(c));
+            put(img, x, y, if border || band || line { [22, 28, 48] } else { [250, 250, 252] });
+        }
+    }
+}
+
+/// The hidden packages' pin showed a chest (as the treasures'): a parcel instead, brown with a
+/// lighter tape across it.
+fn package_glyph(img: &mut image::RgbaImage) {
+    let Some((cx, cy)) = blank_pin(img, Some([46, 52, 78])) else { return };
+    let w = img.width() as f32;
+    let (bw, bh) = (w * 0.50, w * 0.40);
+    let (x0, y0) = (cx - bw / 2.0, cy - bh / 2.0);
+    let edge = (w / 28.0).max(1.0);
+    for y in 0..img.height() as i32 {
+        for x in 0..img.width() as i32 {
+            let (fx, fy) = (x as f32, y as f32);
+            if fx < x0 || fx >= x0 + bw || fy < y0 || fy >= y0 + bh {
+                continue;
+            }
+            let border = fx < x0 + edge || fx >= x0 + bw - edge || fy < y0 + edge || fy >= y0 + bh - edge;
+            let lid = (fy - (y0 + bh * 0.3)).abs() < edge / 2.0 + 0.4;
+            let tape = (fx - cx).abs() < bw * 0.09;
+            let c = if border || lid { [74, 46, 24] } else if tape { [236, 206, 150] } else { [196, 134, 72] };
+            put(img, x, y, c);
+        }
+    }
+}
+
+/// The meteorites' pin was a rock with no pin around it: on a pin as the others, purple, a grey
+/// rock falling with an orange tail.
+fn meteorite_glyph(img: &mut image::RgbaImage) {
+    let Some((cx, cy)) = blank_pin(img, Some([88, 46, 132])) else { return };
+    let w = img.width() as f32;
+    let r = w * 0.15;
+    let (rx, ry) = (cx + w * 0.08, cy + w * 0.07);
+    for y in 0..img.height() as i32 {
+        for x in 0..img.width() as i32 {
+            let (fx, fy) = (x as f32, y as f32);
+            // The tail: a band toward the top left, hot at the rock, fading away from it.
+            let (dx, dy) = (rx - fx, ry - fy);
+            let along = (dx + dy) / std::f32::consts::SQRT_2;
+            let across = (dx - dy).abs() / std::f32::consts::SQRT_2;
+            if along > 0.0 && along < w * 0.36 && across < r * (1.0 - along / (w * 0.42)) {
+                let t = along / (w * 0.36);
+                let c = [255, (170.0 + 60.0 * t) as u8, (60.0 + 120.0 * t) as u8];
+                put(img, x, y, c);
+            }
+            let d = ((fx - rx).powi(2) + (fy - ry).powi(2)).sqrt();
+            if d < r {
+                let c = if d > r - (w / 28.0).max(1.0) { [40, 36, 44] } else if (fx - rx + r * 0.3).hypot(fy - ry + r * 0.3) < r * 0.3 { [190, 186, 192] } else { [140, 134, 142] };
+                put(img, x, y, c);
+            }
         }
     }
 }
@@ -501,6 +565,10 @@ impl Hub {
                 self.save_map();
             }
             ui.separator();
+            if ui.add_enabled(!self.mapv.map.taken.is_empty(), egui::Button::new(egui::RichText::new(tr!("🗑 Zerar coletas…", "🗑 Reset pickups…")).color(Color32::from_rgb(240, 110, 110)))).clicked() {
+                self.mapv.confirm_reset = true;
+                ui.close();
+            }
             if ui
                 .add_enabled(self.mapv.data.is_none(), egui::Button::new(tr!("🔄 Atualizar pontos", "🔄 Update points")))
                 .on_hover_text(tr!("Baixa de novo a lista do Open GTA 6 Map (ela cresce toda semana)", "Downloads the Open GTA 6 Map list again (it grows every week)"))
@@ -651,6 +719,7 @@ impl Hub {
         }
 
         self.map_buttons(ui, rect);
+        self.reset_window(ui.ctx());
         self.card(ui, rect);
         self.ask_found_card(ui, rect);
         self.checklist_window(ui.ctx());
@@ -666,6 +735,56 @@ impl Hub {
         }
         if self.mapv.map.points.iter().any(|p| p.when(self.mapv.map.chapter) == When::LastChance && !self.mapv.map.taken.contains(&p.id)) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+        }
+    }
+
+    /// "Erase every pickup?": the list of what was found is kept in a copy first, then emptied,
+    /// with the achievements reached.
+    fn reset_window(&mut self, ctx: &egui::Context) {
+        if !self.mapv.confirm_reset {
+            return;
+        }
+        let n = self.mapv.map.taken.len();
+        let mut open = true;
+        let mut done = false;
+        egui::Window::new(tr!("Zerar coletas", "Reset pickups"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_max_width(380.0);
+                ui.label(egui::RichText::new(trf!("Isso vai remover todos os {} itens já coletados do mapa.", "This removes all {} items already found from the map.", n)).strong());
+                ui.label(tr!(
+                    "As conquistas da Mixed também voltam a zero. Uma cópia da lista fica guardada na pasta do mapa (pegos-copia-…txt).",
+                    "The Mixed achievements go back to zero too. A copy of the list is kept in the map folder (pegos-copia-…txt)."
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let erase = egui::Button::new(egui::RichText::new(tr!("Zerar tudo", "Reset everything")).strong().color(Color32::WHITE)).fill(Color32::from_rgb(190, 50, 60));
+                    if ui.add(erase).clicked() {
+                        done = true;
+                    }
+                    if ui.button(tr!("Cancelar", "Cancel")).clicked() {
+                        self.mapv.confirm_reset = false;
+                    }
+                });
+            });
+        if !open {
+            self.mapv.confirm_reset = false;
+        }
+        if done {
+            let d = map::dir();
+            let copy = d.join(format!("pegos-copia-{}.txt", crate::mapa::achievements::today()));
+            let list: Vec<&str> = self.mapv.map.taken.iter().map(String::as_str).collect();
+            let _ = std::fs::create_dir_all(&d);
+            let _ = std::fs::write(&copy, list.join("\r\n"));
+            self.mapv.map.taken.clear();
+            self.save_map();
+            self.unlocked.clear();
+            let _ = crate::mapa::achievements::save(&self.unlocked);
+            self.mapv.confirm_reset = false;
+            self.say(true, trf!("Coletas zeradas ({} itens). Cópia em {}", "Pickups reset ({} items). Copy in {}", n, copy.display()));
         }
     }
 
@@ -1064,10 +1183,13 @@ impl Hub {
             // Bubbles while zoomed out: the pins in a cell of the screen counted as one.
             // The grid is fixed to the map, in steps of a power of two, so moving the map never
             // regroups the pins (which made them flicker); only zooming does.
-            let px = if self.mapv.scale < 14.0 { 64.0 } else if self.mapv.scale < 28.0 { 30.0 } else { 0.0 };
+            // Each kind is grouped apart (as IGN's map shows each collection with its own icon):
+            // a card never hides a flamingo in a bubble of cards.
+            let px = if self.mapv.scale < 14.0 { 40.0 } else if self.mapv.scale < 28.0 { 26.0 } else { 0.0 };
             let cell = if px > 0.0 { 2f32.powf((px / self.mapv.scale).log2().round()) } else { 0.0 };
             let wide = rect.expand(160.0);
-            let mut cells: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+            let mut cells: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
+            let kind_no: HashMap<&str, i32> = a.kinds.iter().enumerate().map(|(n, k)| (k.key.as_str(), n as i32)).collect();
             let mut order = Vec::new();
             for (i, l) in a.locs.iter().enumerate() {
                 if !self.loc_shown(a, l) {
@@ -1077,7 +1199,8 @@ impl Hub {
                 if !wide.contains(at) {
                     continue;
                 }
-                let key = if cell > 0.0 { ((l.x / cell).floor() as i32, (l.y / cell).floor() as i32) } else { (i as i32, -1) };
+                let kind = kind_no.get(l.kind.as_str()).copied().unwrap_or(-1);
+                let key = if cell > 0.0 { ((l.x / cell).floor() as i32, (l.y / cell).floor() as i32, kind) } else { (i as i32, -1, kind) };
                 let e = cells.entry(key).or_default();
                 if e.is_empty() {
                     order.push(key);
@@ -1096,16 +1219,25 @@ impl Hub {
                     if !inside.contains(at) {
                         continue;
                     }
-                    let mut counts: HashMap<&str, usize> = HashMap::new();
-                    for i in list {
-                        *counts.entry(a.locs[*i].kind.as_str()).or_default() += 1;
+                    let first = &a.locs[list[0]];
+                    let fill = a.kind(&first.kind).map_or(Color32::GRAY, |k| rgb(k.colour));
+                    let pin = a.pins.iter().any(|p| p == first.pin()).then(|| Asset::Pin(first.pin().to_owned()));
+                    if let Some(t) = pin.and_then(|p| self.texture(&p)) {
+                        // The kind's own icon (the pin's square head), and how many under it.
+                        let r = Rect::from_center_size(at, vec2(26.0, 26.0));
+                        painter.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 52.0 / 64.0)), Color32::WHITE);
+                        let badge = at + vec2(13.0, -11.0);
+                        let text = list.len().to_string();
+                        let bw = 8.0 + 6.5 * text.len() as f32;
+                        painter.rect_filled(Rect::from_center_size(badge, vec2(bw.max(16.0), 15.0)), 7.5, Color32::from_rgb(28, 32, 40));
+                        painter.rect_stroke(Rect::from_center_size(badge, vec2(bw.max(16.0), 15.0)), 7.5, egui::Stroke::new(1.5, fill), egui::StrokeKind::Inside);
+                        painter.text(badge, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(10.5), Color32::WHITE);
+                    } else {
+                        let r = 11.0 + (list.len() as f32).log2() * 2.2;
+                        painter.circle(at, r + 4.0, fill.gamma_multiply(0.3), egui::Stroke::NONE);
+                        painter.circle(at, r, Color32::from_rgb(28, 32, 40), egui::Stroke::new(3.0, fill));
+                        painter.text(at, egui::Align2::CENTER_CENTER, list.len().to_string(), egui::FontId::proportional(13.0), Color32::WHITE);
                     }
-                    let top = counts.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(k, _)| k).unwrap_or_default();
-                    let fill = a.kind(top).map_or(Color32::GRAY, |k| rgb(k.colour));
-                    let r = 11.0 + (list.len() as f32).log2() * 2.2;
-                    painter.circle(at, r + 4.0, fill.gamma_multiply(0.3), egui::Stroke::NONE);
-                    painter.circle(at, r, Color32::from_rgb(28, 32, 40), egui::Stroke::new(3.0, fill));
-                    painter.text(at, egui::Align2::CENTER_CENTER, list.len().to_string(), egui::FontId::proportional(13.0), Color32::WHITE);
                     marks.push((at, Mark::Bubble(at, list.len())));
                 } else {
                     let i = list[0];

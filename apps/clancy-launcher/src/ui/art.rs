@@ -48,7 +48,7 @@ pub(super) fn gradient_word(painter: &egui::Painter, left_center: Pos2, word: &s
         // Leaning: each glyph's mesh skewed by its height (the top to the right).
         let mut shape = egui::epaint::TextShape::new(pos, galley, colour);
         shape.angle = 0.0;
-        painter.add(skewed(painter, shape, 0.18));
+        painter.add(skewed(painter, shape, 0.04));
         x += w;
     }
     Rect::from_min_size(pos2(left_center.x, left_center.y - height / 2.0), vec2(total, height))
@@ -69,8 +69,9 @@ fn skewed(painter: &egui::Painter, text: egui::epaint::TextShape, lean: f32) -> 
 
 /// The sunset with two palms, low and faint, in the corner of `area` (the page).
 pub(super) fn sunset(painter: &egui::Painter, area: Rect) {
-    let r = (area.height() * 0.19).clamp(90.0, 175.0);
-    let centre = pos2(area.right() - r - 70.0, area.bottom() - r * 0.72);
+    // Small, low in the corner as the mockup has it: under the settings, not behind them.
+    let r = (area.height() * 0.14).clamp(70.0, 140.0);
+    let centre = pos2(area.right() - r - 90.0, area.bottom() - r * 0.62);
     let painter = painter.with_clip_rect(area.intersect(painter.clip_rect()));
     // The glow behind the sun.
     for (k, a) in [(2.2f32, 10u8), (1.7, 14), (1.35, 20)] {

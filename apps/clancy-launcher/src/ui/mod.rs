@@ -1541,8 +1541,10 @@ impl eframe::App for App {
                 return;
             }
             if PAGES[self.page].0 == "achievements" {
-                page_title(ui, self.t("tab_achievements"), self.t("sub_achievements"));
-                self.map.page_achievements(ui, !matches!(self.lang, Lang::Pt));
+                // (The page draws its own header, with the last achievement beside it.)
+                egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 22, top: 0, bottom: 0 }).show(ui, |ui| {
+                    self.map.page_achievements(ui, !matches!(self.lang, Lang::Pt));
+                });
                 return;
             }
             // Play's page: the sunset with palms in its corner, behind the settings.

@@ -217,6 +217,11 @@ pub fn kind_name(key: &str, english: &str) -> String {
     pt.to_owned()
 }
 
+/// A group's name in the window's language.
+pub fn group_name(g: &str) -> &str {
+    group_title(g)
+}
+
 fn group_title(g: &str) -> &str {
     match g {
         "Collectibles" => tr!("Colecionáveis", "Collectibles"),

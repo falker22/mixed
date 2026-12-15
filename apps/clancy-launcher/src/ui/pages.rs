@@ -15,7 +15,7 @@ impl App {
         ui.add_space(24.0);
         let mut all = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(if pt_br { "AJUSTES RÁPIDOS" } else { "QUICK SETTINGS" }).font(cond(10.5)).color(c::SUB));
+            ui.label(RichText::new(if pt_br { "AJUSTES RÁPIDOS" } else { "QUICK SETTINGS" }).font(cond(10.5)).extra_letter_spacing(2.0).color(c::SUB));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let link = ui.add(egui::Label::new(RichText::new(if pt_br { "Todos os ajustes  →" } else { "All settings  →" }).font(strong()).color(c::TEXT)).sense(Sense::click()));
                 all = link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
@@ -30,7 +30,18 @@ impl App {
         self.picker_card(ui, "resolution", "resolution", "resolution_note", true);
         self.upscaler_row(ui);
         self.framegen_row(ui);
-        self.picker_card(ui, "frame_rate", "rate", "rate_note", true);
+        {
+            // The cap, with a short note (the long one stays on the settings page).
+            let (values, labels) = self.choices("frame_rate");
+            let mut cur = self.s.get("frame_rate").to_owned();
+            let mut changed = false;
+            card(ui, self.t("rate"), if pt_br { "O máximo de quadros por segundo." } else { "The most frames a second." }, true, |ui| {
+                changed = picker(ui, "frame_rate", &values, &labels, &mut cur, 250.0);
+            });
+            if changed {
+                self.s.set("frame_rate", cur);
+            }
+        }
         ui.add_space(18.0);
         egui::CollapsingHeader::new(RichText::new(self.t("game_folder")).font(strong()).color(c::SUB)).default_open(self.s.get("game_dir").is_empty()).show(ui, |ui| self.game_folder(ui));
         ui.add_space(14.0);

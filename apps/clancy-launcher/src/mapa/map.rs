@@ -90,7 +90,7 @@ pub struct Map {
 /// The kinds shown at first: the collectibles, without the hundreds of random loot boxes and
 /// parked cars, so the map starts clean; the rest is one tick away in the filters.
 pub fn shown_at_first(kind: &str, group: &str) -> bool {
-    group == "Collectibles" && !matches!(kind, "loot" | "vehicle")
+    group == "Collectibles" && kind != "loot"
 }
 
 const HEADER: &str = "# Build Hub, mapa v1: id\tcategoria\tnome\tx\ty\tnota\tjogo\tdesde\tate";

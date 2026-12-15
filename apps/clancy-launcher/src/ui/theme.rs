@@ -51,25 +51,28 @@ pub(super) fn pt(points: f32) -> f32 {
     points * 96.0 / 72.0
 }
 pub(super) fn body() -> FontId {
-    FontId::new(pt(10.5), FontFamily::Proportional)
+    FontId::new(pt(11.5), FontFamily::Proportional)
 }
 pub(super) fn title_font() -> FontId {
-    FontId::new(pt(11.0), FontFamily::Name("semibold".into()))
+    FontId::new(pt(12.5), FontFamily::Name("semibold".into()))
 }
 pub(super) fn desc() -> FontId {
-    FontId::new(pt(9.75), FontFamily::Proportional)
+    FontId::new(pt(10.5), FontFamily::Proportional)
 }
 pub(super) fn small() -> FontId {
     FontId::new(pt(9.0), FontFamily::Name("medium".into()))
 }
 pub(super) fn strong() -> FontId {
-    FontId::new(pt(10.0), FontFamily::Name("semibold".into()))
+    FontId::new(pt(11.0), FontFamily::Name("semibold".into()))
 }
 pub(super) fn cond(points: f32) -> FontId {
     FontId::new(pt(points), FontFamily::Name("cond".into()))
 }
 pub(super) fn head_font(points: f32) -> FontId {
     FontId::new(pt(points), FontFamily::Name("head".into()))
+}
+pub(super) fn logo(points: f32) -> FontId {
+    FontId::new(pt(points), FontFamily::Name("logo".into()))
 }
 pub(super) fn icon(points: f32) -> FontId {
     FontId::new(pt(points), FontFamily::Name("icons".into()))
@@ -82,13 +85,16 @@ pub(super) fn icon(points: f32) -> FontId {
 pub fn fonts(ctx: &egui::Context, cjk: bool) {
     let mut defs = egui::FontDefinitions::default();
     let dir = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
-    // Barlow (SIL Open Font License, assets/fonts/OFL.txt), in the launcher itself; Segoe UI
-    // behind it for what Barlow has no letters for (Cyrillic, some symbols).
+    // Mixed: Archivo, the mockup's font (SIL Open Font License, assets/fonts/Archivo-OFL.txt),
+    // in the launcher itself, cut to Latin; Segoe UI behind it for what it has no letters for
+    // (Cyrillic, some symbols).
     for (name, bytes) in [
-        ("barlow", &include_bytes!("../../assets/fonts/Barlow-Regular.ttf")[..]),
-        ("barlow-medium", &include_bytes!("../../assets/fonts/Barlow-Medium.ttf")[..]),
-        ("barlow-semibold", &include_bytes!("../../assets/fonts/Barlow-SemiBold.ttf")[..]),
-        ("barlow-bold", &include_bytes!("../../assets/fonts/Barlow-Bold.ttf")[..]),
+        ("archivo", &include_bytes!("../../assets/fonts/Archivo-Regular.ttf")[..]),
+        ("archivo-medium", &include_bytes!("../../assets/fonts/Archivo-Medium.ttf")[..]),
+        ("archivo-semibold", &include_bytes!("../../assets/fonts/Archivo-SemiBold.ttf")[..]),
+        ("archivo-bold", &include_bytes!("../../assets/fonts/Archivo-Bold.ttf")[..]),
+        ("archivo-extrabold", &include_bytes!("../../assets/fonts/Archivo-ExtraBold.ttf")[..]),
+        ("archivo-black-italic", &include_bytes!("../../assets/fonts/Archivo-BlackItalic.ttf")[..]),
     ] {
         defs.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_static(bytes)));
     }
@@ -121,11 +127,13 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
     }
     let with = |first: &[&str]| -> Vec<String> { first.iter().map(|s| (*s).to_owned()).chain(fallback.iter().cloned()).collect() };
     let _ = semi;
-    defs.families.insert(FontFamily::Proportional, with(&["barlow"]));
-    defs.families.insert(FontFamily::Name("semibold".into()), with(&["barlow-semibold"]));
-    defs.families.insert(FontFamily::Name("medium".into()), with(&["barlow-medium"]));
-    defs.families.insert(FontFamily::Name("cond".into()), with(&["barlow-bold"]));
-    defs.families.insert(FontFamily::Name("head".into()), with(&["barlow-semibold"]));
+    defs.families.insert(FontFamily::Proportional, with(&["archivo"]));
+    defs.families.insert(FontFamily::Name("semibold".into()), with(&["archivo-semibold"]));
+    defs.families.insert(FontFamily::Name("medium".into()), with(&["archivo-medium"]));
+    defs.families.insert(FontFamily::Name("cond".into()), with(&["archivo-bold"]));
+    defs.families.insert(FontFamily::Name("head".into()), with(&["archivo-extrabold"]));
+    defs.families.insert(FontFamily::Name("bold".into()), with(&["archivo-bold"]));
+    defs.families.insert(FontFamily::Name("logo".into()), with(&["archivo-black-italic"]));
     defs.families.insert(FontFamily::Name("icons".into()), if icons { with(&["icons"]) } else { fallback.clone() });
     ctx.set_fonts(defs);
 }

@@ -59,7 +59,7 @@ impl App {
         // The bar's ground: deep purple at the top into night blue.
         super::art::vertical(ui.painter(), rect, Color32::from_rgb(28, 12, 44), Color32::from_rgb(12, 14, 36));
         ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, c::LINE));
-        super::art::gradient_word(ui.painter(), pos2(rect.left() + 24.0, rect.top() + 54.0), "MIXED", cond(40.0));
+        super::art::gradient_word(ui.painter(), pos2(rect.left() + 24.0, rect.top() + 54.0), "MIXED", super::theme::logo(40.0));
         let badge = Rect::from_min_size(pos2(rect.left() + 28.0, rect.top() + 90.0), vec2(76.0, 25.0));
         ui.painter().rect_stroke(badge, 5, Stroke::new(1.0, c::GOOD), StrokeKind::Inside);
         paint_text(ui, badge.center(), Align2::CENTER_CENTER, "B U I L D", strong(), c::GOOD);
@@ -85,7 +85,7 @@ impl App {
                 p.circle_filled(pos2(r.right() - 16.0, r.center().y), 4.0, c::ACCENT);
             }
             paint_text(ui, pos2(r.left() + 22.0, r.center().y), Align2::CENTER_CENTER, &glyph.to_string(), icon(12.0), if sel { c::ACCENT } else { c::SUB });
-            let font = FontId::new(pt(11.0), eframe::egui::FontFamily::Name(if sel { "semibold" } else { "medium" }.into()));
+            let font = FontId::new(pt(12.5), eframe::egui::FontFamily::Name(if sel { "semibold" } else { "medium" }.into()));
             paint_text(ui, pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, self.t(key), font, if sel || resp.hovered() { c::TEXT } else { c::NAV_TEXT });
         }
         let version = Rect::from_min_size(pos2(rect.left() + 16.0, rect.bottom() - 70.0), vec2(rect.width() - 32.0, 48.0));

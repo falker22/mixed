@@ -73,6 +73,9 @@ pub fn init() {
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)
+                // play.log is read by programs (the launcher's map reads `x=` and
+                // `name=`): no colour codes between a key and its value.
+                .with_ansi(false)
                 .with_writer(std::io::stderr),
         )
         .try_init();

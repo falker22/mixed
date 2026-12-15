@@ -44,10 +44,32 @@ jobs:
           $features = if ($env:VARIANT -eq 'teste') { @('--features', 'event-shots') } else { @() }
           cargo build --release --locked -p larp --target x86_64-pc-windows-msvc @features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build vodka-launcher.exe (with the Map tab)
+        env:
+          VODKA_BUILD_ID: mixed-${{ github.sha }}
+          COREPACK_ENABLE_AUTO_PIN: '0'
+        run: |
+          npm install --global pnpm@11.21.0
+          Push-Location launcher
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Push-Location launcher\src-tauri
+          $env:CARGO_TARGET_DIR = (Join-Path $env:GITHUB_WORKSPACE 'target\launcher')
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
       - name: Package
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item target\x86_64-pc-windows-msvc\release\vodka.exe out\
+          Copy-Item target\launcher\release\larp-launcher.exe out\vodka-launcher.exe
+          (Get-FileHash out\vodka-launcher.exe -Algorithm SHA256).Hash | Out-File out\vodka-launcher.exe.sha256 -Encoding ascii
           Copy-Item LICENSE out\
           (Get-FileHash out\vodka.exe -Algorithm SHA256).Hash | Out-File out\vodka.exe.sha256 -Encoding ascii
       - uses: actions/upload-artifact@v4

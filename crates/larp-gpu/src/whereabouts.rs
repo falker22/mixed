@@ -14,6 +14,11 @@ static LAST: Mutex<Option<([f32; 3], Instant)>> = Mutex::new(None);
 /// draw thread asks this before it reads the constants.
 static TAKEN_MS: AtomicU64 = AtomicU64::new(0);
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+/// Reads of the constants, and how many of them held a camera view: said
+/// every 30 s, to see how often the title runs the program they come from.
+static SEEN: AtomicU64 = AtomicU64::new(0);
+static PARSED: AtomicU64 = AtomicU64::new(0);
+static SAID_MS: AtomicU64 = AtomicU64::new(0);
 
 /// How often the constants are read.
 const EVERY: Duration = Duration::from_millis(250);
@@ -33,8 +38,19 @@ pub(crate) fn due() -> bool {
 
 /// The view constants of the frame (the words `rr::note_view` reads).
 pub(crate) fn note(words: &[u32]) {
-    TAKEN_MS.store(now_ms().max(1), Relaxed);
-    let Some(view) = crate::rr::View::of_constants(words) else { return };
+    let now = now_ms().max(1);
+    let seen = SEEN.fetch_add(1, Relaxed) + 1;
+    let said = SAID_MS.load(Relaxed);
+    if now.saturating_sub(said) >= 30_000 && SAID_MS.compare_exchange(said, now, Relaxed, Relaxed).is_ok() {
+        tracing::info!(seen, parsed = PARSED.load(Relaxed), words = words.len(), "whereabouts: reads");
+    }
+    let Some(view) = crate::rr::View::of_constants(words) else {
+        // Not a camera view this time: look again at the next run of the program, soon.
+        TAKEN_MS.store(now.saturating_sub(EVERY.as_millis() as u64 - 50).max(1), Relaxed);
+        return;
+    };
+    TAKEN_MS.store(now, Relaxed);
+    PARSED.fetch_add(1, Relaxed);
     let p = view.position;
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let log = last.is_none_or(|(_, at)| at.elapsed() >= LOG_EVERY);
@@ -45,8 +61,8 @@ pub(crate) fn note(words: &[u32]) {
     }
 }
 
-/// The last position, if one was taken in the last few seconds.
-pub fn last() -> Option<[f32; 3]> {
+/// The last position and how many seconds ago it was taken, if in the last five minutes.
+pub fn last() -> Option<([f32; 3], u64)> {
     let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    last.filter(|(_, at)| at.elapsed() < Duration::from_secs(5)).map(|(p, _)| p)
+    last.filter(|(_, at)| at.elapsed() < Duration::from_secs(300)).map(|(p, at)| (p, at.elapsed().as_secs()))
 }

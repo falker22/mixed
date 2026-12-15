@@ -609,7 +609,8 @@ impl App {
         self.offer_deps();
         self.offer_saves();
         self.offer_crash();
-        if self.s.get("update_check") == "on" {
+        // Mixed: no update check (Clancy's update would put Clancy back over it).
+        if self.s.get("update_check") == "on" && !crate::paths::MIXED {
             self.start_check();
             let (tx, rx) = channel();
             std::thread::spawn(move || {

@@ -118,8 +118,10 @@ impl App {
         head(ui, self.t("tab_advanced"), false);
         banner(ui, self.t("adv_show_note"), false);
         self.page_advanced(ui);
-        ui.add_space(12.0);
-        self.donors_section(ui);
+        if !paths::MIXED {
+            ui.add_space(12.0);
+            self.donors_section(ui);
+        }
     }
 }
 

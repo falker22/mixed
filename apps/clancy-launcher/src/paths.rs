@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+/// Mixed (Clancy with the live map), a fan test: no donations, no Discord, no updates over it.
+pub const MIXED: bool = true;
 pub const REPO_URL: &str = "https://github.com/ka1qux/clancy-larp";
 /// Where a player can support the project (a PIX donation page, LivePix).
 pub const DONATE_URL: &str = "https://livepix.gg/ka1qux";

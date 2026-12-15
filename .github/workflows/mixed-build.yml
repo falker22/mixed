@@ -1,0 +1,59 @@
+name: Mixed build (Windows, Clancy base)
+
+# Mixed: Clancy with the live map. A build is asked for by hand (Actions > Run workflow), or
+# made by a push to main.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "teste: with a picture at each game event (for mapping); aberta: without"
+        type: choice
+        options: [teste, aberta]
+        default: teste
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mixed-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Find DXC
+        run: |
+          $dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" | Sort-Object FullName | Select-Object -Last 1
+          if (-not $dxc) { throw 'dxc.exe not found in the Windows SDK' }
+          "DXC=$($dxc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $dxc.FullName --version
+      - name: Build clancy.exe and the launcher
+        env:
+          VARIANT: ${{ inputs.variant || 'teste' }}
+        run: |
+          $features = if ($env:VARIANT -eq 'teste') { @('--features', 'clancy/event-shots') } else { @() }
+          cargo build --release --locked -p clancy -p clancy-launcher @features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package
+        run: |
+          powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Out out\Mixed
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem out\Mixed -Recurse -File | Measure-Object | Select-Object -ExpandProperty Count
+          (Get-FileHash out\Mixed\bin\clancy.exe -Algorithm SHA256).Hash | Out-File out\Mixed\clancy.exe.sha256 -Encoding ascii
+          (Get-FileHash 'out\Mixed\Clancy Launcher.exe' -Algorithm SHA256).Hash | Out-File out\Mixed\launcher.exe.sha256 -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mixed-clancy-${{ inputs.variant || 'teste' }}
+          path: out\Mixed\
+          retention-days: 14

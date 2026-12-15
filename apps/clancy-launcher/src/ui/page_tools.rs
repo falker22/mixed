@@ -135,14 +135,14 @@ impl App {
                 act = "page";
             }
         });
-        card(ui, self.t("t_donate"), self.t("t_donate_note"), true, |ui| {
+        if !paths::MIXED { card(ui, self.t("t_donate"), self.t("t_donate_note"), true, |ui| {
             if button(ui, self.t("b_donate"), false, bw, 32.0).clicked() {
                 act = "donate";
             }
             if button(ui, self.t("b_pix_copy"), false, bw, 32.0).clicked() {
                 act = "pix";
             }
-        });
+        }); }
         let note = format!(
             "{}{}",
             fmt(self.t("upd_current"), &[&self.root.version]),

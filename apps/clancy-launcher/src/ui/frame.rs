@@ -86,6 +86,11 @@ impl App {
             paint_text(ui, pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, self.t(key), font, if sel || resp.hovered() { c::TEXT } else { c::NAV_TEXT });
         }
         let below = top + (ROW + 4.0) * PAGES.len() as f32 + 12.0;
+        // Mixed: a fan test that takes no donations; no Discord, supporters or donation buttons.
+        if paths::MIXED {
+            let _ = below;
+            return;
+        }
         // At the bottom: the Discord server, Support Clancy above it (outlined buttons), the
         // supporters running above them.
         let discord = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 18.0 - 40.0), vec2(rect.width() - 26.0, 40.0));

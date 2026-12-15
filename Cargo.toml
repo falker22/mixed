@@ -74,7 +74,10 @@ opt-level = 2
 debug = "line-tables-only"
 # Across crates: every title call enters `clancy-hle` and crosses into
 # `clancy-gpu`, and without this nothing is inlined over that line.
-lto = "thin"
+# Mixed: whole-program ("fat") LTO in one code unit, as larp-more-better builds: slower to
+# build, the same code faster on the processor's side (busy scenes).
+lto = "fat"
+codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p clancy --features diagnostics`),

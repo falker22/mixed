@@ -38,9 +38,9 @@ impl App {
         self.toggle_card(ui, "mmcss", "mmcss", "mmcss_note", true);
         head(ui, self.t("grp_mixed_opt"), false);
         banner(ui, self.t("mixed_opt_note"), false);
-        self.toggle_card(ui, "mx_mimalloc", "mx_mimalloc", "mx_mimalloc_note", true);
-        self.toggle_card(ui, "mx_skip_lists", "mx_skip_lists", "mx_skip_lists_note", true);
-        self.toggle_card(ui, "mx_alias_share", "mx_alias_share", "mx_alias_share_note", true);
+        self.toggle_card(ui, "mx_cpu_tuned", "mx_cpu_tuned", "mx_cpu_tuned_note", true);
+        self.toggle_card(ui, "mx_geometry_whole", "mx_geometry_whole", "mx_geometry_whole_note", true);
+        self.toggle_card(ui, "mx_sendprep", "mx_sendprep", "mx_sendprep_note", true);
         self.toggle_card(ui, "mx_texheap", "mx_texheap", "mx_texheap_note", true);
         self.toggle_card(ui, "mx_rt_compact", "mx_rt_compact", "mx_rt_compact_note", true);
         self.toggle_card(ui, "mx_low_ram", "mx_low_ram", "mx_low_ram_note", true);

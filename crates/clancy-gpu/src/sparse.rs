@@ -309,6 +309,25 @@ fn span_chunks(width: u64, chunk: u64, at: u64, len: u64) -> Option<(u32, u32)> 
     Some(((at / chunk) as u32, ((end - 1) / chunk) as u32))
 }
 
+/// Dedicated VRAM from which streamed geometry is committed whole: 14 GiB, so 16 GB cards that
+/// report a little less (16,064 to 16,338 MiB) count, and 8 to 12 GB cards stay tile-mapped.
+/// (larp #5499, ported for Mixed.)
+const GEOMETRY_WHOLE_VRAM: u64 = 14 << 30;
+
+/// Whether streamed geometry is committed whole on a card with `dedicated_vram` bytes:
+/// `CLANCY_GEOMETRY_WHOLE=0` (or `off`) keeps it tile-mapped on every card.
+fn geometry_whole_fits(dedicated_vram: u64) -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let off = *OFF.get_or_init(|| {
+        std::env::var("CLANCY_GEOMETRY_WHOLE").is_ok_and(|v| matches!(v.trim(), "0" | "off"))
+    });
+    !off && geometry_whole_at(dedicated_vram)
+}
+
+fn geometry_whole_at(dedicated_vram: u64) -> bool {
+    dedicated_vram >= GEOMETRY_WHOLE_VRAM
+}
+
 impl Sparse {
     /// A reserved buffer of `size` bytes (on `chunk`, whole tiles) starting in `state`, with
     /// unordered access, nothing mapped. `None` below the tiled resources tier its class needs
@@ -316,6 +335,23 @@ impl Sparse {
     /// whole.
     pub(crate) fn new(size: u64, chunk: u64, state: D3D12_RESOURCE_STATES, class: Class) -> Option<Arc<Sparse>> {
         let host = crate::host::host()?;
+        // Streamed geometry on a card with 14 GiB or more: made whole in its memory, not
+        // tile-mapped. Each tile mapping on the graphics queue holds the copies behind it
+        // (streaming hitches); `None` makes the caller commit the buffer whole.
+        if class == Class::Geometry {
+            let vram = host.adapter_memory();
+            if geometry_whole_fits(vram) {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::info!(
+                        vram_mb = vram >> 20,
+                        "streamed geometry: buffers made whole in the card's memory, not tile-mapped \
+                         (14 GiB or more; CLANCY_GEOMETRY_WHOLE=0 maps them)"
+                    );
+                });
+                return None;
+            }
+        }
         if tier(&host.device) < class.tier() || chunk == 0 || !chunk.is_multiple_of(TILE) {
             return None;
         }
@@ -671,7 +707,16 @@ pub(crate) fn counts(class: Class) -> Counts {
 
 #[cfg(test)]
 mod span_tests {
-    use super::{round_up_to_chunk, span_chunks, wine_no_sparse};
+    use super::{geometry_whole_at, round_up_to_chunk, span_chunks, wine_no_sparse};
+
+    #[test]
+    fn geometry_whole_from_14_gib() {
+        assert!(!geometry_whole_at(0));
+        assert!(!geometry_whole_at(12 << 30));
+        assert!(!geometry_whole_at((14 << 30) - 1));
+        assert!(geometry_whole_at(14 << 30));
+        assert!(geometry_whole_at(16_191 << 20));
+    }
 
     #[test]
     fn rounds_nonempty_width_without_overflow() {

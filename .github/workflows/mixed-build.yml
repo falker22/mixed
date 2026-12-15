@@ -45,10 +45,19 @@ jobs:
           $features = if ($env:VARIANT -eq 'teste') { @('--features', 'clancy/event-shots') } else { @() }
           cargo build --release --locked -p clancy -p clancy-launcher @features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build clancy-avx2.exe (processors with AVX2, FMA and BMI2)
+        env:
+          VARIANT: ${{ inputs.variant || 'teste' }}
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+        run: |
+          $features = if ($env:VARIANT -eq 'teste') { @('--features', 'clancy/event-shots') } else { @() }
+          cargo build --release --locked -p clancy @features --target-dir target-v3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package
         run: |
           powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Out out\Mixed
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target-v3\release\clancy.exe out\Mixed\bin\clancy-avx2.exe
           Get-ChildItem out\Mixed -Recurse -File | Measure-Object | Select-Object -ExpandProperty Count
           (Get-FileHash out\Mixed\bin\clancy.exe -Algorithm SHA256).Hash | Out-File out\Mixed\clancy.exe.sha256 -Encoding ascii
           (Get-FileHash 'out\Mixed\Clancy Launcher.exe' -Algorithm SHA256).Hash | Out-File out\Mixed\launcher.exe.sha256 -Encoding ascii

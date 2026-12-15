@@ -454,6 +454,30 @@ pub fn ultra_off(layer: &Layer, game_dir: &str) -> std::io::Result<()> {
     if back.is_empty() { Ok(()) } else { set_ini_values(&ini, &back) }
 }
 
+/// The runtime to play with: Mixed ships `clancy-avx2.exe` beside `clancy.exe`, the same code
+/// built for processors with AVX2, FMA and BMI2 (x86-64-v3: Ryzen and Intel 4th generation on),
+/// taken where the processor has them, the file is there and "Processor-tuned version" is on.
+pub fn runtime_exe(s: &crate::settings::Settings, layer: &Layer) -> std::path::PathBuf {
+    let tuned = layer.bin.join("clancy-avx2.exe");
+    if s.on("mx_cpu_tuned") && cpu_is_v3() && tuned.is_file() { tuned } else { layer.exe.clone() }
+}
+
+/// Whether this processor runs x86-64-v3 code.
+pub fn cpu_is_v3() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+            && std::arch::is_x86_feature_detected!("bmi1")
+            && std::arch::is_x86_feature_detected!("bmi2")
+            && std::arch::is_x86_feature_detected!("lzcnt")
+            && std::arch::is_x86_feature_detected!("movbe")
+            && std::arch::is_x86_feature_detected!("f16c")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 /// The translator's version the shader cache keys on, as `clancy.exe shader-key` says it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShaderKey {
@@ -816,11 +840,14 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if s.on("mmcss") {
         set(&mut e, "CLANCY_MMCSS", "1".into());
     }
-    // Mixed: the optimizations to measure one at a time (Advanced), off until chosen.
+    // Mixed: the optimizations to measure one at a time (Advanced). Sharing the alias pool,
+    // skipping untouched lists and mimalloc are left out on purpose: the first dots the water
+    // on an RX 9070 XT, the second ran slower on an RX 7800 XT, the third only cost memory.
+    if !s.on("mx_geometry_whole") {
+        set(&mut e, "CLANCY_GEOMETRY_WHOLE", "0".into());
+    }
     for (key, var, value) in [
-        ("mx_mimalloc", "CLANCY_ALLOCATOR", "mimalloc"),
-        ("mx_skip_lists", "CLANCY_OPT_SKIP_UNTOUCHED_LISTS", "1"),
-        ("mx_alias_share", "CLANCY_ALIAS_SHARE", "1"),
+        ("mx_sendprep", "CLANCY_SENDPREP", "1"),
         ("mx_texheap", "CLANCY_TEXHEAP_COMPACT", "1"),
         ("mx_rt_compact", "CLANCY_RT_COMPACT_PREBUILT", "1"),
         ("mx_low_ram", "CLANCY_LOW_RAM", "1"),
@@ -982,7 +1009,7 @@ fn launch(s: &Settings, layer: &Layer, preload: bool) -> anyhow::Result<(Vec<Str
     let name = if preload { "prepare" } else { "play" };
     let err = std::fs::File::create(logs.join(format!("{name}.log")))?;
     let out = std::fs::File::create(logs.join(format!("{name}-out.log")))?;
-    let mut cmd = std::process::Command::new(&layer.exe);
+    let mut cmd = std::process::Command::new(runtime_exe(s, layer));
     cmd.args(arguments(s)).current_dir(&layer.home).stdout(out).stderr(err).creation_flags(CREATE_NO_WINDOW);
     // The launcher's own CLANCY_* variables are not passed on: only what it sets.
     for (k, _) in std::env::vars_os() {

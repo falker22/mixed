@@ -1,0 +1,48 @@
+name: Mixed build (Windows)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mixed-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Find DXC
+        run: |
+          $dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" | Sort-Object FullName | Select-Object -Last 1
+          if (-not $dxc) { throw 'dxc.exe not found in the Windows SDK' }
+          "DXC=$($dxc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $dxc.FullName --version
+      - name: Build vodka.exe (MSVC, as the official release)
+        env:
+          VODKA_BUILD_ID: mixed-${{ github.sha }}
+        run: |
+          cargo build --release --locked -p larp --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item target\x86_64-pc-windows-msvc\release\vodka.exe out\
+          Copy-Item LICENSE out\
+          (Get-FileHash out\vodka.exe -Algorithm SHA256).Hash | Out-File out\vodka.exe.sha256 -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mixed-vodka-exe
+          path: out\
+          retention-days: 14

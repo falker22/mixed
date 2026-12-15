@@ -136,17 +136,8 @@ fn decode(asset: &Asset, bytes: &[u8]) -> Option<egui::ColorImage> {
         Asset::Pin(_) => 128,
     };
     let img = if img.width() > most || img.height() > most { img.resize(most, most, image::imageops::FilterType::Triangle) } else { img };
-    let mut rgba = img.to_rgba8();
-    if matches!(asset, Asset::Tile(..)) {
-        for pixel in rgba.pixels_mut() {
-            let [red, green, blue, alpha] = pixel.0;
-            pixel.0 = if blue > red.saturating_add(25) && blue > green {
-                [12, 25 + green / 14, 44 + blue / 14, alpha]
-            } else {
-                [27 + red / 4, 30 + green / 4, 46 + blue / 4, alpha]
-            };
-        }
-    }
+    // The tiles keep their own colours: a tint over them flattened streets and buildings.
+    let rgba = img.to_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 

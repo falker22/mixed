@@ -15,7 +15,7 @@ export type Language =
   | 'tr'
   | 'ja'
   | 'ko'
-export type Tab = 'Play' | 'Settings' | 'Saves' | 'Mods' | 'System' | 'Logs'
+export type Tab = 'Play' | 'Map' | 'Settings' | 'Saves' | 'Mods' | 'System' | 'Logs'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
 export type SettingsTab = 'graphics' | 'upscaling' | 'quality' | 'effects' | 'keybinds' | 'controller' | 'game' | 'folders' | 'advanced' | 'experimental'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'

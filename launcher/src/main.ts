@@ -17,6 +17,7 @@ import {
   refreshBindings,
 } from './pages/keybinds'
 import { appendLogs, refreshLogs, setAutoScroll, showProcessResult } from './pages/logs'
+import { mapIngest, mapSessionStarted } from './pages/map'
 import { changeMods, refreshMods, setMod } from './pages/mods'
 import {
   ingestLogMetrics,
@@ -92,6 +93,7 @@ import {
 import { navigationIndex } from './ui'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import './map.css'
 import './mods.css'
 import './theme.css'
 import './style.css'
@@ -443,6 +445,7 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
   if (state.tab === 'Mods' && wasActive !== state.process.active) renderPane()
   if (state.process.active && !wasActive) {
     resetLiveMetrics(state.process.kind)
+    if (state.process.kind === 'play') mapSessionStarted()
     if (state.process.kind === 'shaders') beginPreparation()
   }
   const autoPlay = wasActive && !state.process.active && state.process.kind === 'shaders' && finishPreparation()
@@ -484,7 +487,10 @@ async function main(): Promise<void> {
 
   await Promise.all([
     listen<DiagnosticLogLine[]>('process-log', ({ payload }) => {
-      for (const line of payload) ingestLogMetrics(line)
+      for (const line of payload) {
+        ingestLogMetrics(line)
+        mapIngest(line.text)
+      }
       appendLogs(payload, formatTimestamp())
     }),
     listen<RuntimeProgress>('runtime-progress', ({ payload }) => {

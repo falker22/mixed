@@ -7,6 +7,7 @@ mod diagnostics;
 mod first_run;
 mod hardware;
 mod instance;
+mod mapa;
 mod mods;
 mod pcsetup;
 mod platform;
@@ -740,6 +741,9 @@ fn main() {
             save_import::commands::preview_save_import,
             save_import::commands::import_save_slots,
             save_import::commands::open_saves_folder,
+            mapa::map_fetch,
+            mapa::map_state_load,
+            mapa::map_state_save,
         ])
         .run(tauri::generate_context!())
         .expect("LARP Launcher failed to start");

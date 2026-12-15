@@ -9,6 +9,7 @@ import { setLanguage, t } from './i18n'
 import { updateCrashCard } from './pages/crash-card'
 import { refreshBindings } from './pages/keybinds'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
+import { mapPage, mapUnmounted } from './pages/map'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
 import { playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
 import { refreshSaveSources, runSaveAction, savesPage } from './pages/saves'
@@ -65,6 +66,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 
 const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
   Play: { label: 'Play', icon: icons.play, page: playPage },
+  Map: { label: 'Map', icon: icons.map, page: mapPage },
   Settings: { label: 'Settings', icon: icons.settings, page: settingsPage },
   Saves: { label: 'Saves', icon: icons.folder, page: savesPage },
   Mods: { label: 'Mods', icon: icons.mods, page: modsPage },
@@ -92,6 +94,7 @@ function getTopbarSubtitle(): string {
     case 'Saves':
       return t('VODKA backs up your saves before every import or update.')
     case 'Logs':
+    case 'Map':
       return ''
   }
 }
@@ -328,6 +331,8 @@ function renderPane(): void {
   if (!canvas || !pane) return
 
   canvas.classList.toggle('is-console', state.tab === 'Logs')
+  canvas.classList.toggle('is-map', state.tab === 'Map')
+  mapUnmounted()
   pane.setAttribute('aria-labelledby', 'tab-' + state.tab)
 
   const { page } = pages[state.tab]
@@ -398,6 +403,7 @@ function normalizeTab(value: string): Tab {
     case 'Runtimes': return 'System'
     case 'Console': return 'Logs'
     case 'Play':
+    case 'Map':
     case 'Settings':
     case 'Saves':
     case 'Mods':

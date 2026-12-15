@@ -81,7 +81,15 @@ fn pieces(f: &Figures) -> Vec<Piece> {
     }
     if let Some([game, used, total]) = f.ram {
         let c = if used * 10 > total * 9 { AMBER } else { WHITE };
-        out.push(Piece { key: "RAM", bits: vec![fig_in(format!("{:.1}", gb(game)), c), unit("GB")] });
+        out.push(Piece {
+            key: "RAM",
+            bits: vec![
+                fig(format!("{:.1}", gb(game))),
+                unit("GB jogo \u{b7} PC"),
+                fig_in(format!("{:.1}", gb(used)), c),
+                unit(&format!("/ {:.0} GB", gb(total))),
+            ],
+        });
     }
     let [_, _, making, waiting] = f.pipelines;
     if waiting > 0 {

@@ -333,6 +333,9 @@ enum UsageCall {
 struct Tree {
     order: Vec<usize>,
     children: Vec<Vec<usize>>,
+    /// Per block: its immediate dominator (the entry its own; `usize::MAX`
+    /// for a block not reached).
+    idom: Vec<usize>,
     /// Per block: the reached blocks that branch to it, once per edge.
     preds: Vec<Vec<usize>>,
 }
@@ -460,6 +463,111 @@ pub(super) fn effect(f: &Func) -> Effect {
 }
 
 impl Module {
+    /// A repeated count test after a search for a record: `count == 0`
+    /// skips the search with "not found" (-1), the join asks whether the
+    /// record is -1, and the side that found one tests `count == 0` again.
+    /// A record other than -1 proves the search ran, so that second test is
+    /// known; folded, as AMD's RDNA 3 compiler took the wrong way at it and
+    /// the skinning program dd24ff46af3ae6ee stored nothing (`Shader::finish`,
+    /// which names it). Only that branch changes: the skip's edge into the
+    /// join stays. Whether a branch was folded.
+    pub(crate) fn fold_repeated_count_test(&mut self) -> bool {
+        if self.blocks.is_empty() {
+            return false;
+        }
+        let tree = self.dominator_tree();
+        let dominates = |a: usize, mut b: usize| loop {
+            if b == a {
+                return true;
+            }
+            if b == 0 || b == usize::MAX {
+                return false;
+            }
+            b = tree.idom[b];
+        };
+        let common = |a: usize, b: usize| {
+            let mut x = a;
+            loop {
+                if dominates(x, b) {
+                    return x;
+                }
+                if x == 0 || x == usize::MAX {
+                    return 0;
+                }
+                x = tree.idom[x];
+            }
+        };
+        // `(other, is_equal)` where `test` compares `other` with `k` (32 bits).
+        let compare = |m: &Self, test: V, k: u32| {
+            let V::Inst(i) = test else { return None };
+            let Op::Cmp(p, a, b) = m.insts[i as usize].op else {
+                return None;
+            };
+            if !matches!(p, pred::EQ | pred::NE) {
+                return None;
+            }
+            let k = Some((32, u64::from(k)));
+            if m.int_k(a) == k {
+                Some((b, p == pred::EQ))
+            } else if m.int_k(b) == k {
+                Some((a, p == pred::EQ))
+            } else {
+                None
+            }
+        };
+        let missing = |m: &Self, v: V| m.int_k(v) == Some((32, u64::from(u32::MAX)));
+        for &join in &tree.order {
+            let Some(Term::CondBr(test, yes, no)) = self.blocks[join].term else {
+                continue;
+            };
+            let Some((V::Inst(phi), equal)) = compare(self, test, u32::MAX) else {
+                continue;
+            };
+            let found = if equal { no } else { yes };
+            if yes == no || found == 0 || tree.preds[found][..] != [join] || !self.blocks[join].phis.contains(&phi) {
+                continue;
+            }
+            let Op::Phi(incoming) = &self.insts[phi as usize].op else {
+                continue;
+            };
+            let preds = &tree.preds[join];
+            if !incoming.iter().any(|&(v, _)| missing(self, v))
+                || incoming.len() != preds.len()
+                || incoming.iter().any(|&(_, from)| !preds.contains(&from))
+                || preds.iter().any(|p| !incoming.iter().any(|(_, from)| from == p))
+            {
+                continue;
+            }
+            // Every incoming edge that may give a record lies on the side of
+            // one count test that searched: found among its dominators.
+            let Some(mut arm) = incoming.iter().filter_map(|&(v, from)| (!missing(self, v)).then_some(from)).reduce(|a, b| common(a, b)) else {
+                continue;
+            };
+            while arm != 0 && arm != usize::MAX {
+                if let [first] = tree.preds[arm][..]
+                    && dominates(first, join)
+                    && !dominates(arm, join)
+                    && let Some(Term::CondBr(c, t, f)) = self.blocks[first].term
+                    && t != f
+                    && let Some((V::Inst(_), empty)) = compare(self, c, 0)
+                    && arm == (if empty { f } else { t })
+                    && let Some((again, t2, f2)) = tree.order.iter().find_map(|&b| match self.blocks[b].term {
+                        Some(Term::CondBr(test, t2, f2)) if test == c && t2 != f2 && dominates(found, b) => Some((b, t2, f2)),
+                        _ => None,
+                    })
+                {
+                    let known = self.bool(!empty);
+                    self.blocks[again].term = Some(Term::CondBr(known, t2, f2));
+                    return true;
+                }
+                arm = tree.idom[arm];
+            }
+        }
+        false
+    }
+}
+
+impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
         let effects = (passes & (FOLD | REUSE | FACTS | LOADS | FIXED | DEAD) != 0)
@@ -470,8 +578,11 @@ impl Module {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), and a
             // branch that goes one way leaves blocks with one way in.
+            // The dominator tree only reads the blocks' targets, which only `prune` and
+            // `simplify_cfg` change: one tree serves every round until either does.
+            let mut tree = None;
             for _ in 0..4 {
-                let mut changed = self.merge(passes, effects);
+                let mut changed = self.merge(passes, effects, &mut tree);
                 let mut reached = None;
                 if passes & FOLD != 0 {
                     changed |= self.retype_float_phis();
@@ -489,6 +600,9 @@ impl Module {
                     let simplified = self.simplify_cfg(reached);
                     if simplified {
                         dead_clean = false;
+                    }
+                    if pruned || simplified {
+                        tree = None;
                     }
                     changed |= simplified;
                 } else if changed {
@@ -608,6 +722,7 @@ impl Module {
         Tree {
             order,
             children,
+            idom,
             preds,
         }
     }
@@ -1085,8 +1200,9 @@ impl Module {
     }
 
     /// [`FOLD`], [`REUSE`], [`FACTS`], [`LOADS`] and [`FIXED`]: one walk over the
-    /// dominator tree. Returns whether anything changed.
-    fn merge(&mut self, passes: u32, effects: &[Effect]) -> bool {
+    /// dominator tree, `tree` (made here when the caller holds none, and kept for the next
+    /// round: nothing here changes a block's targets). Returns whether anything changed.
+    fn merge(&mut self, passes: u32, effects: &[Effect], tree: &mut Option<Tree>) -> bool {
         if self.blocks.is_empty() {
             return false;
         }
@@ -1107,7 +1223,7 @@ impl Module {
         let mut alt_known_undo: Vec<(u32, u8)> = Vec::new();
         let mut alt_read: FxHashMap<(u32, u8), u32> = FxHashMap::default();
         let mut alt_joins: FxHashMap<(u32, u8), u32> = FxHashMap::default();
-        let tree = self.dominator_tree();
+        let tree = &*tree.get_or_insert_with(|| self.dominator_tree());
         let fixed = (passes & FIXED != 0).then(|| (!self.stores_to_buffers(), self.fixed_funcs()));
         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
         let mut changed = false;
@@ -1139,6 +1255,16 @@ impl Module {
                             }
                         }
                         if let (true, Some(v)) = (same, one) {
+                            // A join of one value is that value, but not where the two
+                            // index heap handles of different kinds (as for REUSE below).
+                            if kinds_apart(&index_kinds, p, v) {
+                                continue;
+                            }
+                            // The value now indexes the join's handles too: a later join of
+                            // it whose handles are of the other kind sees that.
+                            if let V::Inst(i) = v {
+                                index_kinds[i as usize] |= index_kinds[p as usize];
+                            }
                             repl[p as usize] = Some(v);
                             again = true;
                             changed = true;
@@ -1155,6 +1281,10 @@ impl Module {
         let mut read = InstSet::default();
         let mut facts = Facts::new(self.insts.len());
         let mut joins: FxHashMap<Vec<(usize, V)>, V> = FxHashMap::default();
+        // The key being looked up, and the keys of the last block's `joins` (only ever looked
+        // up in, never walked), taken back so a block's joins allocate no new keys.
+        let mut key: Vec<(usize, V)> = Vec::new();
+        let mut spare_keys: Vec<Vec<(usize, V)>> = Vec::new();
         let (yes, no) = (self.bool(true), self.bool(false));
         enum Step {
             Enter(usize),
@@ -1206,7 +1336,7 @@ impl Module {
             alt_read.clear();
             // Two joins of the same values from the same blocks are one.
             if passes & REUSE != 0 && self.blocks[b].phis.len() > 1 {
-                joins.clear();
+                spare_keys.extend(joins.drain().map(|(k, _)| k));
                 alt_joins.clear();
                 for &p in &self.blocks[b].phis {
                     if repl[p as usize].is_some() {
@@ -1216,7 +1346,7 @@ impl Module {
                     let Op::Phi(incoming) = &self.insts[p as usize].op else {
                         continue;
                     };
-                    let mut key: Vec<(usize, V)> = Vec::with_capacity(incoming.len() + 1);
+                    key.clear();
                     for &(v, from) in incoming {
                         key.push((from, resolve(&repl, v)));
                     }
@@ -1247,7 +1377,8 @@ impl Module {
                             }
                         }
                         None => {
-                            joins.insert(key, V::Inst(p));
+                            let next = spare_keys.pop().unwrap_or_default();
+                            joins.insert(std::mem::replace(&mut key, next), V::Inst(p));
                         }
                     }
                 }
@@ -2616,6 +2747,133 @@ mod tests {
         }
     }
 
+    /// [`Module::optimise`] with a dominator tree made anew before every round of
+    /// [`Module::merge`]: what it wrote before the tree was kept across rounds.
+    fn optimise_with_fresh_trees(m: &mut Module) {
+        let effects = m.effects();
+        let mut dead_clean = false;
+        for _ in 0..4 {
+            let mut changed = m.merge(ALL, &effects, &mut None);
+            changed |= m.retype_float_phis();
+            let pruned = m.prune();
+            changed |= pruned;
+            if changed {
+                dead_clean = false;
+            }
+            let mut reached = None;
+            if !dead_clean {
+                reached = Some(m.drop_dead_insts(&effects));
+                dead_clean = true;
+            }
+            let simplified = m.simplify_cfg(reached);
+            if simplified {
+                dead_clean = false;
+            }
+            changed |= simplified;
+            if !changed {
+                break;
+            }
+        }
+        if !dead_clean {
+            m.drop_dead_insts(&effects);
+        }
+        m.drop_unused_functions();
+        m.drop_unused_tables();
+    }
+
+    #[test]
+    fn keeping_the_dominator_tree_across_rounds_writes_the_same_module() {
+        for seed in 0..60u64 {
+            let mut kept = build_random_module(seed);
+            kept.optimise(ALL);
+            let mut fresh = build_random_module(seed);
+            optimise_with_fresh_trees(&mut fresh);
+            kept.single_latches();
+            fresh.single_latches();
+            assert_eq!(kept.write(), fresh.write(), "seed {seed}");
+        }
+    }
+
+    /// [`REUSE`]: two sibling joins, each with two pairs of equal phis. The block walked
+    /// second looks its phis up with the keys the first one's map gave back, and a key a
+    /// lookup found is still filled when the next phi's is built: each must start empty.
+    #[test]
+    fn joins_reuse_the_last_blocks_keys_each_starting_empty() {
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let consts: Vec<V> = (0..4).map(|n| k.m.i32(n)).collect();
+        let reads: Vec<V> = consts.iter().map(|&c| k.m.call(k.b, k.reads, vec![c, c])).collect();
+        let top = k.m.cmp(k.b, pred::IULT, reads[0], reads[1]);
+        let [left, right, j1, j2] = std::array::from_fn(|_| k.m.new_block());
+        k.m.terminate(k.b, Term::CondBr(top, left, right));
+        let l = k.m.cmp(left, pred::IULT, reads[1], reads[2]);
+        k.m.terminate(left, Term::CondBr(l, j1, j2));
+        let r = k.m.cmp(right, pred::IULT, reads[2], reads[3]);
+        k.m.terminate(right, Term::CondBr(r, j1, j2));
+        let mut joins = Vec::new();
+        for (j, [a, b, c, d]) in [(j1, [0, 1, 2, 3]), (j2, [3, 2, 1, 0])] {
+            let first = [k.m.phi(j, i32t), k.m.phi(j, i32t)];
+            let second = [k.m.phi(j, i32t), k.m.phi(j, i32t)];
+            for &phi in &first {
+                k.m.set_phi(phi, vec![(reads[a], left), (reads[b], right)]);
+            }
+            for &phi in &second {
+                k.m.set_phi(phi, vec![(reads[c], left), (reads[d], right)]);
+            }
+            k.m.call(j, k.writes, first.to_vec());
+            k.m.call(j, k.writes, second.to_vec());
+            k.m.terminate(j, Term::Ret);
+            joins.push((j, first[0], second[0]));
+        }
+        let effects = k.m.effects();
+        let tree = k.m.dominator_tree();
+        assert!(tree.children[k.b].contains(&j1) && tree.children[k.b].contains(&j2));
+        assert!(k.m.merge(REUSE, &effects, &mut Some(tree)));
+        let inst = |v: V| match v {
+            V::Inst(i) => i,
+            _ => panic!("a phi"),
+        };
+        for &(j, a, c) in &joins {
+            assert_eq!(k.m.blocks[j].phis, [inst(a), inst(c)], "block {j}");
+            assert_eq!(stores(&k.m, j), [[a, a], [c, c]], "block {j}");
+        }
+        k.m.write();
+    }
+
+    /// A branch on a constant [`Module::prune`] makes go one way leaves the block behind it
+    /// with one way in, from a branch on `c`: the next round's [`FACTS`] know `c` there only
+    /// from a dominator tree made after the prune.
+    #[test]
+    fn a_pruned_branch_gives_the_next_round_a_new_dominator_tree() {
+        let mut k = kit();
+        let (k0, k1, k2) = (k.m.i32(0), k.m.i32(1), k.m.i32(2));
+        let x = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let y = k.m.call(k.b, k.reads, vec![k1, k1]);
+        let yes = k.m.bool(true);
+        let [a, dead, b, e, then, other] = std::array::from_fn(|_| k.m.new_block());
+        // `entry -> a | dead` on a constant; `dead -> b` goes with the prune.
+        k.m.terminate(k.b, Term::CondBr(yes, a, dead));
+        k.m.terminate(dead, Term::Br(b));
+        let c = k.m.cmp(a, pred::IULT, x, y);
+        k.m.terminate(a, Term::CondBr(c, b, e));
+        k.m.call(e, k.writes, vec![x, k0]);
+        k.m.terminate(e, Term::Ret);
+        // `b`, reached only where `c` holds once `dead` is gone, branches on `c` again.
+        k.m.terminate(b, Term::CondBr(c, then, other));
+        k.m.call(then, k.writes, vec![x, k1]);
+        k.m.terminate(then, Term::Ret);
+        k.m.call(other, k.writes, vec![y, k2]);
+        k.m.terminate(other, Term::Ret);
+        assert_eq!(k.m.dominator_tree().preds[b].len(), 2);
+
+        k.m.optimise(FOLD | FACTS);
+        let reached = k.m.reached();
+        assert!(!reached[dead]);
+        assert!(reached[e]);
+        assert!(!reached[other], "c holds in b once b has one way in");
+        k.m.write();
+    }
+
     #[test]
     #[ignore = "release microbenchmark"]
     fn benchmark_bitcode_opt_and_write() {
@@ -2777,6 +3035,68 @@ mod tests {
             args[1]
         };
         [index(&m, handles[0]), index(&m, handles[1]), index(&m, handles[2])]
+    }
+
+    /// Two joins of the same value `x` from both sides of a branch, each the index of a heap
+    /// handle, the handles' non-uniform marks `flags`: the two handles' indices and `x` after
+    /// [`FOLD`].
+    fn folded_join_indices(flags: [bool; 2]) -> (V, V, V) {
+        let mut m = Module::default();
+        let (i32t, void) = (m.int(32), m.void());
+        let main_ty = m.func_ty(void, vec![]);
+        m.ptr(main_ty);
+        m.function("main", main_ty, None, true);
+        let tid_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        m.ptr(tid_ty);
+        let tid = m.function("dx.op.threadIdInGroup.i32", tid_ty, Some(Attr::ReadNone), false);
+        let bool_t = m.int(1);
+        let heap_ty = m.func_ty(i32t, vec![i32t, i32t, bool_t, bool_t]);
+        m.ptr(heap_ty);
+        let heap = m.function("dx.op.createHandleFromHeap", heap_ty, Some(Attr::ReadNone), false);
+        let sink_ty = m.func_ty(void, vec![i32t, i32t, i32t]);
+        m.ptr(sink_ty);
+        let sink = m.function("dx.op.sink", sink_ty, Some(Attr::NoUnwind), false);
+        let b = m.new_block();
+        let (k95, k0, k1, k218) = (m.i32(95), m.i32(0), m.i32(1), m.i32(218));
+        let x = m.call(b, tid, vec![k95, k0]);
+        let y = m.call(b, tid, vec![k95, k1]);
+        let cond = m.cmp(b, pred::IULT, x, y);
+        let (then, other, join) = (m.new_block(), m.new_block(), m.new_block());
+        m.terminate(b, Term::CondBr(cond, then, other));
+        m.terminate(then, Term::Br(join));
+        m.terminate(other, Term::Br(join));
+        let no = m.bool(false);
+        let mut handles = Vec::new();
+        for flag in flags {
+            let index = m.phi(join, i32t);
+            m.set_phi(index, vec![(x, then), (x, other)]);
+            let flag = m.bool(flag);
+            handles.push(m.call(join, heap, vec![k218, index, no, flag]));
+        }
+        m.call(join, sink, vec![k0, handles[0], handles[1]]);
+        m.terminate(join, Term::Ret);
+        m.optimise(FOLD);
+        let index = |m: &Module, h: V| {
+            let V::Inst(i) = h else { panic!() };
+            let Op::Call(_, args) = &m.insts[i as usize].op else { panic!() };
+            args[1]
+        };
+        (index(&m, handles[0]), index(&m, handles[1]), x)
+    }
+
+    #[test]
+    fn fold_keeps_joins_of_one_value_apart_by_heap_index_kind() {
+        // Of two kinds: one join becomes `x`, the other stays, so the two indices differ.
+        for flags in [[false, true], [true, false]] {
+            let (a, b, x) = folded_join_indices(flags);
+            assert_ne!(a, b, "{flags:?}");
+            assert_ne!(a == x, b == x, "{flags:?}: exactly one join folds");
+        }
+        // Of one kind: both are `x`.
+        for flags in [[false, false], [true, true]] {
+            let (a, b, x) = folded_join_indices(flags);
+            assert!(a == x && b == x, "{flags:?}");
+        }
     }
 
     #[test]
@@ -4018,5 +4338,51 @@ mod tests {
             consts_before,
             "failed select-bitcast fold must not leak first-arm f32 constant"
         );
+    }
+}
+
+#[cfg(test)]
+mod repeated_count_test_tests {
+    use super::*;
+
+    /// The record searches' shape: `count == 0` skips the first search with
+    /// -1, the join asks whether the record is -1, and the side that found
+    /// one tests `count == 0` again (`same`) or another value.
+    fn searches(same: bool) -> (Module, usize) {
+        let mut m = Module::default();
+        let i32t = m.int(32);
+        let tid_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        let tid = m.function("dx.op.threadId.i32", tid_ty, Some(Attr::ReadNone), false);
+        let [entry, skip, search, join, body, skip2, work, exit] = [(); 8].map(|_| m.new_block());
+        let (op, zero, one, seven, none) = (m.i32(93), m.i32(0), m.i32(1), m.i32(7), m.i32(u32::MAX));
+        let count = m.call(entry, tid, vec![op, zero]);
+        let empty = m.cmp(entry, pred::EQ, count, zero);
+        m.terminate(entry, Term::CondBr(empty, skip, search));
+        m.terminate(skip, Term::Br(join));
+        let found = m.bin(search, Bin::Add, count, one);
+        m.terminate(search, Term::Br(join));
+        let record = m.phi(join, i32t);
+        m.set_phi(record, vec![(none, skip), (found, search)]);
+        let some = m.cmp(join, pred::NE, none, record);
+        m.terminate(join, Term::CondBr(some, body, exit));
+        let again = if same { empty } else { m.cmp(body, pred::EQ, count, seven) };
+        m.terminate(body, Term::CondBr(again, skip2, work));
+        m.terminate(skip2, Term::Br(exit));
+        m.terminate(work, Term::Br(exit));
+        m.terminate(exit, Term::Ret);
+        (m, body)
+    }
+
+    #[test]
+    fn a_count_test_repeated_after_a_found_record_is_known() {
+        let (mut m, body) = searches(true);
+        assert!(m.fold_repeated_count_test());
+        // Found a record: the count was not 0, so the second test is false.
+        let Some(Term::CondBr(c, ..)) = m.blocks[body].term else { panic!("a branch") };
+        assert_eq!(m.int_k(c), Some((1, 0)));
+        assert!(!m.fold_repeated_count_test());
+        // Another test there is left as it is.
+        let (mut m, _) = searches(false);
+        assert!(!m.fold_repeated_count_test());
     }
 }

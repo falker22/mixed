@@ -99,15 +99,34 @@ unsafe impl Sync for Pending {}
 impl Pending {
     pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Arc<GraphicsState>>) -> Pending {
         let described = graphics.as_deref().map(GraphicsState::describe);
-        Self::new_described(shaders, graphics, described.as_deref().unwrap_or(""))
+        let key = key_of_described(
+            shaders.iter().map(|s| (s.stage, s.hash.as_str())),
+            described.as_deref().unwrap_or(""),
+        );
+        Self::with_key(shaders, graphics, key)
     }
 
+    /// [`Pending::new`] for a state whose description is already formatted
+    /// (`None`: no state). The key is the same; most of its hash comes from
+    /// what `described` keeps ([`Described::key`]).
     pub(crate) fn new_described(
         shaders: Vec<Arc<Shader>>,
         graphics: Option<Arc<GraphicsState>>,
-        described: &str,
+        described: Option<&Described>,
     ) -> Pending {
-        let key = key_of_described(shaders.iter().map(|s| (s.stage, s.hash.as_str())), described);
+        let named = shaders.iter().map(|s| (s.stage, s.hash.as_str()));
+        let key = match described {
+            Some(described) => described.key(named),
+            None => key_of_described(named, ""),
+        };
+        Self::with_key(shaders, graphics, key)
+    }
+
+    fn with_key(
+        shaders: Vec<Arc<Shader>>,
+        graphics: Option<Arc<GraphicsState>>,
+        key: String,
+    ) -> Pending {
         Pending {
             shaders,
             graphics,
@@ -162,7 +181,38 @@ impl Pending {
     /// choice is made under the queue's lock, where a first ask queues it
     /// ([`start`]): an ask before the choice is seen by it, and one after
     /// finds the pipeline not queued.
+    ///
+    /// A panic in the making (the translator's, ours) is caught here: the
+    /// pipeline stands as not made, its waiters are woken, and the worker
+    /// goes on with the next one. Uncaught, it ended the worker's thread
+    /// with the pipeline never answered, and every thread that waited for
+    /// it (a title thread at a draw among them) waited for good.
     fn make(&self) {
+        self.guarded(|| self.make_unguarded());
+    }
+
+    /// Runs `make`, the making of this pipeline, catching a panic out of it
+    /// ([`Pending::panicked`]).
+    fn guarded(&self, make: impl FnOnce()) {
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)) {
+            self.panicked(panic.as_ref());
+        }
+    }
+
+    /// After a panic out of [`Pending::make_unguarded`]: answers the
+    /// pipeline (not made, unless it was answered before the panic), drops
+    /// what the thread kept of its description and wakes its waiters.
+    fn panicked(&self, panic: &(dyn std::any::Any + Send)) {
+        let why = super::panic_message(panic);
+        forget_described();
+        let (lock, done) = &DONE;
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let answered_now = self.made.set(None).is_ok();
+        done.notify_all();
+        tracing::error!(pipeline = %self.key, shaders = ?self.shaders, answered_now, why, "pipeline: making it panicked; it stands as not made");
+    }
+
+    fn make_unguarded(&self) {
         if self.made.get().is_some() {
             return;
         }
@@ -296,6 +346,13 @@ impl Pending {
             || (made.is_some()
                 && retain_built_graphics(guarded, &GUARDED_BUILDS, &DRAWN_COMMIT_LOW, refresh_drawn_commit_guard));
         if made.is_none() || !self.release_if_unasked(keep_finished) {
+            // Before it is published: a draw that finds it made then finds
+            // the driver's work on it done too ([`warm_mesh`]).
+            if let Some(p) = made.as_ref()
+                && mesh_warm_wanted(p.mesh, on_worker(), holding_input(), mesh_warm())
+            {
+                warm_mesh(p);
+            }
             if world && keep_finished && made.is_some() {
                 WORLD_LOAD_KEPT.fetch_add(1, Ordering::Relaxed);
             }
@@ -410,6 +467,83 @@ pub(crate) fn key_of_described<'a>(
     }
     key.update(described.as_bytes());
     key.finalize().to_hex()[..32].to_owned()
+}
+
+/// A `GraphicsState::describe()` text that many listed pipelines share, and the part of
+/// their [`key_of_described`] hashes that the text alone decides.
+///
+/// The key hashes the shaders' names, then the text (about 4 KiB). BLAKE3 hashes its input
+/// as a tree over 1 KiB chunks: every chunk after the first holds text only, so the subtrees
+/// to the right of the path from the root down to the first chunk hash to values that
+/// depend only on the text and on how many bytes of names come before it. A catalog has
+/// far fewer states than pipelines, so those values are kept here, per length of names,
+/// and a key hashes its first chunk and joins it with them. The keys are byte for byte
+/// those of `key_of_described`.
+pub(crate) struct Described {
+    text: String,
+    /// (length of the names, the right subtrees' chaining values from the root down).
+    /// Single-threaded: the catalog is read on one thread.
+    kept: std::cell::RefCell<Vec<(usize, Vec<blake3::hazmat::ChainingValue>)>>,
+}
+
+impl Described {
+    pub(crate) fn new(text: String) -> Described {
+        Described { text, kept: std::cell::RefCell::new(Vec::new()) }
+    }
+
+    /// [`key_of_described`] of `shaders` and this text.
+    pub(crate) fn key<'a>(
+        &self,
+        shaders: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    ) -> String {
+        use blake3::hazmat::{HasherExt, Mode, merge_subtrees_non_root, merge_subtrees_root};
+        const CHUNK: usize = blake3::CHUNK_LEN;
+        let text = self.text.as_bytes();
+        let names: usize = shaders.clone().map(|(stage, hash)| stage.len() + hash.len()).sum();
+        // One chunk in all, or one the names fill: no subtree holds text only.
+        if names >= CHUNK || names + text.len() <= CHUNK {
+            return key_of_described(shaders, &self.text);
+        }
+        let mut kept = self.kept.borrow_mut();
+        let at = match kept.iter().position(|(n, _)| *n == names) {
+            Some(at) => at,
+            None => {
+                kept.push((names, right_subtrees(names, text)));
+                kept.len() - 1
+            }
+        };
+        let mut first = blake3::Hasher::new();
+        for (stage, hash) in shaders {
+            first.update(stage.as_bytes());
+            first.update(hash.as_bytes());
+        }
+        first.update(&text[..CHUNK - names]);
+        let mut left = first.finalize_non_root();
+        let (root_right, rights) = kept[at].1.split_first().expect("two chunks or more");
+        // Up from the first chunk: the deepest right subtree joins it first.
+        for right in rights.iter().rev() {
+            left = merge_subtrees_non_root(&left, right, Mode::Hash);
+        }
+        merge_subtrees_root(&left, root_right, Mode::Hash).to_hex()[..32].to_owned()
+    }
+}
+
+/// For `names` bytes followed by `text`, more than one chunk in all: the chaining value of
+/// every right subtree on the way from the root down to the first chunk, the root's first.
+/// Each lies past the first chunk, so it holds no byte of the names.
+fn right_subtrees(names: usize, text: &[u8]) -> Vec<blake3::hazmat::ChainingValue> {
+    use blake3::hazmat::{HasherExt, left_subtree_len};
+    let mut rights = Vec::new();
+    let mut len = names + text.len();
+    while len > blake3::CHUNK_LEN {
+        let left = left_subtree_len(len as u64) as usize;
+        let mut right = blake3::Hasher::new();
+        right.set_input_offset(left as u64);
+        right.update(&text[left - names..len - names]);
+        rights.push(right.finalize_non_root());
+        len = left;
+    }
+    rights
 }
 
 /// What identifies a title pipeline across runs: its shaders, by stage and
@@ -1280,6 +1414,7 @@ fn feeder() {
                     && (queue_feeds()
                         || IN_WAIT.load(Ordering::Relaxed) != 0
                         || AT_PHASES.load(Ordering::Relaxed)
+                        || CARD_WAITS.load(Ordering::Relaxed) != 0
                         || feeds_always())
                 {
                     // SAFETY: the heartbeat of this build of the title
@@ -1309,6 +1444,38 @@ fn feeder() {
 
 /// Times the watchdog was fed ([`feeder`]).
 static FEEDS: AtomicU64 = AtomicU64::new(0);
+
+/// Waits for the card ([`card_wait_feeds`]) that feed the watchdog now ([`feeder`]).
+static CARD_WAITS: AtomicU64 = AtomicU64::new(0);
+
+/// The watchdog is fed while this lives ([`card_wait_feeds`]).
+pub(crate) struct CardWaitFeed(());
+
+impl Drop for CardWaitFeed {
+    fn drop(&mut self) {
+        CARD_WAITS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Feeds the title's watchdog while a wait for the card lasts (`host::wait_card`); `None`
+/// where its heartbeat is not known for this build.
+///
+/// The title's thread waits for a fence the relay signals once the card ends a
+/// submission; while the card is held up, the title stands still with no call of
+/// ours being slow. On an 8 GB card with its memory at the budget (6,969 MB of 7,177) one
+/// submission took 33 s and the card then went on (#1008: a present 33 s after the one
+/// before), and the watchdog had ended the run. A hung card is still reset by Windows at
+/// its GPU timeout (the removed device ends the run with its own report, which says where
+/// the card stood, in place of the watchdog's address), and `host::wait_card` feeds for a
+/// bounded time only.
+pub(crate) fn card_wait_feeds() -> Option<CardWaitFeed> {
+    if HEARTBEAT.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    CARD_WAITS.fetch_add(1, Ordering::Relaxed);
+    feeder();
+    Some(CardWaitFeed(()))
+}
 
 /// Whether the queue feeds the watchdog ([`feeder`]): while anything is
 /// queued or being made; after a `drawn` hold ([`hold_drawn`]) while the
@@ -1899,6 +2066,9 @@ pub fn holding_input() -> bool {
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
 
+/// How long [`wait_until_all_made`] holds the title with no pipeline made before it lets it go.
+const HOLD_STUCK: Duration = Duration::from_secs(180);
+
 /// The title's render phases are built ([`wait_until_all_made`] returned):
 /// its creations from then are in play.
 static PHASES_DONE: AtomicBool = AtomicBool::new(false);
@@ -1929,7 +2099,26 @@ pub fn wait_until_all_made() {
     let waiting = counted.load(Ordering::Relaxed);
     feeder();
     AT_PHASES.store(true, Ordering::Relaxed);
-    while counted.load(Ordering::Relaxed) > 0 {
+    // The count not going down for [`HOLD_STUCK`]: the hold ends and says so, the rest made
+    // beside the world (a worker that never comes back holds no player on the loading screen).
+    let (mut last, mut since) = (counted.load(Ordering::Relaxed), Instant::now());
+    loop {
+        let now = counted.load(Ordering::Relaxed);
+        if now == 0 {
+            break;
+        }
+        if now < last {
+            (last, since) = (now, Instant::now());
+        } else if since.elapsed() >= HOLD_STUCK {
+            tracing::warn!(
+                left = now,
+                queued_at_its_start = waiting,
+                all_left = WAITING.load(Ordering::Relaxed),
+                s = HOLD_STUCK.as_secs(),
+                "pipelines: none was made for a while; the title is held no longer, the rest are made beside the world"
+            );
+            break;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
     AT_PHASES.store(false, Ordering::Relaxed);
@@ -2617,17 +2806,19 @@ fn next(index: usize, workers: usize, slot: usize) -> Option<(Arc<Pending>, bool
 /// 24 / 2.06 = 11.7 compiles' worth at once. Offline, 32 threads made the
 /// 83,579 listed pipelines anew in 253 s.
 ///
-/// Fewer on a PC with less memory ([`default_workers_for`]), and more
-/// while the title is held at its menu ([`hold_workers_for`]): the second
-/// count, of which those past the first leave when the hold ends.
+/// Fewer on a PC with less memory ([`default_workers_for`]) and on a small
+/// processor ([`world_workers_for`]), and more while the title is held at
+/// its menu ([`hold_workers_for`]): the second count, of which those past
+/// the first leave when the hold ends. The processors are those the
+/// process may run on (`clancy_core::processors::usable`).
 /// On AMD the default is capped at 8: the driver's compiler (amdxc64)
 /// crashes under parallel load (clancy #208). An explicit
 /// `CLANCY_PRELOAD_THREADS` (or `CLANCY_PRELOAD_CPU`) value still wins:
 /// `low`, `medium`, `high`, `max` or a number.
 fn worker_count() -> (usize, usize) {
-    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let logical = clancy_core::processors::usable();
     let ram_gib = total_ram_gib();
-    let default = default_workers_for(logical, ram_gib);
+    let default = world_workers_for(logical, ram_gib);
     let env_val = std::env::var("CLANCY_PIPELINE_WORKERS")
         .or_else(|_| std::env::var("CLANCY_PRELOAD_THREADS"))
         .or_else(|_| std::env::var("CLANCY_PRELOAD_CPU"))
@@ -2685,6 +2876,20 @@ pub(crate) fn total_ram_gib() -> Option<u64> {
 fn default_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     let cpu_target = (logical * 3 / 4).clamp(2, 24);
     cpu_target.min(memory_cap(ram_gib)).max(2)
+}
+
+/// Unset `CLANCY_PIPELINE_WORKERS`, the workers that stay once the title
+/// has its input on a small processor (12 logical processors or fewer):
+/// there each one compiling takes a core from the title's threads while it
+/// plays. The count while it is held at its menu is not limited by it
+/// ([`hold_workers_for`]).
+const SMALL_WORLD_WORKERS: usize = 3;
+
+/// The workers that stay once the title has its input: [`default_workers_for`],
+/// and [`SMALL_WORLD_WORKERS`] at most on a small processor.
+fn world_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
+    let workers = default_workers_for(logical, ram_gib);
+    if clancy_core::processors::is_small(logical) { workers.min(SMALL_WORLD_WORKERS) } else { workers }
 }
 
 /// The most workers a PC's memory lets compile at once.
@@ -3151,9 +3356,34 @@ fn say_drained() {
 }
 
 /// Breakable-glass alpha prepass pixel shader that crashes AMD's `amdxc64`
-/// shader compiler on RX 9060 XT / 9070 XT (RDNA 3/4). Skipped automatically
-/// on AMD GPUs unless `CLANCY_AMD_GLASS_PREPASS=1`.
+/// shader compiler on RX 9060 XT / 9070 XT (RDNA 4). Left out there, and on an
+/// AMD card of a generation the table does not know ([`glass_left_out_on`]);
+/// `CLANCY_AMD_GLASS_PREPASS=1` keeps it on every AMD card, `0` leaves it out on
+/// every one. Left out, a car's glass shows black or flickers.
 const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
+
+/// Whether the glass prepass is left out on an AMD card of `generation`, `asked` being
+/// `CLANCY_AMD_GLASS_PREPASS`: kept on RX 6000 and RX 7000, whose compiler makes it.
+fn glass_left_out_on(generation: Option<crate::amdgen::AmdGen>, asked: Option<&str>) -> bool {
+    use crate::amdgen::AmdGen;
+    match asked.map(str::trim) {
+        Some("1") => false,
+        Some("0") => true,
+        _ => !matches!(generation, Some(AmdGen::Rdna2 | AmdGen::Rdna3)),
+    }
+}
+
+#[test]
+fn the_glass_prepass_is_kept_on_rx_6000_and_7000_only_unless_asked() {
+    use crate::amdgen::AmdGen;
+    assert!(!glass_left_out_on(Some(AmdGen::Rdna2), None));
+    assert!(!glass_left_out_on(Some(AmdGen::Rdna3), None));
+    assert!(glass_left_out_on(Some(AmdGen::Rdna4), None));
+    assert!(glass_left_out_on(Some(AmdGen::Rdna1), None));
+    assert!(glass_left_out_on(None, None));
+    assert!(!glass_left_out_on(Some(AmdGen::Rdna4), Some("1")));
+    assert!(glass_left_out_on(Some(AmdGen::Rdna3), Some(" 0 ")));
+}
 
 /// Parses `CLANCY_LEAVE_OUT` hashes (with an optional `0x` prefix) and invalid entries.
 fn parse_leave_out(value: Option<&str>) -> (Vec<String>, Vec<String>) {
@@ -3198,13 +3428,17 @@ fn leave_out() -> &'static [String] {
 }
 
 fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
-    static KEEP: OnceLock<bool> = OnceLock::new();
-    if *KEEP.get_or_init(|| std::env::var_os("CLANCY_AMD_GLASS_PREPASS").is_some_and(|v| v == "1")) {
-        return false;
-    }
-    static IS_AMD: OnceLock<bool> = OnceLock::new();
-    let is_amd = *IS_AMD.get_or_init(|| crate::host::host().is_some_and(|h| h.is_amd()));
-    is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
+    static OUT: OnceLock<bool> = OnceLock::new();
+    let out = *OUT.get_or_init(|| {
+        let is_amd = crate::host::host().is_some_and(|h| h.is_amd());
+        let asked = std::env::var("CLANCY_AMD_GLASS_PREPASS").ok();
+        let out = is_amd && glass_left_out_on(crate::amdgen::host(), asked.as_deref());
+        if is_amd {
+            tracing::info!(left_out = out, "pipelines: the breakable glass prepass on this AMD card (CLANCY_AMD_GLASS_PREPASS)");
+        }
+        out
+    });
+    out && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
 }
 
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
@@ -3212,7 +3446,7 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
         return Some("named in CLANCY_LEAVE_OUT");
     }
     if amd_glass_left_out(shaders) {
-        return Some("AMD amdxc64 breakable-glass prepass crash workaround (CLANCY_AMD_GLASS_PREPASS=1 keeps it)");
+        return Some("the AMD compiler's breakable-glass prepass crash (CLANCY_AMD_GLASS_PREPASS=1 keeps it)");
     }
     None
 }
@@ -3354,6 +3588,34 @@ fn has_strike(listed: &str, key: &str, fingerprint: &str) -> bool {
     })
 }
 
+/// Appends `line` to the list at `path` on a line of its own, in one write. A run that ended
+/// while it wrote may have left the last line without its end; the next entry joined onto it
+/// would be read as part of it and be no entry.
+fn append_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(path)?;
+    let mut last = *b"\n";
+    if file.metadata()?.len() > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+    }
+    let start = if &last == b"\n" { "" } else { "\n" };
+    file.write_all(format!("{start}{line}\n").as_bytes())
+}
+
+#[test]
+fn a_line_cut_off_before_its_end_keeps_the_next_entry_on_its_own() {
+    let path = std::env::temp_dir().join(format!("clancy-append-line-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    append_line(&path, "first").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\n");
+    // A write cut off: no line end.
+    std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, b"cut")).unwrap();
+    append_line(&path, "next").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\ncut\nnext\n");
+    let _ = std::fs::remove_file(&path);
+}
+
 fn bad_keys<R>(f: impl FnOnce(&mut HashSet<String>) -> R) -> R {
     let mut keys = BAD_KEYS.lock().unwrap_or_else(|e| e.into_inner());
     let keys = keys.get_or_insert_with(|| {
@@ -3438,6 +3700,152 @@ impl Drop for Compile {
                 *job = None;
             }
         }
+    }
+}
+
+/// Whether this thread is one of the pipeline workers ([`spawn_worker_slot`]):
+/// never a title thread making a pipeline it waits for ([`make_here`]).
+fn on_worker() -> bool {
+    WORKER_SLOT.try_with(std::cell::Cell::get).unwrap_or(usize::MAX) != usize::MAX
+}
+
+/// `CLANCY_MESH_WARM`: on unless an off word (`0`, `off`, `false`, `no`).
+fn parse_mesh_warm(value: Option<&str>) -> bool {
+    parse_keep_drawn_pipelines(value)
+}
+
+fn mesh_warm() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_mesh_warm(std::env::var("CLANCY_MESH_WARM").ok().as_deref());
+        if !on {
+            tracing::info!("pipelines: mesh pipelines made in play are not used once ahead of their first draw (CLANCY_MESH_WARM=0)");
+        }
+        on
+    })
+}
+
+/// Whether a kept pipeline is used once ahead of its first draw
+/// ([`warm_mesh`]): a mesh one, made by a worker, in play (not while the title
+/// is held at its menu, where nearly all are made only for their blobs and
+/// the time is the hold's), with the switch on.
+fn mesh_warm_wanted(mesh: bool, worker: bool, holding: bool, on: bool) -> bool {
+    mesh && worker && !holding && on
+}
+
+thread_local! {
+    /// A worker's own list for [`warm_mesh`] (closed between uses, never
+    /// executed), and the two shader-visible heaps of one descriptor each
+    /// that are set on it before a root signature (ours index the heaps
+    /// directly, so a heap must be set first).
+    static WARM_LIST: std::cell::RefCell<Option<WarmList>> = const { std::cell::RefCell::new(None) };
+}
+
+struct WarmList {
+    list: windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList6,
+    heaps: [Option<windows::Win32::Graphics::Direct3D12::ID3D12DescriptorHeap>; 2],
+}
+
+impl WarmList {
+    /// A new list, open on one of this thread's allocators, and its heaps.
+    fn new(
+        device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
+    ) -> windows::core::Result<(crate::allocators::Lease, WarmList)> {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::core::Interface;
+        let heap = |kind| {
+            let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: kind,
+                NumDescriptors: 1,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            };
+            // SAFETY: plain object creation.
+            unsafe { device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&desc) }
+        };
+        let heaps = [Some(heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)?), Some(heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER)?)];
+        let (lease, list) = crate::allocators::create(crate::allocators::DIRECT, device)?;
+        match list.cast::<ID3D12GraphicsCommandList6>() {
+            Ok(list) => Ok((lease, WarmList { list, heaps })),
+            Err(e) => {
+                // SAFETY: our own open list, closed with nothing recorded.
+                let _ = unsafe { list.Close() };
+                lease.closed();
+                Err(e)
+            }
+        }
+    }
+}
+
+/// Mesh pipelines used once ahead of their first draw, and the µs it took.
+static MESH_WARMED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Uses the mesh pipeline `p` once, on the worker that made it, in a list of
+/// the worker's own that is closed and never executed, so that the driver
+/// finishes it here. A driver leaves part of a mesh pipeline's compile to its
+/// first use in a list: a pipeline the title made in play was finished inside
+/// the first `DispatchMesh` with it on a title thread, a frame of 0.8 s and
+/// one of 2.9 s. Recorded: the heaps (before the root signature, which
+/// indexes them directly), the root signature, the pipeline and one group.
+/// Nothing is executed, so the root arguments, targets and views a real draw
+/// needs do not have to be there; the list is reset onto an allocator at the
+/// next use and its allocator lease given back at once (a closed list that
+/// never runs does not hold its allocator).
+fn warm_mesh(p: &HostPipeline) {
+    let Some(host) = crate::host::host() else { return };
+    let began = Instant::now();
+    let warmed = WARM_LIST
+        .try_with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let opened = match slot.take() {
+                Some(warm) => {
+                    use windows::core::Interface;
+                    warm.list
+                        .cast::<windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList>()
+                        .and_then(|list| crate::allocators::open(crate::allocators::DIRECT, &list))
+                        .map(|lease| (lease, warm))
+                }
+                None => WarmList::new(&host.device),
+            };
+            let (lease, warm) = match opened {
+                Ok(opened) => opened,
+                Err(e) => {
+                    tracing::debug!(error = %e, "pipelines: no list to use a mesh pipeline once on");
+                    return false;
+                }
+            };
+            // SAFETY: the worker's own open list, closed below and never
+            // executed; the heaps, root signature and pipeline are live.
+            let closed = unsafe {
+                warm.list.SetDescriptorHeaps(&warm.heaps);
+                warm.list.SetGraphicsRootSignature(&p.root);
+                warm.list.SetPipelineState(&p.pso);
+                warm.list.DispatchMesh(1, 1, 1);
+                warm.list.Close()
+            };
+            lease.closed();
+            drop(lease);
+            if let Err(e) = closed {
+                tracing::debug!(error = %e, "pipelines: the list a mesh pipeline was used once on did not close");
+                return false;
+            }
+            *slot = Some(warm);
+            true
+        })
+        .unwrap_or(false);
+    if !warmed {
+        return;
+    }
+    let us = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let n = MESH_WARMED[0].fetch_add(1, Ordering::Relaxed) + 1;
+    let total = MESH_WARMED[1].fetch_add(us, Ordering::Relaxed) + us;
+    if n <= 8 || n.is_power_of_two() || us >= 100_000 {
+        tracing::info!(
+            warmed = n,
+            this_ms = us / 1000,
+            ms_so_far = total / 1000,
+            "pipelines: a mesh pipeline made in play was used once on its worker ahead of its first draw"
+        );
     }
 }
 
@@ -3640,7 +4048,6 @@ fn lost(slot: usize) {
     if !known
         && let Some(dir) = super::blobs::dir()
     {
-        use std::io::Write;
         let path = dir.join(WARM_BAD_FILE);
         let fingerprint = warm_fingerprint();
         // These crashes depend on load and do not hit the same pipelines
@@ -3654,8 +4061,8 @@ fn lost(slot: usize) {
         } else {
             strike_line(&p.key, &fingerprint, &format!("{:?}", p.shaders))
         };
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = writeln!(f, "{line}");
+        if let Err(e) = append_line(&path, &line) {
+            tracing::warn!(error = %e, path = %path.display(), "pipelines: the crash could not be noted for later runs");
         }
     }
     let _ = p.made.set(None);
@@ -3732,6 +4139,54 @@ fn flushed(queued: u64, waited: Duration, limit: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kept description keys as [`key_of_described`] does for names and texts of every
+    /// length around the chunk and subtree edges, the first time and with its kept values.
+    #[test]
+    fn a_kept_description_keys_as_the_whole_hash_does() {
+        let hash = "0123456789abcdef";
+        let long = "n".repeat(1100);
+        let name_sets: [&[(&str, &str)]; 6] = [
+            &[],
+            &[("cs", hash)],
+            &[("vs", hash), ("ps", hash)],
+            &[("as", hash), ("ms", hash), ("ps", hash)],
+            // Names that end at the first chunk's end, and past it.
+            &[(&long[..1008], hash)],
+            &[(&long, hash)],
+        ];
+        let lengths = [
+            0, 1, 950, 983, 984, 1000, 1023, 1024, 1025, 2047, 2048, 2049, 3071, 3072, 3073, 4095,
+            4096, 4097, 5000, 8192, 9001,
+        ];
+        for len in lengths {
+            let text: String = (0..len).map(|i| char::from(b'!' + (i * 7 % 90) as u8)).collect();
+            let described = Described::new(text.clone());
+            for names in name_sets.iter().chain(&name_sets) {
+                let whole = key_of_described(names.iter().copied(), &text);
+                let kept = described.key(names.iter().copied());
+                assert_eq!(kept, whole, "{len} bytes after {names:?}");
+            }
+        }
+    }
+
+    /// Two keys whose names differ but have one length share the kept values and still
+    /// differ, each as the whole hash has it.
+    #[test]
+    fn names_of_one_length_share_the_kept_values_and_keep_their_keys() {
+        let text = "d".repeat(4097);
+        let described = Described::new(text.clone());
+        let a = [("cs", "0123456789abcdef")];
+        let b = [("cs", "fedcba9876543210")];
+        let whole_a = key_of_described(a.iter().copied(), &text);
+        let whole_b = key_of_described(b.iter().copied(), &text);
+        assert_ne!(whole_a, whole_b);
+        for _ in 0..2 {
+            assert_eq!(described.key(a.iter().copied()), whole_a);
+            assert_eq!(described.key(b.iter().copied()), whole_b);
+        }
+        assert_eq!(described.kept.borrow().len(), 1);
+    }
 
     #[test]
     fn the_world_load_marks_at_most_its_cap_and_none_when_commit_is_low() {
@@ -3987,6 +4442,71 @@ mod tests {
         assert_eq!(default_workers_for(4, Some(127)), 3);
     }
 
+    #[test]
+    fn a_small_processor_keeps_three_workers_in_the_world_and_its_hold_count() {
+        assert_eq!(world_workers_for(12, Some(31)), 3);
+        assert_eq!(world_workers_for(12, None), 3);
+        assert_eq!(world_workers_for(8, Some(15)), 3);
+        assert_eq!(world_workers_for(4, Some(31)), 3);
+        assert_eq!(world_workers_for(2, Some(31)), 2);
+        // The hold's count is not limited by it.
+        assert_eq!(hold_workers_for(12, Some(31)), 12);
+        // Past 12, as before.
+        assert_eq!(world_workers_for(13, Some(31)), default_workers_for(13, Some(31)));
+        assert_eq!(world_workers_for(20, Some(31)), 12);
+        assert_eq!(world_workers_for(32, Some(63)), 16);
+    }
+
+    /// A panic out of a pipeline's making answers it (not made) and wakes
+    /// the thread that waits for it; the worker's next pipeline is made.
+    #[test]
+    fn a_panic_while_making_wakes_the_waiter_and_the_worker_goes_on() {
+        let p = pending("compute", "panics while made");
+        let next = pending("compute", "made after it");
+        let (ready, waiting) = std::sync::mpsc::channel();
+        let waiter = {
+            let p = p.clone();
+            std::thread::spawn(move || {
+                let (lock, done) = &DONE;
+                let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                ready.send(()).unwrap();
+                let held = done
+                    .wait_timeout_while(held, Duration::from_secs(30), |_| p.made.get().is_none())
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+                drop(held);
+                p.made.get().is_some()
+            })
+        };
+        waiting.recv().unwrap();
+        let next_made = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let (p, next, next_made) = (p.clone(), next.clone(), next_made.clone());
+            std::thread::spawn(move || {
+                p.guarded(|| panic!("a translator bug"));
+                next.guarded(|| next_made.store(true, Ordering::Relaxed));
+            })
+        };
+        assert!(waiter.join().unwrap(), "the waiter was not told");
+        worker.join().expect("the worker's thread survives");
+        assert!(matches!(p.made.get(), Some(None)));
+        assert!(next_made.load(Ordering::Relaxed));
+        // One answered before the panic keeps its answer.
+        let answered = pending("compute", "answered, then panics");
+        let _ = answered.made.set(None);
+        answered.guarded(|| panic!("late"));
+        assert!(matches!(answered.made.get(), Some(None)));
+    }
+
+    #[test]
+    fn a_translator_panic_is_a_translation_error() {
+        let failed = super::super::panic_as_error::<()>(|| panic!("index out of range"));
+        assert_eq!(failed, Err("the translator panicked: index out of range".to_owned()));
+        let failed = super::super::panic_as_error::<()>(|| std::panic::panic_any(7u32));
+        assert_eq!(failed, Err("the translator panicked: (no message)".to_owned()));
+        assert_eq!(super::super::panic_as_error(|| Ok(3)), Ok(3));
+    }
+
     fn pending(stage: &'static str, name: &str) -> Arc<Pending> {
         let shader = Arc::new(Shader {
             stage,
@@ -3994,6 +4514,7 @@ mod tests {
             container: Default::default(),
             translated: OnceLock::new(),
             quad: OnceLock::new(),
+            unreplaced: OnceLock::new(),
         });
         Arc::new(Pending::new(vec![shader], None))
     }
@@ -4005,6 +4526,7 @@ mod tests {
             container: Default::default(),
             translated: OnceLock::new(),
             quad: OnceLock::new(),
+            unreplaced: OnceLock::new(),
         })
     }
 
@@ -4362,6 +4884,23 @@ mod tests {
         assert!(!parse_hold_drawn(Some("1")));
         assert!(parse_hold_drawn(Some("drawn")));
         assert!(parse_hold_drawn(Some(" Drawn ")));
+    }
+
+    #[test]
+    fn mesh_pipelines_are_used_once_only_by_a_worker_in_play() {
+        assert!(parse_mesh_warm(None));
+        assert!(parse_mesh_warm(Some("1")));
+        assert!(!parse_mesh_warm(Some(" OFF ")));
+        assert!(!parse_mesh_warm(Some("0")));
+        assert!(mesh_warm_wanted(true, true, false, true));
+        // Not a vertex pipeline, not a title thread, not in the menu's hold,
+        // not when switched off.
+        assert!(!mesh_warm_wanted(false, true, false, true));
+        assert!(!mesh_warm_wanted(true, false, false, true));
+        assert!(!mesh_warm_wanted(true, true, true, true));
+        assert!(!mesh_warm_wanted(true, true, false, false));
+        // This test's thread is no worker.
+        assert!(!on_worker());
     }
 
     #[test]

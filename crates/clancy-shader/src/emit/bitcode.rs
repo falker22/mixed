@@ -476,6 +476,22 @@ impl Module {
         })
     }
 
+    /// The opcodes of the `dx.op` calls in `block`, in order, before any clean-up.
+    #[cfg(test)]
+    pub(super) fn dx_opcodes_in(&self, block: usize) -> Vec<i64> {
+        self.blocks[block]
+            .body
+            .iter()
+            .filter_map(|&i| {
+                let Op::Call(func, args) = &self.insts[i as usize].op else { return None };
+                if !self.funcs[*func as usize].name.starts_with("dx.op.") {
+                    return None;
+                }
+                self.int_value(*args.first()?)
+            })
+            .collect()
+    }
+
     /// Each `cbufferLoadLegacy` on `handle`, before any clean-up: its constant row, and the
     /// value added to that row if the row is `row + value` (`None` for a constant row).
     #[cfg(test)]
@@ -1614,20 +1630,21 @@ fn signed(v: i64) -> u64 {
     }
 }
 
-/// The bitstream: little-endian 32-bit words filled from bit 0.
+/// The bitstream: little-endian 32-bit words filled from bit 0, kept as the bytes they are
+/// written as (each word put down as it fills: no pass that copies the words out at the end).
 #[derive(Default)]
 struct Writer {
-    words: Vec<u32>,
+    out: Vec<u8>,
     cur: u64,
     bits: u32,
-    /// Per open block: abbreviation width, index of its length word.
+    /// Per open block: abbreviation width, byte offset just past its length word.
     stack: Vec<(u32, usize)>,
 }
 
 impl Writer {
     fn with_capacity(words: usize) -> Self {
         Self {
-            words: Vec::with_capacity(words),
+            out: Vec::with_capacity(words * 4),
             cur: 0,
             bits: 0,
             stack: Vec::with_capacity(4),
@@ -1645,7 +1662,7 @@ impl Writer {
         self.cur |= v << self.bits;
         self.bits += width;
         if self.bits >= 32 {
-            self.words.push(self.cur as u32);
+            self.out.extend_from_slice(&(self.cur as u32).to_le_bytes());
             self.cur >>= 32;
             self.bits -= 32;
         }
@@ -1667,7 +1684,7 @@ impl Writer {
 
     fn align(&mut self) {
         if self.bits > 0 {
-            self.words.push(self.cur as u32);
+            self.out.extend_from_slice(&(self.cur as u32).to_le_bytes());
             self.cur = 0;
             self.bits = 0;
         }
@@ -1684,15 +1701,17 @@ impl Writer {
         self.vbr(id, 8);
         self.vbr(u64::from(width), 4);
         self.align();
-        self.words.push(0);
-        self.stack.push((width, self.words.len()));
+        self.out.extend_from_slice(&[0; 4]);
+        self.stack.push((width, self.out.len()));
     }
 
     fn exit(&mut self) {
         self.emit(0, self.width()); // END_BLOCK
         self.align();
         let (_, start) = self.stack.pop().expect("open block");
-        self.words[start - 1] = (self.words.len() - start) as u32;
+        // The block's length in words (every block ends aligned to a word).
+        let words = ((self.out.len() - start) / 4) as u32;
+        self.out[start - 4..start].copy_from_slice(&words.to_le_bytes());
     }
 
     /// An unabbreviated record.
@@ -1721,11 +1740,7 @@ impl Writer {
 
     fn finish(mut self) -> Vec<u8> {
         self.align();
-        let mut out = Vec::with_capacity(self.words.len() * 4);
-        for &w in &self.words {
-            out.extend_from_slice(&w.to_le_bytes());
-        }
-        out
+        self.out
     }
 }
 
@@ -1758,10 +1773,35 @@ mod tests {
             ops.extend(bytes.iter().map(|&b| u64::from(b)));
             w_ref.record(6, &ops);
             w_ref.exit();
-            w_ref.align();
-            let expected: Vec<u8> = w_ref.words.iter().flat_map(|w| w.to_le_bytes()).collect();
-            assert_eq!(got, expected);
+            assert_eq!(got, w_ref.finish());
         }
+    }
+
+    /// Bytes written by hand from the bitstream's rules: the magic, a block holding a record
+    /// and a nested block (each block's length word counts the words after it), and a last
+    /// word filled only in part.
+    #[test]
+    fn writer_lays_out_nested_block_lengths_and_a_part_word() {
+        let mut w = Writer::default();
+        w.bytes(b"BC\xC0\xDE");
+        w.enter(8, 3);
+        w.record(2, &[0, 31, 32, u64::MAX]);
+        w.enter(12, 4);
+        w.record_bytes(6, &[7], b"dx.op");
+        w.exit();
+        w.record(4, &[17, 63, 64]);
+        w.exit();
+        w.emit(5, 3);
+        assert_eq!(
+            w.finish(),
+            [
+                0x42, 0x43, 0xc0, 0xde, 0x21, 0x0c, 0x00, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x13,
+                0x08, 0xe0, 0x03, 0x83, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0x27, 0x0c, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x63, 0x18, 0x07,
+                0x39, 0xe0, 0x83, 0x1b, 0xbc, 0x03, 0x3c, 0x00, 0x00, 0x23, 0x86, 0xe8, 0x0f,
+                0x40, 0x01, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00,
+            ],
+        );
     }
 
     #[test]
@@ -2066,5 +2106,76 @@ mod pixel_discard_tests {
         assert!(matches!(module.blocks[normal].term, Some(Term::Br(_))));
         assert_eq!(reachable_returns(&module).len(), 3);
         assert!(!module.write().is_empty());
+    }
+}
+
+#[cfg(test)]
+impl Module {
+    /// For tests: the instructions of the blocks reachable from the entry,
+    /// one per line, with results renumbered in the order listed and
+    /// constants, functions and globals written out by value or name. Two
+    /// modules that compute the same thing the same way list identically,
+    /// whatever unused constants or dead code each left behind.
+    pub(crate) fn listing(&self) -> String {
+        use std::fmt::Write;
+        let reached = self.reached();
+        let mut num: FxHashMap<u32, usize> = FxHashMap::default();
+        let mut out = String::new();
+        for (b, block) in self.blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
+            let _ = writeln!(out, "block {b}:");
+            for &i in block.phis.iter().chain(&block.body) {
+                let n = num.len();
+                num.insert(i, n);
+                let op = self.listed(&format!("{:?}", self.insts[i as usize].op), &num);
+                let _ = writeln!(out, "  %{n} = {op}");
+            }
+            let _ = writeln!(out, "  {}", self.listed(&format!("{:?}", block.term), &num));
+        }
+        out
+    }
+
+    /// Constant `id` as [`Self::listing`] writes it, aggregates element by element.
+    fn listed_const(&self, id: u32) -> String {
+        match &self.consts[id as usize].1 {
+            Const::Aggregate(all) => {
+                let all: Vec<String> = all.iter().map(|&e| self.listed_const(e)).collect();
+                format!("{{{}}}", all.join(", "))
+            }
+            k => format!("{k:?}"),
+        }
+    }
+
+    /// `text`, the `Debug` form of an operation or terminator, with each
+    /// value reference replaced as [`Self::listing`] names it.
+    fn listed(&self, text: &str, num: &FxHashMap<u32, usize>) -> String {
+        use std::fmt::Write;
+        const KEYS: [&str; 4] = ["Inst(", "Const(", "Func(", "Global("];
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some((at, key)) = KEYS.iter().filter_map(|&k| rest.find(k).map(|at| (at, k))).min() {
+            let open = at + key.len();
+            let close = open + rest[open..].find(')').expect("a closing parenthesis");
+            out.push_str(&rest[..at]);
+            let id: u32 = rest[open..close].parse().expect("an index");
+            match key {
+                "Inst(" => match num.get(&id) {
+                    Some(n) => {
+                        let _ = write!(out, "%{n}");
+                    }
+                    None => {
+                        let _ = write!(out, "%later{id}");
+                    }
+                },
+                "Const(" => out.push_str(&self.listed_const(id)),
+                "Func(" => out.push_str(&self.funcs[id as usize].name),
+                _ => out.push_str(&self.globals[id as usize].name),
+            }
+            rest = &rest[close + 1..];
+        }
+        out.push_str(rest);
+        out
     }
 }

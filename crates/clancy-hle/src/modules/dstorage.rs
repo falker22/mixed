@@ -36,6 +36,7 @@ use clancy_formats::bcpack::{self, Tables};
 use clancy_gpu::mips::Destination;
 
 mod destinations;
+mod inflate;
 mod stats;
 mod store;
 
@@ -58,6 +59,8 @@ const E_OUTOFMEMORY: HRESULT = 0x8007_000E_u32 as i32;
 const END_OF_FILE: HRESULT = 0x8007_0026_u32 as i32;
 /// `HRESULT_FROM_WIN32(ERROR_INVALID_DATA)`: a bad compressed stream.
 const INVALID_DATA: HRESULT = 0x8007_000D_u32 as i32;
+/// `E_FAIL`: what a request that panicked ends with.
+const E_FAIL: HRESULT = 0x8000_4005_u32 as i32;
 
 type Out = *mut *mut c_void;
 
@@ -311,6 +314,8 @@ struct File {
     again: RwLock<Option<Arc<std::fs::File>>>,
     /// Its drive did not come back within [`AGAIN`]: later reads fail without the waits.
     lost: AtomicBool,
+    /// Its length, asked of the host at the first read and kept ([`File::len`]).
+    len: OnceLock<u64>,
 }
 
 /// The waits before a read that failed for its drive is tried again, each through the file
@@ -330,6 +335,14 @@ const AGAIN: [Duration; 5] = [
 fn the_drive_failed(hr: HRESULT) -> bool {
     let hr = hr as u32;
     hr >> 16 == 0x8007 && matches!(hr & 0xffff, 21 | 23 | 31 | 55 | 121 | 433 | 483 | 1006 | 1117 | 1167)
+}
+
+/// Whether a read failed for want of the system's resources (memory, pool, quotas, the commit
+/// limit: errors 8, 14 and 1450-1455): on a PC short of memory they pass, and the read is tried
+/// again as one the drive failed is, the file kept.
+fn short_of_resources(hr: HRESULT) -> bool {
+    let hr = hr as u32;
+    hr >> 16 == 0x8007 && matches!(hr & 0xffff, 8 | 14 | 1450..=1455)
 }
 
 /// The path `file` has on the host.
@@ -364,7 +377,21 @@ impl File {
             path,
             again: RwLock::new(None),
             lost: AtomicBool::new(false),
+            len: OnceLock::new(),
         }
+    }
+
+    /// The file's length for the range check of every read. Asking the host for it is a
+    /// system call per read (a server round trip under a translation layer, one the storage
+    /// workers queue on), and the title's archives are read-only and keep their length while
+    /// open, so it is asked once, through `handle`, and kept. A failed ask is not kept: the
+    /// next read asks again.
+    fn len(&self, handle: &std::fs::File) -> std::io::Result<u64> {
+        if let Some(&len) = self.len.get() {
+            return Ok(len);
+        }
+        let len = handle.metadata()?.len();
+        Ok(*self.len.get_or_init(|| len))
     }
 
     /// The file opened again, if it was.
@@ -659,8 +686,42 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
     }
 }
 
+/// Unset `CLANCY_DSTORAGE_WORKERS` on a small processor (12 logical
+/// processors or fewer, `clancy_core::processors`) starts this many workers
+/// at most: as many as the processors (12 on a 12-thread PC with 32 GiB)
+/// took turns with the title's threads, below normal or not, for little
+/// more read speed.
+const SMALL_WORKERS: usize = 4;
+
+/// On a small processor with [`ROOMY_RAM_GIB`] or more, the small cap
+/// ([`SMALL_WORKERS`]) does not take the workers under this (nor under
+/// [`memory_cap`]'s): the small cap is there to leave the title's threads the
+/// processor, not to hold back reads on a PC with the memory for more of
+/// them at a time (the workers run below normal priority).
+const ROOMY_SMALL_WORKERS: usize = 6;
+
+/// Installed memory from which a small processor keeps
+/// [`ROOMY_SMALL_WORKERS`]: a 24 GB PC, which `total_ram_gib` reports as 23
+/// (rounded down).
+const ROOMY_RAM_GIB: u64 = 23;
+
+/// Unset `CLANCY_DSTORAGE_WORKERS`'s workers for `parallelism` processors the
+/// process may run on: one for each, up to [`memory_cap`], and to
+/// [`SMALL_WORKERS`] on a small processor, but there never under
+/// [`ROOMY_SMALL_WORKERS`] (or [`memory_cap`]'s, where less) with
+/// [`ROOMY_RAM_GIB`] or more.
 fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
-    parallelism.max(1).min(memory_cap(ram_gib))
+    let cap = memory_cap(ram_gib);
+    let workers = parallelism.max(1).min(cap);
+    if !clancy_core::processors::is_small(parallelism) {
+        return workers;
+    }
+    let small = if ram_gib.is_some_and(|gb| gb >= ROOMY_RAM_GIB) {
+        SMALL_WORKERS.max(cap.min(ROOMY_SMALL_WORKERS))
+    } else {
+        SMALL_WORKERS
+    };
+    workers.min(small)
 }
 
 /// The scheduler, with its workers started on first use; `None` if not
@@ -691,7 +752,7 @@ fn scheduler() -> Option<&'static Scheduler> {
         })
         .as_ref()?;
     STARTED.call_once(|| {
-        let parallelism = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let parallelism = clancy_core::processors::usable();
         let default_workers = dstorage_workers_for(total_ram_gib(), parallelism);
         let workers = std::env::var("CLANCY_DSTORAGE_WORKERS")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
@@ -764,7 +825,18 @@ fn work(scheduler: &'static Scheduler) {
         };
         drop(lanes);
         stats::started(job.queued);
-        let result = execute(&job.request, job.into.as_ref());
+        // A request that panics fails (E_FAIL) and the worker goes on: a worker lost to it left
+        // its job unfinished, and the lane waiting on that job waited for good.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute(&job.request, job.into.as_ref())))
+            .unwrap_or_else(|panic| {
+                let why = panic
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_owned())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_default();
+                tracing::error!(why, "dstorage: a request panicked; it fails and the worker goes on");
+                Err(E_FAIL)
+            });
         // Release source staging budget before synchronous mip landing so another
         // queued read can enter staging without waiting on GPU upload scheduling.
         if matches!(job.into, Some(Destination::Buffer(_))) && job.staging > 0 {
@@ -784,6 +856,8 @@ fn work(scheduler: &'static Scheduler) {
             clancy_gpu::mips::landed(into, result.is_ok());
         }
         stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
+        // Every build: counted with its time from its Submit, for the minute's line.
+        clancy_gpu::cardmem::storage_request_done(job.queued.elapsed(), result.is_ok());
         // Release the file handle before taking the scheduler lock and before
         // `Lanes::finish` publishes status completion.
         job.request.release_file();
@@ -1531,47 +1605,7 @@ fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
 }
 
 fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
-    thread_local! {
-        static INFLATE: std::cell::RefCell<zlib_rs::Inflate> =
-            std::cell::RefCell::new(zlib_rs::Inflate::new(true, 15));
-    }
-    INFLATE.with_borrow_mut(|state| {
-        state.reset(true);
-        // `Inflate::decompress` cannot distinguish a valid empty stream from
-        // an insufficient buffer when `avail_out == 0`, so use a 1-byte scratch
-        // destination and verify `written <= out_len` afterward.
-        let out_len = out.len();
-        let mut scratch = [0u8; 1];
-        let dest = if out_len == 0 { &mut scratch[..] } else { out };
-        let (mut in_pos, mut out_pos) = (0usize, 0usize);
-        let status = loop {
-            match state.decompress(
-                &source[in_pos..],
-                &mut dest[out_pos..],
-                zlib_rs::InflateFlush::NoFlush,
-            ) {
-                Ok(zlib_rs::Status::StreamEnd) => break Ok(zlib_rs::Status::StreamEnd),
-                Ok(zlib_rs::Status::Ok) => {
-                    let next_in = state.total_in() as usize;
-                    let next_out = state.total_out() as usize;
-                    if next_in == in_pos && next_out == out_pos {
-                        break Ok(zlib_rs::Status::BufError);
-                    }
-                    in_pos = next_in;
-                    out_pos = next_out;
-                }
-                other => break other,
-            }
-        };
-        let written = state.total_out() as usize;
-        match status {
-            Ok(zlib_rs::Status::StreamEnd) if written <= out_len => Ok(written),
-            other => {
-                tracing::debug!(?other, "dstorage: zlib stream");
-                Err(INVALID_DATA)
-            }
-        }
-    })
+    inflate::inflate(source, out).ok_or(INVALID_DATA)
 }
 
 /// The BCPack format's constant tables, parsed once for the process. If
@@ -1610,6 +1644,19 @@ fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
         let read = read_file_once(request);
         let Some(file) = file_of(request) else { return read };
         match read {
+            Err(hr) if short_of_resources(hr) => {
+                let Some(&wait) = AGAIN.get(tries) else { return Err(hr) };
+                if tries == 0 {
+                    tracing::warn!(
+                        file = file.name(),
+                        offset = request.offset,
+                        hr = format_args!("{:#010x}", hr as u32),
+                        "dstorage: a read refused for want of memory or the system's resources; it is tried again for a few seconds"
+                    );
+                }
+                std::thread::sleep(wait);
+                tries += 1;
+            }
             Err(hr) if the_drive_failed(hr) && !file.lost.load(Ordering::Relaxed) => {
                 let Some(&wait) = AGAIN.get(tries) else {
                     file.lost.store(true, Ordering::Relaxed);
@@ -1645,7 +1692,7 @@ fn read_file_once(request: &Request) -> Result<Vec<u8>, HRESULT> {
     // SAFETY: a file object we created; the title keeps it open.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
     let again = state.opened_again();
-    let file_len = again.as_deref().unwrap_or(&state.file).metadata().map_err(|error| from_win32(&error))?.len();
+    let file_len = state.len(again.as_deref().unwrap_or(&state.file)).map_err(|error| from_win32(&error))?;
     if request
         .offset
         .checked_add(u64::from(request.source_size))
@@ -1728,6 +1775,7 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     let reader = if again.is_some() { None } else { state.reader() };
     let file = again.as_deref().or(reader.as_ref()).unwrap_or(&state.file);
     let mut done = 0;
+    let mut tries = 0;
     let read = loop {
         if done == out.len() {
             break Ok(());
@@ -1735,7 +1783,25 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
         match file.seek_read(&mut out[done..], request.offset + done as u64) {
             Ok(0) => break Err(END_OF_FILE),
             Ok(n) => done += n,
-            Err(error) => break Err(from_win32(&error)),
+            Err(error) => {
+                // As [`read_file_bytes`]: a read refused for want of resources, or one the drive
+                // did not answer, is tried again after each wait of [`AGAIN`], where it stopped.
+                let hr = from_win32(&error);
+                match AGAIN.get(tries) {
+                    Some(&wait) if short_of_resources(hr) || the_drive_failed(hr) => {
+                        if tries == 0 {
+                            tracing::warn!(
+                                offset = request.offset,
+                                hr = format_args!("{:#010x}", hr as u32),
+                                "dstorage: a read into the title's memory failed; it is tried again for a few seconds"
+                            );
+                        }
+                        std::thread::sleep(wait);
+                        tries += 1;
+                    }
+                    _ => break Err(hr),
+                }
+            }
         }
     };
     if let Some(reader) = reader {
@@ -2048,9 +2114,45 @@ mod queue_tests {
         assert_eq!(dstorage_workers_for(Some(64), 32), 16);
         assert_eq!(dstorage_workers_for(Some(65), 32), 24);
         assert_eq!(dstorage_workers_for(Some(128), 32), 24);
-        assert_eq!(dstorage_workers_for(None, 12), 8);
+        assert_eq!(dstorage_workers_for(None, 16), 8);
         assert_eq!(dstorage_workers_for(Some(32), 4), 4);
         assert_eq!(dstorage_workers_for(Some(16), 0), 1);
+    }
+
+    #[test]
+    fn dstorage_workers_are_four_at_most_on_a_small_processor_with_little_memory() {
+        assert_eq!(dstorage_workers_for(Some(15), 12), 4);
+        assert_eq!(dstorage_workers_for(Some(16), 12), 4);
+        assert_eq!(dstorage_workers_for(Some(22), 12), 4);
+        assert_eq!(dstorage_workers_for(None, 12), 4);
+        assert_eq!(dstorage_workers_for(Some(15), 8), 4);
+        assert_eq!(dstorage_workers_for(Some(15), 3), 3);
+        // Past 12, as many as the memory lets.
+        assert_eq!(dstorage_workers_for(Some(31), 13), 12);
+        assert_eq!(dstorage_workers_for(Some(31), 20), 12);
+    }
+
+    #[test]
+    fn a_small_processor_with_24_gb_or_more_keeps_six_workers() {
+        // 24 GB (reported 23), 32, 64, 128: min(memory cap, 6), never under it.
+        assert_eq!(dstorage_workers_for(Some(23), 12), 6);
+        assert_eq!(dstorage_workers_for(Some(24), 12), 6);
+        assert_eq!(dstorage_workers_for(Some(31), 12), 6);
+        assert_eq!(dstorage_workers_for(Some(64), 12), 6);
+        assert_eq!(dstorage_workers_for(Some(128), 12), 6);
+        assert_eq!(dstorage_workers_for(Some(31), 8), 6);
+        // Still no more than one a processor.
+        assert_eq!(dstorage_workers_for(Some(31), 6), 6);
+        assert_eq!(dstorage_workers_for(Some(31), 4), 4);
+        assert_eq!(dstorage_workers_for(Some(31), 3), 3);
+        // Never past what the memory itself allows (6 at 23-24 GiB).
+        for gb in [23, 24, 31, 64, 128] {
+            for p in 1..=12 {
+                let n = dstorage_workers_for(Some(gb), p);
+                assert!(n <= memory_cap(Some(gb)) && n <= p, "{gb} GiB, {p} processors: {n}");
+                assert!(n >= p.min(memory_cap(Some(gb))).min(ROOMY_SMALL_WORKERS), "{gb} GiB, {p} processors: {n}");
+            }
+        }
     }
 
     #[test]
@@ -2676,6 +2778,17 @@ mod queue_tests {
     /// A failure of the drive is told from one of the request, the file is opened again by its
     /// path, and reads then go through it.
     #[test]
+    fn reads_short_of_resources_are_tried_again_and_others_not() {
+        for code in [8u32, 14, 1450, 1451, 1452, 1453, 1454, 1455] {
+            assert!(short_of_resources((0x8007_0000 | code) as i32), "{code}");
+        }
+        for code in [5u32, 21, 1449, 1456] {
+            assert!(!short_of_resources((0x8007_0000 | code) as i32), "{code}");
+        }
+        assert!(!short_of_resources(INVALID_DATA));
+    }
+
+    #[test]
     fn a_file_whose_drive_came_back_is_read_through_a_new_handle() {
         for code in [433u32, 1167, 1117, 23, 21] {
             assert!(the_drive_failed((0x8007_0000 | code) as i32), "{code}");
@@ -2731,6 +2844,9 @@ mod queue_tests {
         // A range that fits is still read, and its bytes still come back.
         let in_range = Request { offset: 1, source_size: 4, ..request };
         assert_eq!(read_file_bytes(&in_range).unwrap(), b"ello");
+        // The length was asked at the first read and kept for the ones after.
+        // SAFETY: the file object made above, still alive.
+        assert_eq!(unsafe { &*file.cast_const().cast::<Instance<File>>() }.state.len.get(), Some(&5));
         release::<File>(file.cast());
         std::fs::remove_file(&path).unwrap();
     }

@@ -6,6 +6,20 @@
 //! (compiler options) and the zlib-compressed GFX10 code. The bitcode may use
 //! console-only intrinsics, so the GFX10 code is translated in general.
 
+/// `eprintln!` for this crate without the standard one's panic when the
+/// write fails (a closed pipe, a full disk): this crate runs inside the
+/// title's process, where that panic aborts the run. The same as
+/// `clancy_core::out`, which this crate does not depend on; defined ahead
+/// of everything that prints. Tests keep the standard macro.
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($args:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::writeln!(::std::io::stderr().lock(), $($args)*);
+    }};
+}
+
 pub mod bvh;
 pub mod dxbc;
 pub mod dxil;
@@ -15,6 +29,7 @@ pub mod io;
 pub mod ir;
 pub mod native;
 pub mod resource;
+pub(crate) mod setting;
 pub mod spill;
 pub mod structure;
 
@@ -77,6 +92,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/halves.rs"),
         include_str!("emit/key.rs"),
         include_str!("emit/lower.rs"),
+        include_str!("emit/lower/dot.rs"),
         include_str!("emit/made.rs"),
         include_str!("emit/mod.rs"),
         include_str!("emit/sampler.rs"),
@@ -93,6 +109,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("lib.rs"),
         include_str!("native.rs"),
         include_str!("resource.rs"),
+        include_str!("setting.rs"),
         include_str!("spill.rs"),
         include_str!("structure.rs"),
     ]
@@ -151,4 +168,5 @@ pub const SWITCHES: &[&str] = &[
 /// Switches of the translation added since the 1.7.6 manifest: part of what a kept translation
 /// was made with only when set, so that, unset (their default), the host's settings and with them
 /// every player's kept translations stay as they were.
-pub const LATER_SWITCHES: &[&str] = &["CLANCY_CLAMP_HDR", "CLANCY_MEMORY_40BIT", "CLANCY_RT_TMIN"];
+pub const LATER_SWITCHES: &[&str] =
+    &["CLANCY_CLAMP_HDR", "CLANCY_MEMORY_40BIT", "CLANCY_PS_KEEP_WATERFALL", "CLANCY_RT_TMIN"];

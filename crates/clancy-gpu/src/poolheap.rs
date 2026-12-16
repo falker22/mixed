@@ -150,6 +150,27 @@ static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 /// Of the layout made last: members, the bytes of a host copy each, the
 /// heaps' bytes.
 static LAST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// The most bytes of members a layout of this run had apart (memory of their own each, weighed
+/// automatically), 0 for none: the next layout keeps them apart where it needs no more
+/// ([`keeps_apart`]).
+static APART_MOST: AtomicU64 = AtomicU64::new(0);
+
+/// The room past [`APART_MOST`] a later layout's members may take and stay apart (the same mode
+/// laid out again differs by tens of MB).
+const APART_MORE: u64 = 256 << 20;
+
+/// Whether a layout's members (`own` bytes apart) stay apart after a layout of this run had
+/// `most` bytes apart: no more than that and [`APART_MORE`], the card not past its budget.
+///
+/// A mode change in the world is weighed at its worst moment: the old members still counted and
+/// the system's budget lowered for a while. On an RX 7800 XT (native to 0.67, 10.6 GB used of a
+/// budget of 13.1 GB, 15.4 a second later) the members went shared by [`crate::cardmem::apart_fits`]
+/// and the frames went from 9 ms on the GPU to 80-190 for the rest of the run, in every mode
+/// after (1.9.1 the same); apart (`CLANCY_ALIAS_SHARE=0`) twelve mode changes kept 4-8 ms at
+/// 9.3 GB. The first layout was weighed with the whole stream still to come and a slack.
+fn keeps_apart(own: u64, most: u64, used: u64, budget: u64) -> bool {
+    most > 0 && own <= most.saturating_add(APART_MORE) && used <= budget
+}
 
 /// A layout is laid out in a heap of a layout the title let go, where one
 /// is large enough, instead of a heap made anew; `CLANCY_ALIAS_REUSE=0`
@@ -365,6 +386,11 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
         });
         if wait {
             crate::host::settle_now(crate::host::WHY_SYNC);
+            // The memory of the targets the title let go of is freed once what used them has
+            // landed, a moment after the settle: the next layout is weighed by the use with
+            // them gone (an upscaler mode change weighed it at 12.5 GB of a 13.3 GB budget, the
+            // card at 11.4 GB a second later), and a heap made then is made with the room.
+            crate::cardmem::await_frees();
             if let Some(s) = state().as_mut() {
                 s.settled = placement;
             }
@@ -683,7 +709,12 @@ fn lay_out(
     let own: u64 = ones.iter().map(|o| o.size).sum();
     if crate::cardmem::sharing() == crate::cardmem::Sharing::Auto {
         let shared: u64 = placed.iter().map(|t| t.iter().map(|p| p.1).max().unwrap_or(0)).sum();
-        let apart = crate::cardmem::apart_fits(own);
+        let most = APART_MOST.load(Relaxed);
+        let apart = crate::cardmem::apart_fits(own)
+            || crate::cardmem::figures().is_some_and(|f| keeps_apart(own, most, f.used, f.budget));
+        if apart {
+            APART_MOST.fetch_max(own, Relaxed);
+        }
         tracing::info!(
             members = ones.len(),
             own_mb = own >> 20,
@@ -691,9 +722,10 @@ fn lay_out(
             stream_left_mb = crate::pager::stream_left().unwrap_or(0) >> 20,
             used_mb = crate::cardmem::figures().map_or(0, |f| f.used >> 20),
             target_mb = crate::cardmem::figures().map_or(0, |f| f.target() >> 20),
+            apart_most_mb = most >> 20,
             "alias pool: {} (CLANCY_ALIAS_SHARE unset: memory of their own where it fits with the stream and {} MB more)",
             if apart { "each member with memory of its own" } else { "members shared, their own does not fit" },
-            crate::cardmem::APART_SLACK >> 20,
+            crate::cardmem::figures().map_or(crate::cardmem::APART_SLACK, crate::cardmem::apart_slack) >> 20,
         );
         if apart {
             return Ok(Layout { apart: true, range, placement, heaps: Vec::new(), places: HashMap::new() });
@@ -706,6 +738,8 @@ fn lay_out(
     };
     let mut heaps: Vec<ID3D12Heap> = Vec::new();
     let mut held = 0u64;
+    // Of `held`, the heaps made here (not spares).
+    let mut made_now = 0u64;
     for (n, there) in placed.iter().enumerate() {
         let top = there.iter().map(|p| p.1).max().unwrap_or(0).max(PAGE as u64).next_multiple_of(PAGE as u64);
         let alignment = there.iter().map(|p| ones[p.2].alignment).max().unwrap_or(PAGE as u64);
@@ -746,6 +780,20 @@ fn lay_out(
             );
             spares.clear();
         }
+        // Past the budget the system places the heap in the PC's memory and the frames wait for
+        // the card from then on ([`crate::cardmem::await_frees`] is what keeps a mode change
+        // under it): said, so a log with slow frames after a change shows why.
+        if let Some(f) = crate::cardmem::figures()
+            && f.used.saturating_add(made_now).saturating_add(desc.SizeInBytes) > f.budget
+        {
+            tracing::warn!(
+                used_mb = (f.used + made_now) >> 20,
+                budget_mb = f.budget >> 20,
+                need_mb = desc.SizeInBytes >> 20,
+                "alias pool: a heap made past the card's budget: the system may keep it in the PC's memory, and the \
+                 frames then wait for the card until the title is started again"
+            );
+        }
         let mut heap: Option<ID3D12Heap> = None;
         // SAFETY: plain creation.
         let made = unsafe { host.device.CreateHeap(&desc, &mut heap) };
@@ -768,6 +816,7 @@ fn lay_out(
         }
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
         held += desc.SizeInBytes;
+        made_now += desc.SizeInBytes;
         heaps.push(heap);
     }
     COUNT[LAID_OUT].fetch_add(1, Relaxed);
@@ -941,6 +990,20 @@ mod share_min_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mode_change_keeps_members_apart_that_the_run_had_apart() {
+        const MB: u64 = 1 << 20;
+        // RX 7800 XT: 3391 MB apart at the start; native to 0.67 (2482), back to native (3392,
+        // 3466 laid out again), at 10.6 GB used of a lowered budget of 13.1 GB.
+        assert!(keeps_apart(2482 * MB, 3391 * MB, 10613 * MB, 13077 * MB));
+        assert!(keeps_apart(3466 * MB, 3391 * MB, 10613 * MB, 13077 * MB));
+        // Nothing apart before (a card that shared from the start): weighed as at the start.
+        assert!(!keeps_apart(2482 * MB, 0, 5000 * MB, 13077 * MB));
+        // More than the run had apart (a larger output), or the card past its budget: shared.
+        assert!(!keeps_apart(4200 * MB, 3391 * MB, 10613 * MB, 13077 * MB));
+        assert!(!keeps_apart(2482 * MB, 3391 * MB, 13200 * MB, 13077 * MB));
+    }
 
     #[test]
     fn the_least_spare_of_the_flags_alignment_and_size_is_taken() {

@@ -52,6 +52,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 use super::Shader;
 use super::host::GraphicsState;
+use super::make::Described;
 
 const FILE: &str = "created-pipelines.bin";
 const TAG: &[u8; 8] = b"VICPSOS1";
@@ -827,16 +828,16 @@ impl<'a> ListedShaders<'a> {
 /// and the temporary description strings are freed as soon as catalog loading
 /// finishes (so cold-start unshared `GraphicsState`s never retain ~4 KiB each).
 #[derive(Default)]
-pub(crate) struct GraphicsStates<'a>(HashMap<&'a [u8], (Arc<GraphicsState>, String)>);
+pub(crate) struct GraphicsStates<'a>(HashMap<&'a [u8], (Arc<GraphicsState>, Described)>);
 
 impl<'a> GraphicsStates<'a> {
-    pub(crate) fn get(&mut self, raw: &'a [u8]) -> (Arc<GraphicsState>, &str) {
+    pub(crate) fn get(&mut self, raw: &'a [u8]) -> (Arc<GraphicsState>, &Described) {
         let (state, described) = self.0.entry(raw).or_insert_with(|| {
             let built = decode_graphics_state(raw);
-            let desc = built.describe();
+            let desc = Described::new(built.describe());
             (Arc::new(built), desc)
         });
-        (Arc::clone(state), described.as_str())
+        (Arc::clone(state), described)
     }
 }
 
@@ -885,9 +886,39 @@ pub(crate) fn quads() -> HashSet<String> {
 /// The most drawn pipelines kept resident (`make::drawn_before`): each holds
 /// its driver code in memory for the run (some 150 to 200 KB of the host's and
 /// 70 KB of the card's each, measured on an RX 7800 XT), so a list that grows
-/// over many sessions would grow the memory with it. `CLANCY_DRAWN_CAP`
-/// changes it (0: no cap).
+/// over many sessions would grow the memory with it: 6,000 of them hold some
+/// 1 GB of the host's and 400 MB of the card's. That is the cap unless the PC
+/// has [`UNCAPPED_FROM_GIB`] of memory or more and the card
+/// [`CARD_UNCAPPED_FROM`] or more; with both there is none, as there a
+/// pipeline dropped from the list was made again at its first draw (a hitch
+/// mid-drive) to save memory there is to spare. The commit guard
+/// still stops keeping them when Windows' commit headroom runs low
+/// (`make::refresh_drawn_commit_guard`). `CLANCY_DRAWN_CAP` changes it (0: no
+/// cap).
 const DRAWN_CAP: usize = 6000;
+
+/// The installed memory, in whole GiB as `super::total_ram_gib` reports it
+/// (rounded down: a PC sold with 24 GB reports 23), from which the drawn list
+/// is kept whole by default.
+const UNCAPPED_FROM_GIB: u64 = 23;
+
+/// The card's own memory (or a lower `--card-budget`), in bytes, from which
+/// the drawn list is kept whole by default, with [`UNCAPPED_FROM_GIB`]. A
+/// card sold with 12 GB reports a little under it.
+const CARD_UNCAPPED_FROM: u64 = 11 << 30;
+
+/// The card's own memory as the layer goes by it, in bytes: the adapter's
+/// dedicated memory, or the launch's `--card-budget` where that is lower
+/// (as `crate::cardmem::small_card` takes it); `None` before the host is
+/// made or where it is not known.
+fn card_memory() -> Option<u64> {
+    let mut memory = crate::host::host_if_initialized()?.adapter_memory();
+    let named = crate::cardmem::asked();
+    if named != 0 && (memory == 0 || named < memory) {
+        memory = named;
+    }
+    (memory != 0).then_some(memory)
+}
 
 /// The keys of the graphics pipelines draws of earlier runs asked for: the
 /// last [`DRAWN_CAP`] of the list, the ones first drawn most recently (the
@@ -896,7 +927,7 @@ pub(crate) fn drawn() -> HashSet<String> {
     super::blobs::dir()
         .and_then(|dir| std::fs::read(dir.join(DRAWN_FILE)).ok())
         .map_or_else(HashSet::new, |bytes| {
-            let cap = drawn_cap(std::env::var("CLANCY_DRAWN_CAP").ok().as_deref());
+            let cap = drawn_cap(std::env::var("CLANCY_DRAWN_CAP").ok().as_deref(), super::total_ram_gib(), card_memory());
             let latest = latest_drawn(&bytes, cap);
             if latest.len() < drawn_index(&bytes).0.len() {
                 tracing::info!(
@@ -909,11 +940,17 @@ pub(crate) fn drawn() -> HashSet<String> {
         })
 }
 
-/// `CLANCY_DRAWN_CAP`: unset or not a number [`DRAWN_CAP`]; 0 no cap.
-fn drawn_cap(value: Option<&str>) -> usize {
+/// `CLANCY_DRAWN_CAP`: 0 no cap, a number that cap; unset or not a number,
+/// no cap with `ram_gib` of [`UNCAPPED_FROM_GIB`] or more and `card_bytes`
+/// of [`CARD_UNCAPPED_FROM`] or more, and [`DRAWN_CAP`] with less of either
+/// or either unknown.
+fn drawn_cap(value: Option<&str>, ram_gib: Option<u64>, card_bytes: Option<u64>) -> usize {
+    let roomy = ram_gib.is_some_and(|gib| gib >= UNCAPPED_FROM_GIB)
+        && card_bytes.is_some_and(|bytes| bytes >= CARD_UNCAPPED_FROM);
     match value.map(str::trim).and_then(|v| v.parse::<usize>().ok()) {
         Some(0) => usize::MAX,
         Some(n) => n,
+        None if roomy => usize::MAX,
         None => DRAWN_CAP,
     }
 }
@@ -987,17 +1024,17 @@ impl<'a> Listed<'a> {
 
     /// The graphics state the title's call made of these subobjects,
     /// deduplicated across identical raw subobject slices via `cache`, paired
-    /// with its preformatted `describe()` string (empty when there is no state).
+    /// with its preformatted `describe()` text (`None` when there is no state).
     pub(crate) fn graphics_cached<'c>(
         &self,
         cache: &'c mut GraphicsStates<'a>,
-    ) -> (Option<Arc<GraphicsState>>, &'c str) {
+    ) -> (Option<Arc<GraphicsState>>, Option<&'c Described>) {
         match self.state {
             Some(raw) => {
                 let (state, described) = cache.get(raw);
-                (Some(state), described)
+                (Some(state), Some(described))
             }
-            None => (None, ""),
+            None => (None, None),
         }
     }
 
@@ -1011,16 +1048,18 @@ impl<'a> Listed<'a> {
     /// decoded graphics states and cached descriptions from `cache`.
     pub(crate) fn key_cached(&self, cache: &mut GraphicsStates<'a>) -> String {
         let (_, described) = self.graphics_cached(cache);
-        self.key_with(described)
+        self.key_with(described.ok_or(""))
     }
 
     #[cfg(test)]
     fn key(&self) -> String {
         let described = self.graphics().map(|g| g.describe());
-        self.key_with(described.as_deref().unwrap_or(""))
+        self.key_with(Err(described.as_deref().unwrap_or("")))
     }
 
-    fn key_with(&self, described: &str) -> String {
+    /// The key with a state's kept description (`Ok`) or with a description's bare text
+    /// (`Err`, empty without a state): one text, one key.
+    fn key_with(&self, described: Result<&Described, &str>) -> String {
         let shaders = self.shaders();
         let mut stack = [[0u8; 16]; 4];
         let mut heap = Vec::new();
@@ -1033,12 +1072,14 @@ impl<'a> Listed<'a> {
             heap.extend(shaders.iter().map(|&(_, h)| hex_u64(h)));
             &heap
         };
-        super::make::key_of_described(
-            shaders.iter().zip(hexes).map(|(&(stage, _), buf)| {
-                (stage, std::str::from_utf8(buf).expect("ASCII hex"))
-            }),
-            described,
-        )
+        let named = shaders
+            .iter()
+            .zip(hexes)
+            .map(|(&(stage, _), buf)| (stage, std::str::from_utf8(buf).expect("ASCII hex")));
+        match described {
+            Ok(described) => described.key(named),
+            Err(text) => super::make::key_of_described(named, text),
+        }
     }
 }
 
@@ -1175,14 +1216,14 @@ pub(crate) fn read_listed(
             listed.shaders().iter().map(|&(stage, hash)| stored.resolve(stage, hash)).collect();
         let (graphics, described) = listed.graphics_cached(&mut states);
         let Some(shaders) = shaders else {
-            keys.insert(listed.key_with(described));
+            keys.insert(listed.key_with(described.ok_or("")));
             without_shader += 1;
             return;
         };
         // A container first resolved under another stage keeps that stage.
         let same = shaders.iter().zip(listed.shaders()).all(|(s, &(stage, _))| s.stage == stage);
         let p = hand(super::make::Pending::new_described(shaders, graphics, described));
-        keys.insert(if same { p.key().to_owned() } else { listed.key_with(described) });
+        keys.insert(if same { p.key().to_owned() } else { listed.key_with(described.ok_or("")) });
     });
     let fingerprints = SeedFingerprints { list: list_fingerprint, shaders: shaders_fingerprint };
     Ok(ListedRead { keys, whole, shaders: stored.hashes(), shaders_whole, fingerprints, without_shader })
@@ -1420,10 +1461,34 @@ mod tests {
         assert!(latest_drawn(b"", 10).is_empty());
         // A torn last key is not one of them.
         assert_eq!(latest_drawn(b"aaa\nbb", 10), HashSet::from(["aaa".to_owned()]));
-        assert_eq!(drawn_cap(None), DRAWN_CAP);
-        assert_eq!(drawn_cap(Some(" 300 ")), 300);
-        assert_eq!(drawn_cap(Some("0")), usize::MAX);
-        assert_eq!(drawn_cap(Some("lots")), DRAWN_CAP);
+    }
+
+    #[test]
+    fn the_drawn_cap_is_lifted_from_24_gb_and_an_11_gb_card_unless_asked() {
+        const GIB: u64 = 1 << 30;
+        let (card8, card12, card16) = (Some(8 * GIB - (256 << 20)), Some(12 * GIB - (256 << 20)), Some(16 * GIB));
+        // Unknown memory, or less than a 24 GB PC reports: capped.
+        assert_eq!(drawn_cap(None, None, card16), DRAWN_CAP);
+        assert_eq!(drawn_cap(None, Some(15), card16), DRAWN_CAP);
+        assert_eq!(drawn_cap(None, Some(22), card16), DRAWN_CAP);
+        // A 24 GB PC reports 23, 32 GB reports 31; a 12 GB card a little under 12.
+        assert_eq!(drawn_cap(None, Some(23), card12), usize::MAX);
+        assert_eq!(drawn_cap(None, Some(31), card16), usize::MAX);
+        assert_eq!(drawn_cap(None, Some(23), Some(11 * GIB)), usize::MAX);
+        // An 8 GB card (or an integrated one, or one not known yet) keeps the
+        // cap however much memory the PC has.
+        assert_eq!(drawn_cap(None, Some(31), card8), DRAWN_CAP);
+        assert_eq!(drawn_cap(None, Some(64), card8), DRAWN_CAP);
+        assert_eq!(drawn_cap(None, Some(64), Some(512 << 20)), DRAWN_CAP);
+        assert_eq!(drawn_cap(None, Some(64), Some(11 * GIB - 1)), DRAWN_CAP);
+        assert_eq!(drawn_cap(None, Some(64), None), DRAWN_CAP);
+        assert_eq!(drawn_cap(Some("lots"), Some(15), card16), DRAWN_CAP);
+        assert_eq!(drawn_cap(Some("lots"), Some(64), card16), usize::MAX);
+        // The variable wins either way.
+        assert_eq!(drawn_cap(Some(" 300 "), Some(64), card16), 300);
+        assert_eq!(drawn_cap(Some("6000"), Some(31), card16), 6000);
+        assert_eq!(drawn_cap(Some("0"), Some(8), card8), usize::MAX);
+        assert_eq!(drawn_cap(Some("0"), None, None), usize::MAX);
     }
 
     #[test]

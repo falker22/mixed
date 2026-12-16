@@ -64,6 +64,9 @@ pub(crate) struct Shader {
     translated: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
+    /// A replaced program's own translation, made only once the host has
+    /// refused a pipeline with the replacement ([`Shader::unreplaced`]).
+    unreplaced: OnceLock<Option<Translated>>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -112,6 +115,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 container: Arc::from(bytes),
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
+                unreplaced: OnceLock::new(),
             })
         })
         .clone()
@@ -267,6 +271,38 @@ impl Shader {
         )
     }
 
+    /// For a program whose code is a replacement's, the translator's own
+    /// code for it, made on first use and kept: what a pipeline runs once
+    /// the host has refused it with the replacement
+    /// (`host::HostPipeline::new`). `None` for a program that is not
+    /// replaced, and for one that does not translate.
+    pub(crate) fn unreplaced(&self) -> Option<&Translated> {
+        if !self.translated()?.replaced {
+            return None;
+        }
+        timed(&self.unreplaced, || {
+            let zone = clancy_tracy::zone!("shader translation (replacement refused)", "{} {}", self.stage, self.hash);
+            let done = translate(&self.container, false);
+            drop(zone);
+            match done {
+                Ok(t) => {
+                    KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    Some(t)
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        stage = self.stage,
+                        hash = %self.hash,
+                        error = %e,
+                        "shader: its replacement was refused by the host and it does not translate either"
+                    );
+                    None
+                }
+            }
+        })
+    }
+
     /// A pixel program's quad mask variant, made on first use: its translation
     /// that begins by killing the pixels the draw's quad sample mask leaves out
     /// and is depth-tested after it runs
@@ -366,9 +402,12 @@ fn depth_first(container: &[u8]) -> bool {
 
 /// The pixel stage of the quad mask variant of a pipeline that has none, for
 /// its first stage `first` (`clancy_shader::emit::quad_mask_ps`): it reads
-/// nothing of the title's and stores nothing.
-pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
-    let host = match clancy_shader::emit::quad_mask_ps(&first.translated()?.host.dxil) {
+/// nothing of the title's and stores nothing. With `unreplaced`, made to
+/// match the first stage's own translation rather than its replacement
+/// ([`Shader::unreplaced`]), whose outputs may differ.
+pub(crate) fn quad_mask_stage(first: &Shader, unreplaced: bool) -> Option<Arc<Shader>> {
+    let source = if unreplaced { first.unreplaced()? } else { first.translated()? };
+    let host = match clancy_shader::emit::quad_mask_ps(&source.host.dxil) {
         Ok(host) => host,
         Err(e) => {
             tracing::warn!(first = %first.hash, error = %e, "quad mask variant: no pixel stage made");
@@ -389,10 +428,11 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
     Some(Arc::new(Shader {
         stage: "pixel",
         // (not a program's hash: nothing is found by it)
-        hash: format!("{}-quad-mask", first.hash),
+        hash: format!("{}-quad-mask{}", first.hash, if unreplaced { "-unreplaced" } else { "" }),
         container: Arc::from([]),
         translated,
         quad: OnceLock::new(),
+        unreplaced: OnceLock::new(),
     }))
 }
 
@@ -410,8 +450,30 @@ fn untranslated(container: &[u8], hash: &str, stage: &str) -> Option<Translated>
 }
 
 /// The translation of `container`, or with `quad_masked` its quad mask variant
-/// (`clancy_shader::emit::translate_quad_masked`).
+/// (`clancy_shader::emit::translate_quad_masked`). A panic in the translator
+/// is an error like any other: the program does not translate (its cell
+/// keeps that answer, so it is not tried again), and the thread, a pipeline
+/// worker or a title thread, goes on.
 fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> {
+    panic_as_error(|| translate_unguarded(container, quad_masked))
+}
+
+/// `f`'s result, or its panic as an error.
+fn panic_as_error<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|panic| Err(format!("the translator panicked: {}", panic_message(panic.as_ref()))))
+}
+
+/// What a caught panic said, if it said it as text.
+pub(crate) fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("(no message)")
+}
+
+fn translate_unguarded(container: &[u8], quad_masked: bool) -> Result<Translated, String> {
     use clancy_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
@@ -976,6 +1038,13 @@ pub(crate) mod host;
 mod known;
 mod make;
 mod manifest;
+
+/// Whether a start with the variable `name` set otherwise keeps the warm
+/// manifest of the starts before it: true for one that reaches no title
+/// pipeline's description (the settings menu's test of its start options).
+pub fn keeps_warm_manifest(name: &str) -> bool {
+    !manifest::affects_blobs(std::ffi::OsStr::new(name))
+}
 pub(crate) mod samplers;
 
 /// Has the blobs' writer append to the lists of the title's creations
@@ -998,7 +1067,7 @@ pub fn stacks_at_stall(dump: fn()) {
 }
 
 pub use make::configure_graphics_pipeline_residency;
-pub(crate) use make::{SystemCommit, total_ram_gib};
+pub(crate) use make::{CardWaitFeed, SystemCommit, card_wait_feeds, total_ram_gib};
 
 /// Keeps compiled host pipelines, and the list of the pipelines the title
 /// creates, in `dir` (a folder of the cache) across runs.

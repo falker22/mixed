@@ -136,6 +136,9 @@ struct List {
     /// (`cut` / `end_at_write`) preserve the event stack on the replacement host
     /// list and excess `EndEvent`s consume overflowed `BeginEvent`s first.
     open_events: std::sync::Mutex<OpenEvents>,
+    /// With `CLANCY_DEFER_LISTS`: the list's records and their translation
+    /// ([`defer`]); `None` translates every call where it is made.
+    defer: Option<std::sync::Arc<defer::Core>>,
 }
 
 #[derive(Default)]
@@ -153,7 +156,110 @@ impl OpenEvents {
 
 impl Drop for List {
     fn drop(&mut self) {
+        if let Some(core) = &self.defer {
+            core.forget();
+        }
         crate::dlssfg::discard_recording(std::ptr::from_ref(self).cast());
+    }
+}
+
+mod defer;
+use defer::Rec;
+
+/// The deferred records of list `this`, if it defers ([`defer`]).
+fn deferring<'a>(this: This) -> Option<&'a std::sync::Arc<defer::Core>> {
+    if this.is_null() {
+        return None;
+    }
+    // SAFETY: the title passes one of our lists.
+    unsafe { (*this.cast::<List>()).defer.as_ref() }
+}
+
+/// Records `rec` for list `this` if it defers, with references to the
+/// `objects` it names: true if recorded, false to translate it here.
+fn put(this: This, rec: &Rec<'_>, objects: &[This]) -> bool {
+    match deferring(this) {
+        Some(core) => {
+            if core.push(rec, objects) {
+                return true;
+            }
+            // Too large for a record: translated here, after what is before it.
+            core.settle();
+            false
+        }
+        None => false,
+    }
+}
+
+/// List `this` translated up to where the title stands, if it defers
+/// ([`defer::Core::settle`]): before anything reads or records into its
+/// host list or draw state where the call is made.
+fn settle(this: This) {
+    if let Some(core) = deferring(this) {
+        core.settle();
+    }
+}
+
+/// The submission of `lists`: each is translated through its close before
+/// anything is taken from it ([`settle`]).
+pub(crate) fn settle_all(lists: &[This]) {
+    for &this in lists {
+        settle(this);
+    }
+}
+
+/// A record of a deferred list translated on list `target` (a worker's or
+/// a settle's thread): what the call's inline path does after the part
+/// made at the call.
+fn translate(target: usize, rec: &Rec<'_>) {
+    let this = target as This;
+    match *rec {
+        Rec::Pipeline(p) => with_state(this, |_, s| s.set_pipeline(p)),
+        Rec::Topology(t) => with_state(this, |list, s| s.set_topology(list, t)),
+        Rec::Viewports(v) => with_state(this, |list, s| s.set_viewports(list, v)),
+        Rec::Scissors(r) => with_state(this, |list, s| s.set_scissors(list, r)),
+        Rec::BlendFactor(f) => with_state(this, |list, s| s.set_blend_factor(list, f.as_ref())),
+        Rec::StencilRef(r) => with_state(this, |list, s| s.set_stencil_ref(list, r)),
+        Rec::DepthBounds(min, max) => with_state(this, |list, s| s.set_depth_bounds(list, min, max)),
+        Rec::QuadMask(m) => with_state(this, |_, s| s.set_quad_mask(m)),
+        Rec::Heaps(h) => with_state(this, |_, s| s.set_heaps(h)),
+        Rec::Table { compute, slot, handle, noted } => {
+            with_state(this, |_, s| s.set_table_noted(compute, slot, handle, noted))
+        }
+        Rec::Constants { compute, slot, offset, values } => {
+            with_state(this, |_, s| s.set_constants(compute, slot, values, offset))
+        }
+        Rec::View { compute, slot, address, size } => with_state(this, |_, s| s.set_view(compute, slot, address, size)),
+        Rec::IndexBuffer(v) => with_state(this, |_, s| s.set_index_buffer(v.as_ref())),
+        Rec::VertexBuffers { start, views } => with_state(this, |_, s| s.set_vertex_buffers(start, views)),
+        Rec::ClearVertexBuffers { start, count } => with_state(this, |_, s| s.clear_vertex_buffers(start, count)),
+        Rec::Targets { handles, depth, views, depth_view } => {
+            with_state(this, |list, s| s.set_targets_recorded(list, handles, depth, views, depth_view))
+        }
+        Rec::UploadBlock { at, len } => with_state(this, |_, s| s.upload_block(at, len)),
+        Rec::Draw { vertices, instances, first, first_instance } => {
+            with_state(this, |list, s| s.draw(list, vertices, instances, first, first_instance))
+        }
+        Rec::DrawIndexed { indices, instances, first, base, first_instance } => {
+            with_state(this, |list, s| s.draw_indexed(list, indices, instances, first, base, first_instance))
+        }
+        Rec::Dispatch { x, y, z, threads } => with_state(this, |list, s| s.dispatch(list, x, y, z, threads)),
+        Rec::DispatchMesh { x } => with_state(this, |list, s| s.dispatch_mesh(list, x)),
+        Rec::Barriers(b) => barriers_now(this, b),
+        Rec::BarrierGroups { count, words } => {
+            let groups = defer::groups_view(count, words);
+            barrier_groups_now(this, groups.len() as u32, groups.as_ptr().cast());
+        }
+        Rec::Close => close_now(this),
+    }
+}
+
+/// A run of records translated on this thread: its memo of host copies
+/// found for the list is let go (`crate::descriptor::host::clear_list_memo`),
+/// as at a close, since the list's next records may be another thread's.
+fn translated(target: usize) {
+    if let Some(host) = host_list(target as This) {
+        crate::descriptor::host::clear_list_memo(std::ptr::from_ref(host) as usize);
     }
 }
 
@@ -169,6 +275,7 @@ const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
 /// Runs `f` with the host list and draw state of a title list, if there
 /// is a host GPU.
 pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
+    // (`host_list` settles a deferred list first.)
     let Some(list) = host_list(this) else { return };
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
@@ -187,6 +294,7 @@ pub(crate) fn tables_done(lists: &[This]) {
         if this.is_null() {
             continue;
         }
+        settle(this);
         // SAFETY: the title passes our lists.
         let list = unsafe { &*this.cast::<List>() };
         if !waits_in(list) {
@@ -203,6 +311,7 @@ pub(crate) fn host_parts(this: This) -> Vec<usize> {
     if this.is_null() {
         return Vec::new();
     }
+    settle(this);
     // SAFETY: the title passes one of our lists, closed: nothing records
     // into it.
     let list = unsafe { &*this.cast::<List>() };
@@ -216,6 +325,7 @@ pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
     if this.is_null() {
         return None;
     }
+    settle(this);
     // SAFETY: the title passes one of our lists.
     unsafe { (*this.cast::<List>()).host.as_ref() }
 }
@@ -228,6 +338,7 @@ pub(crate) fn host_lists_of<'a>(this: This) -> Vec<&'a crate::host::HostList> {
     if this.is_null() {
         return Vec::new();
     }
+    settle(this);
     // SAFETY: the title passes one of our lists, closed: nothing records
     // into it.
     let list = unsafe { &*this.cast::<List>() };
@@ -250,6 +361,7 @@ pub(crate) fn with_recording<R>(
     if table != LIST_FUNCTIONS.0.as_ptr().cast() && table != NEWER_LIST_FUNCTIONS.0.as_ptr().cast() {
         return None;
     }
+    settle(this);
     // SAFETY: one of our lists, by its table.
     let list = unsafe { &*this.cast::<List>() };
     let host = list.host.as_ref()?;
@@ -482,6 +594,7 @@ fn cut_with(
     if this.is_null() {
         return;
     }
+    settle(this);
     // SAFETY: the title passes one of our lists; a list is recorded by one
     // thread at a time and is not submitted while it records.
     let list = unsafe { &mut *this.cast_mut().cast::<List>() };
@@ -590,6 +703,7 @@ fn end_at_write_with(
     make_fresh: impl FnOnce() -> Option<crate::host::HostList>,
 ) {
     use crate::queues::{WRITE_ENDED, WRITE_JOINED, WRITE_NO_LIST, write};
+    settle(this);
     // SAFETY: the title passes one of our lists; a list is recorded by one
     // thread at a time and is not submitted while it records.
     let list = unsafe { &mut *this.cast_mut().cast::<List>() };
@@ -657,6 +771,7 @@ pub(crate) fn cut_list(this: This) -> bool {
     if this.is_null() {
         return false;
     }
+    settle(this);
     // SAFETY: one of our lists, closed and submitted: nothing records
     // into it.
     waits_in(unsafe { &*this.cast::<List>() })
@@ -701,6 +816,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
             }
             continue;
         }
+        settle(this);
         let Some(fresh) = spare_list() else {
             continue;
         };
@@ -796,6 +912,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             order.extend_from_slice(places);
             continue;
         }
+        settle(this);
         let Some(fresh) = spare_list() else {
             continue;
         };
@@ -932,7 +1049,13 @@ fn new_list(
         worked: std::sync::atomic::AtomicBool::new(false),
         syncs: std::sync::atomic::AtomicU32::new(0),
         open_events: std::sync::Mutex::new(OpenEvents::default()),
+        defer: None,
     });
+    let mut list = list;
+    if list.host.is_some() {
+        let ops = defer::Ops { translate, batch_done: translated };
+        list.defer = defer::core_for(std::ptr::from_ref::<List>(&list) as usize, ops);
+    }
     object::hand_out(LIST, list, iid, &LIST_IIDS, out)
 }
 
@@ -960,11 +1083,18 @@ extern "system" fn list_type(this: This) -> u32 {
 }
 extern "system" fn close(this: This) -> HRESULT {
     let _zone = clancy_tracy::zone!("list: close");
+    if !put(this, &Rec::Close, &[]) {
+        close_now(this);
+    }
+    S_OK
+}
+
+/// [`close`] where it is translated.
+fn close_now(this: This) {
     if let Some(host) = host_list(this) {
         crate::descriptor::host::clear_list_memo(std::ptr::from_ref(host) as usize);
         host.close();
     }
-    S_OK
 }
 /// `CLANCY_RECORD_PRIORITY` (`crate::perf_flags::record_priority`): a thread
 /// that resets a list records the title's frame; below `HIGHEST` (the title's
@@ -994,6 +1124,11 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     clancy_tracy::title_thread_name("title: records lists");
     raise_recording_thread();
     let _zone = clancy_tracy::zone!("list: reset");
+    // A deferred list is translated through its last recording first, and
+    // what those records held let go.
+    if let Some(core) = deferring(this) {
+        core.reopened();
+    }
     crate::dlssfg::discard_recording(this);
     // Every submission of the list has run (submissions are waited for).
     // SAFETY: the title passes one of our lists.
@@ -1120,11 +1255,32 @@ const UAV_BARRIER: Barrier = Barrier {
 /// Returns the console's barrier "actions" (none).
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
     let _zone = clancy_tracy::zone_fine!("list: barrier");
-    if let Some(list) = host_list(this)
-        && !barriers.is_null()
-    {
-        // SAFETY: the title passes `count` barriers.
-        let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
+    if barriers.is_null() {
+        // (Settled as the inline path's `host_list` would.)
+        settle(this);
+        return 0;
+    }
+    // SAFETY: the title passes `count` barriers.
+    let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
+    if deferring(this).is_some() {
+        let mut named = Vec::with_capacity(barriers.len() * 2);
+        for b in barriers {
+            named.push(b.first);
+            if b.kind == 1 {
+                named.push(b.second as This);
+            }
+        }
+        if put(this, &Rec::Barriers(barriers), &named) {
+            return 0;
+        }
+    }
+    barriers_now(this, barriers);
+    0
+}
+
+/// [`barrier`] where it is translated.
+fn barriers_now(this: This, barriers: &[Barrier]) {
+    if let Some(list) = host_list(this) {
         let mut host: Vec<Barrier> = barriers
             .iter()
             .filter_map(|b| host_barrier(list, b))
@@ -1156,7 +1312,6 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             unsafe { list.list.ResourceBarrier(host) };
         }
     }
-    0
 }
 
 /// A command of the title's about to be recorded into the list uses
@@ -1315,6 +1470,11 @@ fn unlike(dst: This, src: This) -> bool {
 
 extern "system" fn copy_resource(this: This, dst: This, src: This) {
     let _zone = clancy_tracy::zone_fine!("list: copy resource");
+    // A resource copied onto itself: D3D12 refuses it (the debug layer
+    // calls it an error, a driver may fault); there is nothing to copy.
+    if dst == src {
+        return;
+    }
     let Some(list) = host_list(this) else {
         return;
     };
@@ -1322,7 +1482,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         crate::resource::host_resource(dst),
         crate::resource::host_resource(src),
     ) {
-        if unlike(dst, src) {
+        if windows::core::Interface::as_raw(to) == windows::core::Interface::as_raw(from) || unlike(dst, src) {
             return;
         }
         // A source the title fills holds what its statements put there
@@ -1341,7 +1501,8 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
     } else if let (Some((to, a)), Some((from, b))) = (
         crate::resource::buffer_bytes(dst),
         crate::resource::buffer_bytes(src),
-    ) && !copy_owned(list, to as u64, from as u64, a.min(b))
+    ) && to != from
+        && !copy_owned(list, to as u64, from as u64, a.min(b))
     {
         list.defer_copy(to, from, a.min(b) as usize, crate::host::StepFrom::CopyResource);
     }
@@ -1359,6 +1520,37 @@ pub(crate) struct CopyLocation {
     resource: This,
     kind: u32,
     footprint: crate::resource::PlacedFootprint,
+}
+
+/// The subresource a location names by index (type 0), whose index is
+/// the first four bytes of the union the footprint fills otherwise.
+fn location_subresource(location: &CopyLocation) -> Option<u32> {
+    (location.kind == 0).then_some(location.footprint.offset as u32)
+}
+
+/// Whether a copy within one texture, from `from` (with `source_box`, the
+/// whole subresource if `None`) to `to` at `at`, must not be recorded:
+/// D3D12 lets a texture copy to itself only between different
+/// subresources or between regions of one subresource that do not
+/// overlap. An empty box copies nothing and is dropped as well.
+fn overlapping_self_copy(to: u32, from: u32, at: [u32; 3], source_box: Option<[u32; 6]>) -> bool {
+    if to != from {
+        return false;
+    }
+    let Some([left, top, front, right, bottom, back]) = source_box else {
+        // The whole subresource onto itself.
+        return true;
+    };
+    if left >= right || top >= bottom || front >= back {
+        return true;
+    }
+    // The source span [min, max) and the destination span of the same
+    // length from `start` meet; widened so a start near the top cannot wrap.
+    let meet = |min: u32, max: u32, start: u32| {
+        let end = u64::from(start) + u64::from(max - min);
+        u64::from(min) < end && u64::from(start) < u64::from(max)
+    };
+    meet(left, right, at[0]) && meet(top, bottom, at[1]) && meet(front, back, at[2])
 }
 
 /// Texture to texture on the GPU; buffer to texture through an upload
@@ -1457,6 +1649,17 @@ extern "system" fn copy_texture_region(
         let Some(texture) = crate::resource::host_resource(src.resource) else {
             return;
         };
+        if to.as_raw() == texture.as_raw()
+            && let (Some(to_sub), Some(from_sub)) = (location_subresource(&dst), location_subresource(&src))
+        {
+            // SAFETY: a null box or the title's `D3D12_BOX` (six u32s).
+            let source_box = unsafe { source_box.as_ref() }.copied();
+            if overlapping_self_copy(to_sub, from_sub, [x, y, z], source_box) {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| tracing::debug!("copies: a texture region copied onto itself skipped (said once)"));
+                return;
+            }
+        }
         #[cfg(feature = "diagnostics")]
         if crate::texture::title_written(texture) {
             crate::texture::used(src.resource);
@@ -1491,7 +1694,13 @@ extern "system" fn copy_texture_region(
             None => list.note_op(text),
         }
     }
-    const _: () = assert!(size_of::<CopyLocation>() == size_of::<D3D12_TEXTURE_COPY_LOCATION>());
+    const _: () = {
+        assert!(size_of::<CopyLocation>() == size_of::<D3D12_TEXTURE_COPY_LOCATION>());
+        // The subresource index read through the footprint's offset.
+        assert!(std::mem::offset_of!(CopyLocation, footprint) == std::mem::offset_of!(D3D12_TEXTURE_COPY_LOCATION, Anonymous));
+        assert!(std::mem::offset_of!(crate::resource::PlacedFootprint, offset) == 0);
+        assert!(size_of::<[u32; 6]>() == size_of::<D3D12_BOX>());
+    };
     // SAFETY: an open list; both locations in the host's layout, naming
     // live resources; the box is the title's (same layout).
     unsafe {
@@ -1884,6 +2093,12 @@ extern "system" fn clear_rtv(
     }
 }
 
+/// The planes a depth-stencil clear's flags name (1 depth, 2 stencil);
+/// `None` when they name neither: D3D12 rejects a clear of no plane.
+fn depth_clear_planes(flags: u32) -> Option<i32> {
+    Some((flags & 3) as i32).filter(|&planes| planes != 0)
+}
+
 /// `ClearDepthStencilView(handle, flags, depth, stencil, count, rects)`;
 /// flags: 1 depth, 2 stencil.
 extern "system" fn clear_dsv(
@@ -1897,6 +2112,9 @@ extern "system" fn clear_dsv(
 ) {
     let _zone = clancy_tracy::zone_fine!("list: clear");
     use windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_FLAGS;
+    let Some(planes) = depth_clear_planes(flags) else {
+        return;
+    };
     let (Some(list), Some(record)) = (host_list(this), crate::descriptor::dsv_record(handle))
     else {
         return;
@@ -1933,7 +2151,7 @@ extern "system" fn clear_dsv(
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
         list.list
-            .ClearDepthStencilView(dsv, D3D12_CLEAR_FLAGS(flags as i32 & 3), depth, stencil, rects)
+            .ClearDepthStencilView(dsv, D3D12_CLEAR_FLAGS(planes), depth, stencil, rects)
     };
 }
 
@@ -2043,6 +2261,10 @@ extern "system" fn end_query(this: This, heap: This, kind: u32, index: u32) {
 /// run on the host GPU; their results are plausible values, not measured
 /// ones (time spans come out as the submission's length). The title
 /// resolves none of them.
+///
+/// The destination offset must be 8-byte aligned and the results must fit
+/// in the buffer; a count or offset large enough to wrap the end past zero
+/// is refused rather than written outside the buffer ([`results_fit`]).
 extern "system" fn resolve_queries(
     this: This,
     heap: This,
@@ -2058,7 +2280,7 @@ extern "system" fn resolve_queries(
         return;
     };
     if let Some((answers, at)) = crate::query::resolved(heap, kind, first, count) {
-        if offset + at.len() as u64 * 8 > size {
+        if !results_fit(offset, at.len() as u64, 8, size) {
             return;
         }
         if let Some(list) = host_list(this) {
@@ -2078,7 +2300,7 @@ extern "system" fn resolve_queries(
         PIPELINE_STATISTICS => (Written::Value(0), 88),
         _ => (Written::Value(0), 16),
     };
-    if offset + u64::from(count) * bytes > size {
+    if !results_fit(offset, u64::from(count), bytes, size) {
         return;
     }
     for i in 0..u64::from(count) {
@@ -2090,6 +2312,16 @@ extern "system" fn resolve_queries(
             defer_write(this, at as u64, what, 8);
         }
     }
+}
+
+/// Whether `count` results of `each` bytes from `offset` fit in a buffer of
+/// `size` bytes, the offset 8-byte aligned, without the sum wrapping.
+fn results_fit(offset: u64, count: u64, each: u64, size: u64) -> bool {
+    offset.is_multiple_of(8)
+        && count
+            .checked_mul(each)
+            .and_then(|bytes| bytes.checked_add(offset))
+            .is_some_and(|end| end <= size)
 }
 
 /// IUnknown 3, object 4, device child 1, allocator 2.
@@ -2106,6 +2338,9 @@ static ALLOCATOR_FUNCTIONS: Table<24> = {
 extern "system" fn set_pipeline(this: This, pipeline: This) {
     let _zone = clancy_tracy::zone_fine!("list: set pipeline");
     crate::pipeline::bound(pipeline);
+    if put(this, &Rec::Pipeline(pipeline), &[pipeline]) {
+        return;
+    }
     with_state(this, |_, state| state.set_pipeline(pipeline));
 }
 
@@ -2173,7 +2408,9 @@ extern "system" fn allocate_upload(this: This, size: u32, alignment: u32) -> *mu
     let uploads = unsafe { &(*this.cast::<List>()).uploads };
     // Moving the vector keeps its heap block where it is.
     uploads.lock().unwrap_or_else(|e| e.into_inner()).push(block);
-    with_state(this, |_, s| s.upload_block(at as u64, size));
+    if !put(this, &Rec::UploadBlock { at: at as u64, len: size }, &[]) {
+        with_state(this, |_, s| s.upload_block(at as u64, size));
+    }
     at
 }
 
@@ -2185,7 +2422,7 @@ extern "system" fn ignored_state(_: This) {}
 /// The title's draw state (decision 0007, step 3), kept for its draws or
 /// set on the host list at once. Without a host GPU these do nothing.
 mod state {
-    use super::{This, with_state};
+    use super::{Rec, This, put, with_state};
     use crate::draw::{IndexView, VertexView};
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT;
@@ -2200,6 +2437,9 @@ mod state {
     }
 
     pub(super) extern "system" fn topology(this: This, topology: u32) {
+        if put(this, &Rec::Topology(topology), &[]) {
+            return;
+        }
         with_state(this, |list, s| s.set_topology(list, topology));
     }
     pub(super) extern "system" fn viewports(
@@ -2209,38 +2449,82 @@ mod state {
     ) {
         // (Through the draw state, which keeps them for the host list
         // that continues this one after a cut: `State::replay`.)
+        if put(this, &Rec::Viewports(items(viewports, count)), &[]) {
+            return;
+        }
         with_state(this, |list, s| s.set_viewports(list, items(viewports, count)));
     }
     pub(super) extern "system" fn scissors(this: This, count: u32, rects: *const RECT) {
+        if put(this, &Rec::Scissors(items(rects, count)), &[]) {
+            return;
+        }
         with_state(this, |list, s| s.set_scissors(list, items(rects, count)));
     }
     pub(super) extern "system" fn blend_factor(this: This, factor: *const [f32; 4]) {
+        // SAFETY: the title passes four floats or null.
+        if put(this, &Rec::BlendFactor(unsafe { factor.as_ref() }.copied()), &[]) {
+            return;
+        }
         with_state(this, |list, s| {
             // SAFETY: the title passes four floats or null.
             s.set_blend_factor(list, unsafe { factor.as_ref() })
         });
     }
     pub(super) extern "system" fn stencil_ref(this: This, reference: u32) {
+        if put(this, &Rec::StencilRef(reference), &[]) {
+            return;
+        }
         with_state(this, |list, s| s.set_stencil_ref(list, reference));
     }
     pub(super) extern "system" fn depth_bounds(this: This, min: f32, max: f32) {
+        if put(this, &Rec::DepthBounds(min, max), &[]) {
+            return;
+        }
         with_state(this, |list, s| s.set_depth_bounds(list, min, max));
     }
     pub(super) extern "system" fn quad_mask(this: This, mask: u64) {
+        if put(this, &Rec::QuadMask(mask), &[]) {
+            return;
+        }
         with_state(this, |_, s| s.set_quad_mask(mask));
     }
     pub(super) extern "system" fn heaps(this: This, count: u32, heaps: *const This) {
+        if put(this, &Rec::Heaps(items(heaps, count)), items(heaps, count)) {
+            return;
+        }
         with_state(this, |_, s| s.set_heaps(items(heaps, count)));
     }
     pub(super) extern "system" fn compute_table(this: This, slot: u32, handle: u64) {
         let _zone = clancy_tracy::zone_fine!("list: table");
+        if table(this, true, slot, handle) {
+            return;
+        }
         with_state(this, |_, s| s.set_table(true, slot, handle));
     }
     pub(super) extern "system" fn graphics_table(this: This, slot: u32, handle: u64) {
         let _zone = clancy_tracy::zone_fine!("list: table");
+        if table(this, false, slot, handle) {
+            return;
+        }
         with_state(this, |_, s| s.set_table(false, slot, handle));
     }
+    /// A table bind recorded for a deferred list, with the note of the
+    /// thread's fill taken now (`crate::tablefill::noted`).
+    fn table(this: This, compute: bool, slot: u32, handle: u64) -> bool {
+        super::deferring(this).is_some() && {
+            let noted = crate::tablefill::noted(handle);
+            put(this, &Rec::Table { compute, slot, handle, noted }, &[])
+                || {
+                    // (Translated here: the note goes with it.)
+                    super::with_state(this, |_, s| s.set_table_noted(compute, slot, handle, noted));
+                    true
+                }
+        }
+    }
     pub(super) extern "system" fn compute_constant(this: This, slot: u32, value: u32, offset: u32) {
+        if put(this, &Rec::Constants { compute: true, slot, offset, values: &[value] }, &[]) {
+            return;
+        }
         with_state(this, |_, s| s.set_constants(true, slot, &[value], offset));
     }
     pub(super) extern "system" fn graphics_constant(
@@ -2249,6 +2533,9 @@ mod state {
         value: u32,
         offset: u32,
     ) {
+        if put(this, &Rec::Constants { compute: false, slot, offset, values: &[value] }, &[]) {
+            return;
+        }
         with_state(this, |_, s| s.set_constants(false, slot, &[value], offset));
     }
     pub(super) extern "system" fn compute_constants(
@@ -2259,6 +2546,9 @@ mod state {
         offset: u32,
     ) {
         let _zone = clancy_tracy::zone_fine!("list: constants");
+        if put(this, &Rec::Constants { compute: true, slot, offset, values: items(values, count) }, &[]) {
+            return;
+        }
         with_state(this, |_, s| {
             s.set_constants(true, slot, items(values, count), offset)
         });
@@ -2271,6 +2561,9 @@ mod state {
         offset: u32,
     ) {
         let _zone = clancy_tracy::zone_fine!("list: constants");
+        if put(this, &Rec::Constants { compute: false, slot, offset, values: items(values, count) }, &[]) {
+            return;
+        }
         with_state(this, |_, s| {
             s.set_constants(false, slot, items(values, count), offset)
         });
@@ -2280,12 +2573,18 @@ mod state {
         let _zone = clancy_tracy::zone_fine!("list: root view");
         #[cfg(feature = "diagnostics")]
         crate::writers::view(true, slot, address, false);
+        if put(this, &Rec::View { compute: true, slot, address, size: 0 }, &[]) {
+            return;
+        }
         with_state(this, |_, s| s.set_view(true, slot, address, 0));
     }
     pub(super) extern "system" fn graphics_view(this: This, slot: u32, address: u64) {
         let _zone = clancy_tracy::zone_fine!("list: root view");
         #[cfg(feature = "diagnostics")]
         crate::writers::view(false, slot, address, false);
+        if put(this, &Rec::View { compute: false, slot, address, size: 0 }, &[]) {
+            return;
+        }
         with_state(this, |_, s| s.set_view(false, slot, address, 0));
     }
     /// The size the engine's setter stored for a root view bound now on
@@ -2309,26 +2608,42 @@ mod state {
     pub(super) extern "system" fn compute_srv(this: This, slot: u32, address: u64) {
         let _zone = clancy_tracy::zone_fine!("list: root view");
         let size = root_size(true, false, slot, address);
+        if put(this, &Rec::View { compute: true, slot, address, size }, &[]) {
+            return;
+        }
         with_state(this, |_, s| s.set_view(true, slot, address, size));
     }
     pub(super) extern "system" fn graphics_srv(this: This, slot: u32, address: u64) {
         let _zone = clancy_tracy::zone_fine!("list: root view");
         let size = root_size(false, false, slot, address);
+        if put(this, &Rec::View { compute: false, slot, address, size }, &[]) {
+            return;
+        }
         with_state(this, |_, s| s.set_view(false, slot, address, size));
     }
     pub(super) extern "system" fn compute_uav(this: This, slot: u32, address: u64) {
         let _zone = clancy_tracy::zone_fine!("list: root view");
         let size = root_size(true, true, slot, address);
+        if put(this, &Rec::View { compute: true, slot, address, size }, &[]) {
+            return;
+        }
         with_state(this, |_, s| s.set_view(true, slot, address, size));
     }
     pub(super) extern "system" fn graphics_uav(this: This, slot: u32, address: u64) {
         let _zone = clancy_tracy::zone_fine!("list: root view");
         let size = root_size(false, true, slot, address);
+        if put(this, &Rec::View { compute: false, slot, address, size }, &[]) {
+            return;
+        }
         with_state(this, |_, s| s.set_view(false, slot, address, size));
     }
     pub(super) extern "system" fn index_buffer(this: This, view: *const IndexView) {
         let _zone = clancy_tracy::zone_fine!("list: index buffer");
         // SAFETY: the title passes a view or null.
+        if put(this, &Rec::IndexBuffer(unsafe { view.as_ref() }.copied()), &[]) {
+            return;
+        }
+        // SAFETY: as above.
         with_state(this, |_, s| s.set_index_buffer(unsafe { view.as_ref() }));
     }
     pub(super) extern "system" fn vertex_buffers(
@@ -2338,6 +2653,14 @@ mod state {
         views: *const VertexView,
     ) {
         let _zone = clancy_tracy::zone_fine!("list: vertex buffers");
+        let rec = if views.is_null() {
+            Rec::ClearVertexBuffers { start, count }
+        } else {
+            Rec::VertexBuffers { start, views: items(views, count) }
+        };
+        if put(this, &rec, &[]) {
+            return;
+        }
         with_state(this, |_, s| {
             if views.is_null() {
                 s.clear_vertex_buffers(start, count);
@@ -2390,6 +2713,18 @@ mod state {
         };
         // SAFETY: the title passes a handle or null.
         let depth = unsafe { depth.as_ref() }.copied().unwrap_or(0);
+        if super::deferring(this).is_some() && crate::host::host().is_some() {
+            // The views' records are read now: the title may write its
+            // descriptors again once the call returns.
+            let mut views = Vec::with_capacity(handles.len());
+            let depth_view = crate::draw::target_records(handles, depth, &mut views);
+            let named: Vec<This> = views.iter().chain(depth_view.as_ref()).map(|r| r.resource).collect();
+            if put(this, &Rec::Targets { handles, depth, views: &views, depth_view }, &named) {
+                return;
+            }
+            super::with_state(this, |list, s| s.set_targets_recorded(list, handles, depth, &views, depth_view));
+            return;
+        }
         with_state(this, |list, s| s.set_targets(list, handles, depth));
     }
     pub(super) extern "system" fn draw(
@@ -2401,6 +2736,9 @@ mod state {
     ) {
         let _zone = clancy_tracy::zone_fine!("list: draw");
         super::count_draw();
+        if put(this, &Rec::Draw { vertices, instances, first, first_instance }, &[]) {
+            return;
+        }
         with_state(this, |list, s| {
             s.draw(list, vertices, instances, first, first_instance)
         });
@@ -2408,11 +2746,17 @@ mod state {
     pub(super) extern "system" fn dispatch(this: This, x: u32, y: u32, z: u32) {
         let _zone = clancy_tracy::zone_fine!("list: dispatch");
         super::count_dispatch();
+        if put(this, &Rec::Dispatch { x, y, z, threads: false }, &[]) {
+            return;
+        }
         with_state(this, |list, s| s.dispatch(list, x, y, z, false));
     }
     /// `DispatchX`; `threads`: x, y and z count threads.
     pub(super) fn dispatch_x(this: This, x: u32, y: u32, z: u32, threads: bool) {
         super::count_dispatch();
+        if put(this, &Rec::Dispatch { x, y, z, threads }, &[]) {
+            return;
+        }
         with_state(this, |list, s| s.dispatch(list, x, y, z, threads));
     }
     /// `DispatchMesh(x, y, z)` (the PC method of List6); the title's mesh
@@ -2423,6 +2767,9 @@ mod state {
         if y * z != 1 {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(x, y, z, "mesh dispatches: one with y or z groups; only x is run (said once)"));
+        }
+        if put(this, &Rec::DispatchMesh { x }, &[]) {
+            return;
         }
         with_state(this, |list, s| s.dispatch_mesh(list, x));
     }
@@ -2443,6 +2790,9 @@ mod state {
             ONCE.call_once(|| tracing::warn!("mesh dispatches: an indirect one dropped (said once)"));
             return;
         }
+        if put(this, &Rec::DispatchMesh { x }, &[]) {
+            return;
+        }
         with_state(this, |list, s| s.dispatch_mesh(list, x));
     }
     pub(super) extern "system" fn draw_indexed(
@@ -2455,6 +2805,9 @@ mod state {
     ) {
         let _zone = clancy_tracy::zone_fine!("list: draw");
         super::count_draw();
+        if put(this, &Rec::DrawIndexed { indices, instances, first, base, first_instance }, &[]) {
+            return;
+        }
         with_state(this, |list, s| {
             s.draw_indexed(list, indices, instances, first, base, first_instance)
         });
@@ -2466,6 +2819,38 @@ fn count_draw() {
     // Leave the native-frame and optional card timing measurements alone.
     if cfg!(feature = "diagnostics") { DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
     crate::framewaits::happened(crate::framewaits::Then::Draw);
+}
+
+/// The bytes from the arguments offset that `max` records `stride` apart
+/// of a one-argument signature span, up to the end of the last record's
+/// argument; `None` for a stride too short for the argument or not 4-byte
+/// aligned, an argument kind the layer does not run, or no record at all.
+fn indirect_span(args: &[[u32; 4]], stride: u32, max: u32) -> Option<u64> {
+    let [[kind, ..]] = args else {
+        return None;
+    };
+    let argument: u32 = match *kind {
+        0 => 16,            // draw
+        1 => 20,            // indexed draw
+        2 | 10 | 105 => 12, // dispatch, mesh dispatch, single-pass dispatch
+        _ => return None,
+    };
+    if max == 0 || stride < argument || !stride.is_multiple_of(4) {
+        return None;
+    }
+    Some(u64::from(stride) * u64::from(max - 1) + u64::from(argument))
+}
+
+/// The title address `offset` bytes into a buffer at `base` of `width`
+/// bytes, if `bytes` from there lie inside it, the offset 4-byte aligned
+/// and nothing wraps.
+fn indirect_address(base: u64, width: u64, offset: u64, bytes: u64) -> Option<u64> {
+    if bytes == 0 || !offset.is_multiple_of(4) || offset.checked_add(bytes)? > width {
+        return None;
+    }
+    let address = base.checked_add(offset)?;
+    address.checked_add(bytes)?;
+    Some(address)
 }
 
 /// `ExecuteIndirect(signature, max count, arguments, offset, count buffer,
@@ -2487,12 +2872,23 @@ extern "system" fn execute_indirect(
     count_offset: u64,
 ) {
     let _zone = clancy_tracy::zone_fine!("list: ExecuteIndirect");
+    // No record to run: D3D12 does nothing.
+    if max == 0 {
+        return;
+    }
     count_draw();
     let Some((stride, args)) = crate::signature::layout(signature) else {
         return;
     };
-    let address = crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset);
-    let counter = crate::resource::buffer_bytes(count).map(|(p, _)| p as u64 + count_offset);
+    // The records and the count must lie inside their own buffers: an
+    // offset past the end (or one that wraps the address) made the host
+    // read memory the buffer does not own.
+    let address = indirect_span(args, stride, max).and_then(|bytes| {
+        crate::resource::buffer_bytes(arguments)
+            .and_then(|(p, width)| indirect_address(p as u64, width, offset, bytes))
+    });
+    let counter = crate::resource::buffer_bytes(count)
+        .and_then(|(p, width)| indirect_address(p as u64, width, count_offset, 4));
     let mut ran = false;
     if let ([[kind, ..]], Some(address)) = (args, address)
         && (count.is_null() || counter.is_some())
@@ -2772,9 +3168,30 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     if count > 0 {
         crate::copystat::add(crate::copystat::C::WaitsForGroups, 1);
     }
-    if count > 0
-        && let Some(list) = host_list(this)
-    {
+    if count == 0 {
+        return;
+    }
+    if deferring(this).is_some() {
+        thread_local! {
+            /// The groups' copy and the resources they name, reused.
+            static COPY: std::cell::RefCell<(Vec<u64>, Vec<This>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+        }
+        let recorded = COPY.with_borrow_mut(|(words, named)| {
+            words.clear();
+            named.clear();
+            defer::snapshot_groups(count, groups, words, named)
+                && put(this, &Rec::BarrierGroups { count, words }, named)
+        });
+        if recorded {
+            return;
+        }
+    }
+    barrier_groups_now(this, count, groups);
+}
+
+/// [`barrier_groups`] where it is translated (`count` above 0).
+fn barrier_groups_now(this: This, count: u32, groups: *const u8) {
+    if let Some(list) = host_list(this) {
         let _orders = crate::barriers::title_groups(list, count, groups);
         #[cfg(feature = "diagnostics")]
         if _orders {
@@ -2907,6 +3324,7 @@ fn apply_pix_marker_if(this: This, marker: crate::pix::DecodedMarker, forward: b
     if !forward || this.is_null() {
         return;
     }
+    settle(this);
     // SAFETY: `this` is non-null and points to one of our live `List`s.
     let list = unsafe { &*this.cast::<List>() };
     let Some(host) = list.host.as_ref() else {
@@ -3193,6 +3611,7 @@ mod pix_table_tests {
             worked: std::sync::atomic::AtomicBool::new(false),
             syncs: std::sync::atomic::AtomicU32::new(0),
             open_events: std::sync::Mutex::new(OpenEvents::default()),
+            defer: None,
         })
     }
 
@@ -3225,6 +3644,38 @@ mod pix_table_tests {
         assert_eq!(newer[142], state::quad_mask as *const ());
         assert_eq!(newer[146], barrier_groups as *const ());
         assert_eq!(newer[148], allocate_upload as *const ());
+    }
+
+    /// A list recorded deferred ([`defer`]) with no workers: its records
+    /// wait for a flush point, and the inline calls between them keep
+    /// their places.
+    #[test]
+    fn a_deferred_list_keeps_its_calls_in_order_around_inline_ones() {
+        let (host, log) = mock_host_list();
+        let mut list = test_list(host);
+        let this: This = std::ptr::from_mut::<List>(&mut *list).cast();
+        let ops = defer::Ops { translate, batch_done: translated };
+        list.defer = Some(defer::Core::new(this as usize, ops, None));
+
+        apply_pix_marker_if(this, marker(EventKind::BeginEvent, "Frame"), true);
+        state::quad_mask(this, 0xffff);
+        state::heaps(this, 0, std::ptr::null());
+        // Not deferred: what is before it is translated first.
+        apply_pix_marker_if(this, marker(EventKind::EndEvent, ""), true);
+        state::quad_mask(this, 0);
+        assert_eq!(close(this), S_OK);
+        assert_eq!(
+            *log.ops.lock().unwrap(),
+            vec![MockListPixOp::BeginEvent("Frame".to_owned()), MockListPixOp::EndEvent],
+            "the close waits for a flush point"
+        );
+        // The submission's flush point.
+        settle_all(&[this]);
+        log.assert_no_failures();
+        assert_eq!(
+            *log.ops.lock().unwrap(),
+            vec![MockListPixOp::BeginEvent("Frame".to_owned()), MockListPixOp::EndEvent, MockListPixOp::Close]
+        );
     }
 
     #[test]
@@ -3425,5 +3876,88 @@ mod pix_table_tests {
             .count();
         assert_eq!(begins, MAX_LIST_EVENT_DEPTH + 1);
         assert_eq!(begins, ends);
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::{depth_clear_planes, indirect_address, indirect_span, overlapping_self_copy, results_fit};
+
+    #[test]
+    fn a_texture_copy_onto_itself_is_dropped_only_where_it_overlaps() {
+        // Another subresource of the same texture: always fine.
+        assert!(!overlapping_self_copy(1, 0, [0; 3], None));
+        assert!(!overlapping_self_copy(1, 0, [0; 3], Some([0, 0, 0, 64, 64, 1])));
+        // The whole subresource onto itself, or an empty box.
+        assert!(overlapping_self_copy(0, 0, [64, 0, 0], None));
+        assert!(overlapping_self_copy(0, 0, [64, 0, 0], Some([0, 0, 0, 0, 16, 1])));
+        assert!(overlapping_self_copy(0, 0, [64, 0, 0], Some([8, 0, 0, 4, 16, 1])));
+        assert!(overlapping_self_copy(0, 0, [0, 0, 1], Some([0, 0, 2, 16, 16, 1])));
+        // Side by side along each axis, and backwards: no overlap.
+        assert!(!overlapping_self_copy(0, 0, [64, 0, 0], Some([0, 0, 0, 64, 64, 1])));
+        assert!(!overlapping_self_copy(0, 0, [0, 64, 0], Some([0, 0, 0, 64, 64, 1])));
+        assert!(!overlapping_self_copy(0, 0, [0, 0, 1], Some([0, 0, 0, 64, 64, 1])));
+        assert!(!overlapping_self_copy(0, 0, [0, 0, 0], Some([64, 0, 0, 128, 64, 1])));
+        // Overlapping on all three axes.
+        assert!(overlapping_self_copy(0, 0, [0, 0, 0], Some([0, 0, 0, 64, 64, 1])));
+        assert!(overlapping_self_copy(0, 0, [32, 32, 0], Some([0, 0, 0, 64, 64, 1])));
+        assert!(overlapping_self_copy(0, 0, [0, 0, 0], Some([32, 32, 0, 96, 96, 1])));
+        // A destination near the top of the range does not wrap.
+        assert!(!overlapping_self_copy(0, 0, [u32::MAX - 2, 0, 0], Some([0, 0, 0, 8, 1, 1])));
+        assert!(overlapping_self_copy(0, 0, [u32::MAX - 4, 0, 0], Some([u32::MAX - 8, 0, 0, u32::MAX, 1, 1])));
+    }
+
+    #[test]
+    fn a_depth_clear_of_no_plane_clears_nothing() {
+        assert_eq!(depth_clear_planes(0), None);
+        assert_eq!(depth_clear_planes(0x8000_0000), None);
+        assert_eq!(depth_clear_planes(0xffff_fffc), None);
+        assert_eq!(depth_clear_planes(1), Some(1));
+        assert_eq!(depth_clear_planes(2), Some(2));
+        assert_eq!(depth_clear_planes(3), Some(3));
+        assert_eq!(depth_clear_planes(u32::MAX), Some(3));
+    }
+
+    #[test]
+    fn resolved_results_must_fit_aligned_without_wrapping() {
+        assert!(results_fit(0, 4, 8, 32));
+        assert!(results_fit(16, 2, 8, 32));
+        assert!(results_fit(0, 1, 88, 88));
+        assert!(results_fit(8, 0, 8, 8));
+        assert!(!results_fit(4, 1, 8, 32));
+        assert!(!results_fit(7, 1, 8, 32));
+        assert!(!results_fit(24, 2, 8, 32));
+        assert!(!results_fit(u64::MAX - 7, 1, 8, u64::MAX));
+        assert!(!results_fit(0, u64::MAX, 88, u64::MAX));
+    }
+
+    #[test]
+    fn indirect_records_need_a_fitting_stride_and_a_record() {
+        assert_eq!(indirect_span(&[[0, 0, 0, 0]], 16, 4), Some(64));
+        assert_eq!(indirect_span(&[[0, 0, 0, 0]], 24, 2), Some(40));
+        assert_eq!(indirect_span(&[[1, 0, 0, 0]], 20, 2), Some(40));
+        assert_eq!(indirect_span(&[[2, 0, 0, 0]], 12, 3), Some(36));
+        assert_eq!(indirect_span(&[[10, 0, 0, 0]], 12, 2), Some(24));
+        assert_eq!(indirect_span(&[[105, 0, 0, 0]], 16, 1), Some(12));
+        assert_eq!(indirect_span(&[[0, 0, 0, 0]], 16, 0), None);
+        assert_eq!(indirect_span(&[[1, 0, 0, 0]], 16, 1), None);
+        assert_eq!(indirect_span(&[[2, 0, 0, 0]], 8, 1), None);
+        assert_eq!(indirect_span(&[[0, 0, 0, 0]], 18, 1), None);
+        assert_eq!(indirect_span(&[], 16, 1), None);
+        assert_eq!(indirect_span(&[[0, 0, 0, 0], [1, 0, 0, 0]], 32, 1), None);
+        assert_eq!(indirect_span(&[[99, 0, 0, 0]], 16, 1), None);
+        // The largest record count does not overflow.
+        assert_eq!(indirect_span(&[[0, 0, 0, 0]], u32::MAX - 3, u32::MAX).map(|b| b > 0), Some(true));
+    }
+
+    #[test]
+    fn indirect_buffers_are_read_inside_their_width() {
+        assert_eq!(indirect_address(0x1000, 64, 16, 32), Some(0x1010));
+        assert_eq!(indirect_address(0x1000, 64, 32, 32), Some(0x1020));
+        assert_eq!(indirect_address(0x1000, 64, 0, 0), None);
+        assert_eq!(indirect_address(0x1000, 64, 2, 16), None);
+        assert_eq!(indirect_address(0x1000, 64, 48, 32), None);
+        assert_eq!(indirect_address(u64::MAX - 8, 64, 16, 16), None);
+        assert_eq!(indirect_address(0x1000, 64, u64::MAX, 4), None);
     }
 }

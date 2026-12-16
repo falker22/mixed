@@ -2050,14 +2050,26 @@ impl Picks {
 }
 
 /// What the buffer view in slot `index` of `heap` reads, its host slot and copy made if they
-/// were not: whether there is such a view, and what the pass keeps of it.
+/// were not: whether there is such a view, and what the pass keeps of it. None for a slot the
+/// title freed that waits to go back to its pool (`HostHeap::buffer_slot_freeing`): it keeps
+/// what it read for the lists in flight that pick it, so the pass keeps its entry as it is, and
+/// the slot is named again when the hold ends.
 fn look_at(
     heap: &crate::descriptor::Heap,
     host: &crate::descriptor::host::HostHeap,
     index: u32,
-) -> (bool, Option<Picked>) {
+) -> Option<(bool, Option<Picked>)> {
+    if host.buffer_slot_held(index) {
+        return None;
+    }
     let handle = heap.handle(index);
-    let view = handle.and_then(|handle| host.mirror(index, handle, true));
+    let view = handle.and_then(|handle| {
+        crate::descriptor::host::HostHeap::looking_at(index, || host.mirror(index, handle, true))
+    });
+    // (Freed and held since the check above: the making left it as it was.)
+    if view.is_none() && host.buffer_slot_held(index) {
+        return None;
+    }
     let now = match (&view, handle) {
         // The copy the slot shows (`buffer_copy`), not the one
         // the view's range alone would find.
@@ -2073,7 +2085,7 @@ fn look_at(
         }),
         _ => None,
     };
-    (view.is_some(), now)
+    Some((view.is_some(), now))
 }
 
 /// `CLANCY_HEAP_AHEAD`: the looks of [`State::heap_buffers`] made ahead of it by a thread of their
@@ -2139,8 +2151,9 @@ pub(crate) mod ahead {
             let from = picks.pending.len().saturating_sub(AT_ONCE);
             let slots = picks.pending.split_off(from);
             for &index in &slots {
-                let (_, now) = super::look_at(heap, host, index);
-                picks.update(index, now);
+                if let Some((_, now)) = super::look_at(heap, host, index) {
+                    picks.update(index, now);
+                }
             }
             LOOKED.fetch_add(slots.len() as u64, Ordering::Relaxed);
             more |= !picks.pending.is_empty();
@@ -2787,6 +2800,27 @@ macro_rules! once {
     }};
 }
 
+/// The records of the render target views at `handles` into `views` (as
+/// [`State::set_targets`] reads them, said once for a handle with none)
+/// and of the depth view at `depth`: read at the title's call, for targets
+/// set later ([`State::set_targets_recorded`]).
+pub(crate) fn target_records(
+    handles: &[u64],
+    depth: u64,
+    views: &mut Vec<crate::descriptor::RtvRecord>,
+) -> Option<crate::descriptor::RtvRecord> {
+    for &h in handles {
+        match crate::descriptor::rtv_record(h) {
+            Some(record) => views.push(record),
+            None => once!(
+                handle = format_args!("{h:#x}"),
+                "render target: no recorded view"
+            ),
+        }
+    }
+    crate::descriptor::dsv_record(depth)
+}
+
 /// The scratch (or vertex-range) size `rects * factor * stride`, refusing
 /// overflow instead of wrapping: a wrapped size would hand the GPU a tiny
 /// buffer for a huge draw.
@@ -3192,13 +3226,20 @@ impl State {
     /// and a slot nothing described asks again at its next bind (the
     /// persistent tables are read once the title has made them).
     pub(crate) fn set_table(&mut self, compute: bool, slot: u32, handle: u64) {
+        self.set_table_noted(compute, slot, handle, crate::tablefill::noted(handle));
+    }
+
+    /// [`State::set_table`] with the note of the thread's fill taken at the
+    /// bind already (`noted`, `crate::tablefill::noted`): a bind translated
+    /// later on another thread (`crate::list`'s deferred records).
+    pub(crate) fn set_table_noted(&mut self, compute: bool, slot: u32, handle: u64, noted: Option<u64>) {
         let slots = &mut self.table_slots[usize::from(compute)];
         let s = slot as usize;
         if slots.len() <= s {
             slots.resize_with(s + 1, SlotTable::default);
         }
         let at = &mut slots[s];
-        if let Some(layout) = crate::tablefill::noted(handle) {
+        if let Some(layout) = noted {
             // (Whether the list of the fill before stands: a build from it.)
             at.built.prior = at.built.made;
             (at.table, at.described, at.built.made) = (handle, Described::Transient(layout), false);
@@ -3268,6 +3309,34 @@ impl State {
             }
         }
         self.depth_view = crate::descriptor::dsv_record(depth);
+        if self.depth_view.is_some_and(|record| crate::resource::depth_and_unordered(record.resource)) {
+            crate::resource::DEPTH_UNORDERED[1].fetch_add(1, Ordering::Relaxed);
+        }
+        self.targets_viewed(list);
+    }
+
+    /// [`State::set_targets`] with the views' records read at the call
+    /// ([`target_records`]): targets set later on another thread
+    /// (`crate::list`'s deferred records), when the title may have written
+    /// its descriptors again.
+    pub(crate) fn set_targets_recorded(
+        &mut self,
+        list: &HostList,
+        handles: &[u64],
+        depth: u64,
+        views: &[crate::descriptor::RtvRecord],
+        depth_view: Option<crate::descriptor::RtvRecord>,
+    ) {
+        if crate::host::host().is_none() {
+            return;
+        }
+        self.target_handles.clear();
+        self.target_handles.extend_from_slice(handles);
+        self.depth_handle = depth;
+        self.targets_set = true;
+        self.target_views.clear();
+        self.target_views.extend_from_slice(views);
+        self.depth_view = depth_view;
         if self.depth_view.is_some_and(|record| crate::resource::depth_and_unordered(record.resource)) {
             crate::resource::DEPTH_UNORDERED[1].fetch_add(1, Ordering::Relaxed);
         }
@@ -4502,7 +4571,9 @@ impl State {
             #[cfg(feature = "diagnostics")]
             let swept = (n >= named)
                 .then(|| (host.buffer_changed(index), crate::descriptor::stage::seq(), crate::descriptor::ended_count()));
-            let (found, now) = look_at(heap, host, index);
+            let Some((found, now)) = look_at(heap, host, index) else {
+                continue;
+            };
             // Every 64 views while the device lives (a cheap query).
             if found
                 && alive

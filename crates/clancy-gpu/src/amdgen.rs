@@ -33,6 +33,20 @@ impl AmdGen {
     }
 }
 
+/// The host card's generation, once the device is made (`None` before, or for a card the
+/// table does not know or not AMD's).
+static HOST: std::sync::OnceLock<Option<AmdGen>> = std::sync::OnceLock::new();
+
+/// Keeps the host card's generation ([`HOST`]); the first call wins.
+pub(crate) fn set_host(generation: Option<AmdGen>) {
+    let _ = HOST.set(generation);
+}
+
+/// The host card's generation ([`HOST`]).
+pub(crate) fn host() -> Option<AmdGen> {
+    HOST.get().copied().flatten()
+}
+
 /// The generation of the discrete AMD card with PCI device id `device_id`, if the table knows it.
 pub(crate) fn generation(device_id: u32) -> Option<AmdGen> {
     match device_id {
@@ -59,6 +73,20 @@ pub(crate) fn rdna2_workarounds(generation: Option<AmdGen>, byte_offset_views: b
         Some(AmdGen::Rdna3 | AmdGen::Rdna4) => false,
         Some(AmdGen::Rdna1) | None => !byte_offset_views,
     }
+}
+
+/// Whether pixel programs keep the console's waterfall loops by default
+/// (`clancy_shader::emit::ps_keep_waterfall`): on Windows, for an RDNA 1 card, or a card the
+/// table does not know whose driver reports no `SV_Barycentrics` (which RDNA 2 and later all
+/// have). Under Wine the Vulkan driver runs the folded form.
+pub(crate) fn keep_ps_waterfall(is_amd: bool, wine: bool, generation: Option<AmdGen>, barycentrics: Option<bool>) -> bool {
+    is_amd
+        && !wine
+        && match generation {
+            Some(AmdGen::Rdna1) => true,
+            Some(_) => false,
+            None => barycentrics == Some(false),
+        }
 }
 
 /// Whether the driver is older than those Clancy is tested with: an RX 7000 or RX 9000 card
@@ -146,6 +174,25 @@ mod tests {
         assert!(rdna2_workarounds(None, false));
         assert!(!rdna2_workarounds(None, true));
         assert!(rdna2_workarounds(Some(AmdGen::Rdna1), false));
+    }
+
+    #[test]
+    fn pixel_waterfall_loops_kept_on_windows_rdna1_only() {
+        // RX 5000 under Windows, by its id or (unknown id) by its missing barycentrics.
+        assert!(keep_ps_waterfall(true, false, Some(AmdGen::Rdna1), Some(false)));
+        assert!(keep_ps_waterfall(true, false, Some(AmdGen::Rdna1), None));
+        assert!(keep_ps_waterfall(true, false, None, Some(false)));
+        // Later cards, unknown ids with barycentrics or an unanswered query.
+        for generation in [Some(AmdGen::Rdna2), Some(AmdGen::Rdna3), Some(AmdGen::Rdna4)] {
+            assert!(!keep_ps_waterfall(true, false, generation, Some(false)));
+            assert!(!keep_ps_waterfall(true, false, generation, Some(true)));
+        }
+        assert!(!keep_ps_waterfall(true, false, None, Some(true)));
+        assert!(!keep_ps_waterfall(true, false, None, None));
+        // Under Wine, and other vendors' cards (a Pascal card has no barycentrics either).
+        assert!(!keep_ps_waterfall(true, true, Some(AmdGen::Rdna1), Some(false)));
+        assert!(!keep_ps_waterfall(true, true, None, Some(false)));
+        assert!(!keep_ps_waterfall(false, false, None, Some(false)));
     }
 
     #[test]

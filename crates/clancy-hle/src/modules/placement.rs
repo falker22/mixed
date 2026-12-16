@@ -32,9 +32,10 @@
 //!   - the layer's frame threads as each starts (`clancy_gpu::on_frame_thread`).
 //!
 //!   A mask a title image gives a thread with `SetThreadAffinityMask` (the
-//!   video library's, for its own threads: one console processor) is not
-//!   passed on either ([`SetThreadAffinityMask`]): it would take the thread
-//!   off those cores, or put it on one processor of them.
+//!   video library's, for its own threads: one console processor) is placed
+//!   as one of `SetThreadGroupAffinity` in every mode ([`SetThreadAffinityMask`]):
+//!   not passed on here, where it would take the thread off those cores, or
+//!   put it on one processor of them.
 //!
 //!   A thread the card driver starts from the host's own side under Proton
 //!   is not a Windows thread: it takes its creator's mask (Linux), which is
@@ -56,6 +57,9 @@
 //!   traces.) A host that cannot give each console processor
 //!   a core of its own gets no placement.
 //! - `free`: nothing is bound and no mask is passed on.
+//!
+//! The title's `SetThreadPriority` is this module's too, for how high its
+//! threads run ([`SetThreadPriority`], `CLANCY_TITLE_PRIORITY_CAP`).
 #![allow(non_snake_case)]
 // Title code calls this through its import table, passing pointers the real
 // API would trust.
@@ -412,23 +416,43 @@ pub extern "system" fn CreateThread(
     thread
 }
 
-/// A title image's mask for a thread: in [`Mode::Fast`] not passed on (the
-/// module's text; the answer is the mask the thread is taken to have, the
-/// better cores); in the other modes the host's call as it is.
+/// A title image's mask for a thread, placed as [`SetThreadGroupAffinity`] places one in
+/// every mode (the module's text): translated to the host's cores in [`Mode::Title`], not
+/// passed on in the others, where the answer is the mask the thread has. Before, it was
+/// passed on as it was where nothing was bound (`free`, `title`, a host whose cores are
+/// alike), putting the thread on the host processor of the console processor's number.
+/// No processor at all goes to the host as it is, which refuses it as the console does.
 pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -> usize {
-    static SAID: std::sync::Once = std::sync::Once::new();
-    match bound_to() {
-        Some(bound) => {
-            SAID.call_once(|| {
-                tracing::debug!(
-                    asked = listed(mask as u64),
-                    "thread placement: a title image places a thread with SetThreadAffinityMask; not passed on"
-                )
-            });
-            bound
+    let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
+    match mask_placed(mode(), mask as u64, placed) {
+        Placed::AsItIs => set(thread, mask),
+        Placed::Host(host) => {
+            let before = set(thread, host as usize);
+            said(mask as u64, Some(host), before != 0);
+            before
         }
-        None => host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize)(thread, mask),
+        Placed::Dropped => {
+            said(mask as u64, None, true);
+            mask_of(thread)
+        }
     }
+}
+
+/// What becomes of a mask `SetThreadAffinityMask` is given in `mode`; `placed` translates
+/// one in [`Mode::Title`].
+fn mask_placed(mode: Mode, mask: u64, placed: impl FnOnce(u64) -> Placed) -> Placed {
+    match mode {
+        _ if mask == 0 => Placed::AsItIs,
+        Mode::Title => placed(mask),
+        Mode::Fast | Mode::Ccd | Mode::Free => Placed::Dropped,
+    }
+}
+
+/// The mask `thread` runs on, as `SetThreadAffinityMask` answers (0: no thread).
+fn mask_of(thread: *mut c_void) -> usize {
+    let get = host!("kernel32.dll", "GetThreadGroupAffinity": extern "system" fn(*mut c_void, *mut GroupAffinity) -> i32);
+    let mut now = GroupAffinity { mask: 0, group: 0, reserved: [0; 3] };
+    if get(thread, &mut now) == 0 { 0 } else { now.mask }
 }
 
 fn host_cores() -> Result<[u64; CONSOLE_PROCESSORS], NoCores> {
@@ -462,8 +486,8 @@ fn listed(mask: u64) -> String {
     out.join(", ")
 }
 
-/// What the layer does with a mask the title places a thread with, in
-/// [`Mode::Title`].
+/// What the layer does with a mask the title places a thread with.
+#[derive(Debug, PartialEq)]
 enum Placed {
     /// A mask of console processors: these host processors.
     Host(u64),
@@ -544,53 +568,68 @@ pub extern "system" fn SetThreadGroupAffinity(
     }
 }
 
-/// The highest priority a title thread may ask for, below time-critical: on processors with 12
-/// logical processors or fewer (a 6-core Ryzen) `THREAD_PRIORITY_ABOVE_NORMAL` (+1), so the
-/// console's high-priority workers cannot starve the threads that record and send the card's
-/// work; none on larger ones. `CLANCY_TITLE_PRIORITY_MAX=off` lifts it, a number sets it.
-/// (VIctory Bogdy, `BOGDY_TITLE_PRIORITY_MAX`, from MiniXS #501: frames over 50 ms 2% of a
-/// 4-minute run against 13-28% without.)
-fn title_priority_max() -> Option<i32> {
-    static MAX: OnceLock<Option<i32>> = OnceLock::new();
-    *MAX.get_or_init(|| {
-        if let Ok(raw) = std::env::var("CLANCY_TITLE_PRIORITY_MAX") {
-            let s = raw.trim();
-            if s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("none") {
-                tracing::info!("title thread priority: no cap (CLANCY_TITLE_PRIORITY_MAX=off)");
-                return None;
-            }
-            if let Ok(v) = s.parse::<i32>() {
-                tracing::info!(max_priority = v, "title thread priority capped (CLANCY_TITLE_PRIORITY_MAX)");
-                return Some(v.clamp(-2, 14));
-            }
-        }
-        let logical = std::thread::available_parallelism().map_or(8, |n| n.get());
-        if logical <= 12 {
+/// `THREAD_PRIORITY_ABOVE_NORMAL`.
+const ABOVE_NORMAL: i32 = 1;
+/// `THREAD_PRIORITY_TIME_CRITICAL`.
+const TIME_CRITICAL: i32 = 15;
+
+/// A title image's priority for a thread, held at above normal at most
+/// ([`capped`]) unless `CLANCY_TITLE_PRIORITY_CAP=0`. The title lifts some of
+/// its threads to highest; on the console each has cores set apart for it,
+/// but on a PC of few cores they take the processor from the threads the
+/// title waits on in a frame, and the frame waits on threads that cannot run
+/// (on a 6-core PC, 13 to 28 % of frames over 50 ms; 2 % with the cap).
+/// So it is held by default on a small processor and on a hybrid one
+/// ([`priority_cap`]), where the efficiency cores are those threads' place
+/// (20 threads, processor-bound: 49.1 and 47.6 fps with the cap, 46.1 and
+/// 45.8 without). A large processor of one kind of core has room for the
+/// title's highest threads, and there the cap left them below the threads
+/// that record its lists (still raised to highest): a 16-thread PC lost
+/// about 10 fps to it.
+/// Time critical passes as asked: it is the level of the title's audio mixer
+/// (`apu`), which must not run late, and a thread cannot be told for the
+/// title's audio at the call (it names its threads, if at all, apart).
+pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
+    let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
+    set(thread, if priority_cap() { capped(priority) } else { priority })
+}
+
+/// `priority` held at above normal at most: highest (and the levels between
+/// it and time critical, which a process of a normal class cannot have)
+/// become above normal. Time critical, the lower levels and the background
+/// mode's begin and end (`0x10000`, `0x20000`) pass as they are.
+fn capped(priority: i32) -> i32 {
+    if priority > ABOVE_NORMAL && priority < TIME_CRITICAL { ABOVE_NORMAL } else { priority }
+}
+
+/// `CLANCY_TITLE_PRIORITY_CAP`, read at the title's first call: as asked,
+/// or on a small or a hybrid processor (`clancy_core::processors`).
+fn priority_cap() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = parse_priority_cap(std::env::var_os("CLANCY_TITLE_PRIORITY_CAP").as_deref());
+        let on = asked.unwrap_or_else(|| clancy_core::processors::small() || clancy_core::processors::hybrid());
+        if on {
             tracing::info!(
-                max_priority = 1,
-                logical,
-                "title thread priority capped at above normal on 12 logical processors or fewer (CLANCY_TITLE_PRIORITY_MAX=off lifts it)"
+                "thread priority: the title's threads run at above normal at most (time critical kept, for its \
+                 audio); CLANCY_TITLE_PRIORITY_CAP=0 passes its priorities on as asked"
             );
-            Some(1)
         } else {
-            None
+            tracing::info!(
+                "thread priority: the title's threads run as it asks (asked with CLANCY_TITLE_PRIORITY_CAP=0, or a large \
+                 processor of one kind of core; =1 holds them at above normal)"
+            );
         }
+        on
     })
 }
 
-/// A title priority after the cap: time-critical (15 and up: the audio mixer) passes as asked.
-fn capped_priority(priority: i32, max: Option<i32>) -> i32 {
-    const THREAD_PRIORITY_TIME_CRITICAL: i32 = 15;
-    match max {
-        Some(max) if priority < THREAD_PRIORITY_TIME_CRITICAL && priority > max => max,
-        _ => priority,
-    }
-}
-
-/// The title's `SetThreadPriority`, capped at [`title_priority_max`].
-pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
-    let capped = capped_priority(priority, title_priority_max());
-    host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, capped)
+/// `Some(false)` for `0` / `off` (or another off word), `Some(true)` for an
+/// on word, `None` (by the processor) unset or for another word.
+fn parse_priority_cap(value: Option<&std::ffi::OsStr>) -> Option<bool> {
+    let off = ["0", "off", "false", "no"];
+    let words = ["0", "off", "false", "no", "1", "on", "true", "yes"];
+    clancy_core::switch::word_in("CLANCY_TITLE_PRIORITY_CAP", value, &words).map(|w| !off.contains(&w))
 }
 
 /// Keeps Windows' wake boosts when the title turns them off (`CLANCY_PRIORITY_BOOST=0` lets it).
@@ -627,17 +666,61 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONSOLE_PROCESSORS, Mode, capped_priority, largest_cache_mask, parse_mode};
+    use super::{
+        CONSOLE_PROCESSORS, Mode, Placed, capped, current_thread, largest_cache_mask, mask_of, mask_placed, parse_mode,
+        parse_priority_cap, placed,
+    };
+    use std::ffi::OsStr;
 
     #[test]
-    fn title_priorities_are_capped_but_time_critical_passes() {
-        assert_eq!(capped_priority(2, Some(1)), 1);
-        assert_eq!(capped_priority(1, Some(1)), 1);
-        assert_eq!(capped_priority(-1, Some(1)), -1);
-        assert_eq!(capped_priority(15, Some(1)), 15);
-        assert_eq!(capped_priority(2, None), 2);
+    fn the_title_s_priorities_are_held_at_above_normal_but_time_critical() {
+        // Highest, and the levels only a realtime class has.
+        for asked in 2..15 {
+            assert_eq!(capped(asked), 1, "{asked}");
+        }
+        // Time critical (the audio mixer's), the lower levels and the background mode.
+        for asked in [15, 1, 0, -1, -2, -15, 0x10000, 0x20000] {
+            assert_eq!(capped(asked), asked, "{asked}");
+        }
     }
-    use std::ffi::OsStr;
+
+    #[test]
+    fn the_priority_cap_is_as_asked_or_left_to_the_processor() {
+        let cap = |v: &str| parse_priority_cap(Some(OsStr::new(v)));
+        assert_eq!(parse_priority_cap(None), None, "unset");
+        for on in ["1", "on", " TRUE ", "yes"] {
+            assert_eq!(cap(on), Some(true), "{on:?}");
+        }
+        for off in ["0", "off", " Off\r", "false", "no"] {
+            assert_eq!(cap(off), Some(false), "{off:?}");
+        }
+        for other in ["", "x"] {
+            assert_eq!(cap(other), None, "{other:?}");
+        }
+    }
+
+    /// A mask of `SetThreadAffinityMask` is placed as one of `SetThreadGroupAffinity`: only
+    /// translated in `title`, not passed on in the others, and no processor passed as it is.
+    #[test]
+    fn a_thread_affinity_mask_is_placed_in_every_mode() {
+        let never = |_| unreachable!("translated only in title mode");
+        for mode in [Mode::Fast, Mode::Ccd, Mode::Free] {
+            assert_eq!(mask_placed(mode, 1 << 2, never), Placed::Dropped, "{mode:?}");
+            assert_eq!(mask_placed(mode, 1 << CONSOLE_PROCESSORS, never), Placed::Dropped, "{mode:?}");
+        }
+        for mode in [Mode::Fast, Mode::Ccd, Mode::Title, Mode::Free] {
+            assert_eq!(mask_placed(mode, 0, never), Placed::AsItIs, "{mode:?}");
+        }
+        assert_eq!(mask_placed(Mode::Title, 1 << 2, |m| Placed::Host(m << 4)), Placed::Host(1 << 6));
+        // The title's mask of all, made from the host's count: to the host as it is.
+        assert_eq!(mask_placed(Mode::Title, 1 << CONSOLE_PROCESSORS, placed), Placed::AsItIs);
+    }
+
+    #[test]
+    fn a_dropped_mask_answers_the_mask_the_thread_has() {
+        assert_ne!(mask_of(current_thread()), 0);
+        assert_eq!(mask_of(std::ptr::null_mut()), 0);
+    }
 
     #[test]
     fn cores_mode_reads_each_word_whatever_its_case() {

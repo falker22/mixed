@@ -261,6 +261,31 @@ fn blobs_switch(value: Option<&str>) -> bool {
 /// 818 compute pipelines of one run were refused the blobs an earlier run
 /// of another interface key had written under their names, and compiled
 /// for 5 s each at the load.
+/// The bytes at `at`, `len` of them; none for a null pointer, a length of
+/// 0, or one over `isize::MAX` (more than a slice can hold). The blob's
+/// pointer and size come from the driver unchecked: a null pointer with a
+/// nonzero size made a slice that is undefined behaviour and faults where
+/// it is read.
+///
+/// # Safety
+/// Where those checks pass, `at` points at `len` initialized bytes that
+/// stay readable and unmoved for `'a`.
+unsafe fn checked_bytes<'a>(at: *const u8, len: usize) -> &'a [u8] {
+    if at.is_null() || len == 0 || len > isize::MAX as usize {
+        return &[];
+    }
+    // SAFETY: as the caller guarantees, the checks above passed.
+    unsafe { std::slice::from_raw_parts(at, len) }
+}
+
+/// A blob's bytes while it is borrowed ([`checked_bytes`]): empty, which
+/// callers take as no blob, when its pointer or size cannot be a slice.
+fn blob_bytes(blob: &windows::Win32::Graphics::Direct3D::ID3DBlob) -> &[u8] {
+    // SAFETY: a live blob keeps its buffer readable and in place while it is
+    // alive (what `ID3DBlob` promises); the borrow ties the bytes to it.
+    unsafe { checked_bytes(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) }
+}
+
 fn vkd3d_host() -> Option<&'static str> {
     static HOST: OnceLock<Option<String>> = OnceLock::new();
     HOST.get_or_init(|| {
@@ -273,9 +298,7 @@ fn vkd3d_host() -> Option<&'static str> {
         };
         // SAFETY: a live pipeline; the header is copied out before the blob is let go.
         let header = unsafe { pso.GetCachedBlob() }.ok().and_then(|blob| {
-            // SAFETY: the blob's own bytes, alive until it is released.
-            let bytes =
-                unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
+            let bytes = blob_bytes(&blob);
             // Version, vendor, device (12 bytes), a checksum of the
             // contents (4), then build, interface key and UUID (32).
             (bytes.len() >= 48).then(|| [&bytes[..12], &bytes[16..48]].concat())
@@ -711,9 +734,19 @@ pub(crate) fn on_disk(name: &str) -> bool {
 /// nothing of it ([`passed_over`]). For a pipeline made at the menu for
 /// its blob alone (`super::make`): at a start after the first, every one.
 pub(crate) fn unless_on_disk<T>(warming: bool, make: impl FnOnce() -> T) -> (T, bool) {
+    /// Leaves the thread not warming however `make` ends: one left warming
+    /// by a panic would pass over the next pipeline it makes for a draw.
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            WARMING.set((false, false));
+        }
+    }
     WARMING.set((warming, false));
+    let done = Done;
     let made = make();
-    let (_, passed) = WARMING.replace((false, false));
+    let (_, passed) = WARMING.get();
+    drop(done);
     (made, passed)
 }
 
@@ -892,15 +925,59 @@ static REFUSED: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
 /// a draw asked for meanwhile, and that is made after all, is not counted.
 pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 
+/// Whether a creation failed with `code` because the device is gone (hung,
+/// removed or reset, or its driver failed): trying again on it, with the
+/// blob or without, cannot succeed. Running out of memory is not one: a
+/// pipeline refused from its blob for that may still be made without it.
+pub(crate) fn device_lost(code: windows::core::HRESULT) -> bool {
+    use windows::Win32::Graphics::Dxgi::{
+        DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR,
+    };
+    matches!(
+        code,
+        DXGI_ERROR_DEVICE_HUNG | DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET | DXGI_ERROR_DRIVER_INTERNAL_ERROR
+    )
+}
+
+/// A creation's error as the caller should see it: a device that is gone
+/// can make a creation fail with a plain code (E_INVALIDARG, E_FAIL), so the
+/// device's removal reason (`removed`) is asked then, and given in its place
+/// when it says the device is lost.
+fn creation_error(error: windows::core::Error, removed: impl FnOnce() -> windows::core::Result<()>) -> windows::core::Error {
+    if device_lost(error.code()) {
+        return error;
+    }
+    match removed() {
+        Err(reason) if device_lost(reason.code()) => reason,
+        _ => error,
+    }
+}
+
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
-/// if there is one, else (or if the host refuses it) by `create(None)`,
-/// its blob then queued for the writer. Returned at once in every case.
+/// if there is one, else (or if the host refuses the blob) by
+/// `create(None)`, its blob then queued for the writer. Returned at once in
+/// every case. A failure on a lost `device` is not tried again.
 pub(crate) fn pipeline(
+    device: &ID3D12Device,
     name: &str,
     kind: &str,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
-    pipeline_in(store(), name, kind, create, cached_blob)
+    let made = pipeline_in(
+        store(),
+        name,
+        kind,
+        |cached| {
+            // SAFETY: a plain query of the live device the creation was made on.
+            create(cached).map_err(|e| creation_error(e, || unsafe { device.GetDeviceRemovedReason() }))
+        },
+        cached_blob,
+    );
+    if made.is_ok() {
+        // The driver's cache files grow and are read as it makes pipelines.
+        crate::drivercache::pipeline_made();
+    }
+    made
 }
 
 fn pipeline_in<T>(
@@ -941,6 +1018,9 @@ fn pipeline_in<T>(
                     });
                     return Ok(pso);
                 }
+                // The device is gone: made without the blob it fails as well,
+                // and the entry is not the blob's fault.
+                Err(e) if device_lost(e.code()) => return Err(e),
                 Err(e) => {
                     let first = {
                         let mut refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
@@ -1008,13 +1088,8 @@ fn pipeline_in<T>(
 fn cached_blob(pso: &ID3D12PipelineState) -> windows::core::Result<Arc<[u8]>> {
     // SAFETY: a live pipeline; the blob is copied out before it is released.
     let blob = unsafe { pso.GetCachedBlob()? };
-    let size = unsafe { blob.GetBufferSize() };
-    if size == 0 {
-        return Ok(Arc::from([]));
-    }
-    // SAFETY: the nonempty blob owns these bytes until it is released.
-    let bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), size) };
-    Ok(Arc::from(bytes))
+    // (empty: nothing is kept, as for a blob of no bytes)
+    Ok(Arc::from(blob_bytes(&blob)))
 }
 
 /// What the writer is given.

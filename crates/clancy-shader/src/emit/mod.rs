@@ -136,14 +136,14 @@ pub fn host_is_amd_now() -> bool {
 
 pub use lower::{
     bvh_fences_enabled, clamp_hdr_enabled, coherent_views_enabled, heap_first_lane, heap_first_lane_enabled,
-    heap_nonuniform_programs, host_float_bits, host_nvidia, host_uses_wave32, quad_live_on, set_host_amd,
-    set_host_max_wave, set_host_nvidia, set_host_rdna2,
+    heap_nonuniform_programs, host_float_bits, host_nvidia, host_uses_wave32, ps_keep_waterfall, quad_live_on,
+    set_host_amd, set_host_max_wave, set_host_nvidia, set_host_rdna2, set_ps_keep_waterfall_default,
 };
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, memory_pages, memory_pages_for, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
     SLOT_STRIDES_COUNT, SLOT_TABLES, USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK, USER_ZERO,
-    USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, heap_view_slot, set_single_return, set_view_heap_limit, set_view_title_limit, single_return, view_heap_limit, view_title_limit,
+    USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, SLOT_STRIDE_CBV, heap_view_slot, set_single_return, set_view_heap_limit, set_view_title_limit, single_return, view_heap_limit, view_title_limit,
 };
 pub use shader::{LOOP_REPORT_ENTRIES, loop_report_read, loop_report_slot};
 
@@ -980,13 +980,20 @@ fn emit_forms(
                 return again.map(|(shader, _)| shader);
             }
         }
-        let forms = [form(ir::without_early_outs(p)), form(ir::without_skips(p, false))];
-        for (p, st, io, res) in forms.iter().flatten() {
-            let again = emit_program(c, native, p, st, io, res);
-            if done(&again) {
-                return again.map(|(shader, _)| shader);
+        // Each form is made where it is first tried, so a program the first one takes never
+        // pays for the second (`form` reads nothing an attempt changes).
+        let mut forms = [None, None];
+        for (n, slot) in forms.iter_mut().enumerate() {
+            let program = if n == 0 { ir::without_early_outs(p) } else { ir::without_skips(p, false) };
+            let made = slot.insert(form(program));
+            if let Some((p, st, io, res)) = made {
+                let again = emit_program(c, native, p, st, io, res);
+                if done(&again) {
+                    return again.map(|(shader, _)| shader);
+                }
             }
         }
+        let forms = forms.map(Option::flatten);
         // The form with every skip left out that the code after it cannot see
         // ([`ir::without_skips`]): made where it is first tried (below), taken again last.
         let mut deep = None;
@@ -1307,13 +1314,19 @@ fn widen_with(
     };
     // (a first round with no branch wide is `structure(p)`: the caller's, when it has it)
     let mut first = first.filter(|_| !per_lane_resources && wide.is_empty());
+    // `io::raise(p)`: no branch made wide changes it, so it is raised at the first round that
+    // needs it (after that round's structurisation, whose error comes first) and kept.
+    let mut raised: Option<io::Io> = None;
     loop {
-        let (made_st, made_io, tracked);
+        let (made_st, tracked);
         let (st, io, res) = match first.take() {
             Some(f) => f,
             None => {
                 made_st = structure::structure_wide(p, &wide)?;
-                made_io = io::raise(p, native)?;
+                let made_io = match &mut raised {
+                    Some(io) => &*io,
+                    None => raised.insert(io::raise(p, native)?),
+                };
                 let res = match &per_lane {
                     Some(res) => res,
                     None => {
@@ -1321,7 +1334,7 @@ fn widen_with(
                         &tracked
                     }
                 };
-                (&made_st, &made_io, res)
+                (&made_st, made_io, res)
             }
         };
         if several_waves && barrier_in_wide(p, st, &wide) {
@@ -2061,6 +2074,39 @@ mod widen_tests {
         )?;
         validate_dxil(&shader.dxil);
         Ok(shader)
+    }
+
+    /// `v_mbcnt_lo_u32_b32 v2, -1, 0`, `v_mbcnt_hi_u32_b32 v2, -1, v2` (the console lane),
+    /// `v_lshlrev_b32 v1, 2, v2`, `buffer_store_dword v2, v1, s[8:11], 0 offen`.
+    const LANE_STORE: [u32; 7] = [
+        0xD765_0002,
+        0x0001_00C1,
+        0xD766_0002,
+        0x0002_04C1,
+        0x3402_0082,
+        0xE070_1000,
+        0x8002_0201,
+    ];
+
+    /// A console wave64 program in host waves of 32 whose group size is not a multiple of 32
+    /// (one host wave is short) translates and validates, and the host group keeps the
+    /// console's size.
+    #[test]
+    fn groups_with_a_short_host_wave_keep_their_size() {
+        with_host_wave32(true, || {
+            for threads in [33, 36, 48, 64] {
+                let b = build_fixture(&LANE_STORE, threads, true);
+                let c = empty_container();
+                let (shader, width) =
+                    super::emit_program(&c, &b.native, &b.p, &b.st, &b.io, &b.res)
+                        .unwrap_or_else(|e| panic!("{threads} threads: {e:?}"));
+                assert_eq!(width, Some(32), "{threads} threads");
+                let dxil = crate::dxbc::Container::parse(&shader.dxil).expect("container");
+                let psv = dxil.part(crate::dxbc::FourCC::PSV0).expect("PSV0").data;
+                assert_eq!(u32::from_le_bytes(psv[40..44].try_into().unwrap()), threads);
+                validate_dxil(&shader.dxil);
+            }
+        });
     }
 
     type Translate = fn(&[u32], u32, bool) -> Result<HostShader, ShaderError>;

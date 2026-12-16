@@ -51,14 +51,14 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging and this switch itself.
-const RUNTIME_ONLY: [&str; 56] = [
+const RUNTIME_ONLY: [&str; 97] = [
     "CLANCY_GEOMETRY_WHOLE",
     "CLANCY_SENDPREP",
-    "CLANCY_TITLE_PRIORITY_MAX",
     "CLANCY_PRIORITY_BOOST",
     "CLANCY_BCPACK_FAST",
-    "CLANCY_TEXTURE_WORKERS",
     "CLANCY_SUBMIT_TIMES",
+    "CLANCY_COPY_ENHANCED_BARRIER",
+    "CLANCY_PHOTOS",
     "CLANCY_OPTION_SCRIPT",
     "CLANCY_RT_NO_HITS",
     "CLANCY_SLFG_CAMERA",
@@ -71,6 +71,7 @@ const RUNTIME_ONLY: [&str; 56] = [
     "CLANCY_QUAD_VARIANT_WAIT",
     "CLANCY_PIPELINE_WAIT_MS",
     "CLANCY_PIPELINE_HOLD_PRIORITY",
+    "CLANCY_MESH_WARM",
     "CLANCY_PIPELINE_BLOBS_MEMORY_MB",
     "CLANCY_WORKER_STACK_MB",
     "CLANCY_LOG",
@@ -111,7 +112,21 @@ const RUNTIME_ONLY: [&str; 56] = [
     "CLANCY_FG_BACKEND",
     "CLANCY_PRIORITY",
     "CLANCY_MMCSS",
+    // How high the title's own threads may run (`clancy_hle`'s `placement`):
+    // thread priorities, not the title's pipelines.
+    "CLANCY_TITLE_PRIORITY_CAP",
+    "CLANCY_D16_BIAS",
+    "CLANCY_SECOND_LOD_BIAS",
     "CLANCY_AUDIO_LOCK",
+    // Whether our audio decoder threads flush denormal floats (`clancy_hle`'s
+    // `audio`): no pipeline.
+    "CLANCY_AUDIO_FTZ",
+    // Whether the title's game saves are written on a thread of ours
+    // (`clancy_hle`'s `xgamesave`): no pipeline.
+    "CLANCY_ASYNC_SAVES",
+    // Whether upload memory is made ahead on a thread of ours, one maker at a
+    // time (`crate::ahead`): when memory is made, not what a pipeline is.
+    "CLANCY_UPLOAD_AHEAD",
     "CLANCY_KEEP_DISPLAY_ON",
     "CLANCY_TITLE_GUARDS",
     // The input mapping and button prompts, and the mouse and driving knobs
@@ -134,6 +149,9 @@ const RUNTIME_ONLY: [&str; 56] = [
     "CLANCY_HITCH_MS",
     // Whether sparse texture heaps are compacted (`crate::mips`): no pipeline changes.
     "CLANCY_TEXHEAP_COMPACT",
+    // Whether streamed mip reads are detiled on the card (`crate::gpudetile`): a pass of the
+    // layer's own, no pipeline of the title's changes.
+    "CLANCY_GPU_DETILE",
     "CLANCY_STREAM_PRESSURE",
     // How long idle host copies and spare heaps are kept on a PC with little
     // memory (`crate::lowram`): what is kept, not how a pipeline is made.
@@ -141,6 +159,69 @@ const RUNTIME_ONLY: [&str; 56] = [
     // How the medium performance panel is drawn (`crate::overlay::perf`): the
     // panel only.
     "CLANCY_PERF_OVERLAY_STYLE",
+    // The host's own fast paths and their A/B switches: how descriptor slots
+    // are locked (`descriptor::host`'s stripes), the per-list memo of shadow
+    // copies, the copy batching, view mirroring, list reuse, held-object
+    // release and fence-wait detours, skipping the submit of a list given back
+    // empty, and the cache of the bound heaps' tables at draws
+    // (`crate::perf_flags`). Each changes how the host schedules and records
+    // its work, never what a pipeline is described as or how a shader is
+    // translated; turning one off for an A/B threw the warm manifest away.
+    "CLANCY_DESCRIPTOR_STRIPES",
+    "CLANCY_COPY_MEMO",
+    "CLANCY_OPT_SKIP_UNTOUCHED_LISTS",
+    "CLANCY_OPT_COPY_BATCH",
+    "CLANCY_OPT_VIEW_MIRROR",
+    "CLANCY_OPT_LIST_REUSE",
+    "CLANCY_OPT_RELEASE_HELD",
+    "CLANCY_OPT_FENCE_WAIT",
+    "CLANCY_FAST_HEAP_TABLES",
+    // The long-session report (`crate::sessionwatch`) and the residency
+    // priorities set on allocations already made (`crate::residency`): a log
+    // line and the driver's eviction order.
+    "CLANCY_SESSION_WATCH",
+    "CLANCY_RESIDENCY_PRIORITY",
+    "CLANCY_RESIDENCY_ALIAS_POOL",
+    // What the title is told of its memory (`clancy_hle`'s `xmem`) and which
+    // of its movies are skipped (`bink`): read by the title's modules, not by
+    // pipeline creation or translation.
+    "CLANCY_TITLE_MEMORY",
+    "CLANCY_SKIP_INTRO",
+    "CLANCY_SKIP_BINK",
+    // The settings menu's start options, which `clancy run` sets from the
+    // menu's file: the performance panel and its look (`crate::overlay`), the
+    // advisor, the picture's stretch (`crate::planes`), the window's display
+    // mode (which Alt+Enter keeps for the next start), and the DualSense and
+    // haptics options (`clancy_hle`'s input module). The overlay and the
+    // planes make their own pipelines on the device, apart from the title's
+    // and their blobs. In the identity, changing any of them in the menu
+    // threw the warm manifest away at the next start. The menu's HDR and
+    // frame generation unlocker options stay in it
+    // (`clancy_hle::settings`' test classifies every start option).
+    "CLANCY_PERF_OVERLAY",
+    "CLANCY_PANEL_SCALE",
+    "CLANCY_PANEL_CORNER",
+    "CLANCY_PANEL_OPACITY",
+    "CLANCY_PANEL_COLOR",
+    "CLANCY_PANEL_SMALL_DETAIL",
+    "CLANCY_NO_ADVISOR",
+    "CLANCY_STRETCH",
+    "CLANCY_DISPLAY_MODE",
+    "CLANCY_DS_TRIGGERS",
+    "CLANCY_DS_TRIGGER_STRENGTH",
+    "CLANCY_DS_LIGHTBAR",
+    "CLANCY_DS_HAPTICS",
+    "CLANCY_HAPTICS_GAIN_DB",
+    // How the storage workers inflate zlib (`clancy_hle`'s dstorage): the
+    // same bytes either way.
+    "CLANCY_INFLATE",
+    // Whether the driver's mapped shader cache files are dropped from our
+    // working set (`crate::drivercache`): memory only.
+    "CLANCY_DRIVER_CACHE_TRIM",
+    // Where the title's command lists are translated (`crate::list`'s
+    // deferred records): no pipeline changes.
+    "CLANCY_DEFER_LISTS",
+    "CLANCY_DEFER_WORKERS",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CLANCY_PRELOAD_", "CLANCY_LOG_"];
@@ -580,6 +661,11 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     // under another mode must not be reused.
     hash.update(&float_bits.to_le_bytes());
     hash.update(&[u8::from(clancy_shader::emit::host_nvidia())]);
+    // Pixel programs keeping their waterfall loops (AMD RDNA 1 under Windows), only where on so
+    // other hosts' identities stay as they were.
+    if clancy_shader::emit::ps_keep_waterfall() {
+        hash.update(b"ps_keep_waterfall");
+    }
     // Functions returning from one block (under Wine), as the shader cache hashes it.
     hash.update(&[u8::from(clancy_shader::emit::single_return())]);
     hash.update(&clancy_shader::emit::shader_opt().to_le_bytes());
@@ -659,7 +745,7 @@ fn module(name: &str) -> Vec<u8> {
 }
 
 /// Whether the variable `key` may change what a pipeline is described as.
-fn affects_blobs(key: &OsStr) -> bool {
+pub(super) fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
     (key.starts_with("CLANCY_") || key.starts_with("VKD3D_"))
         && !RUNTIME_ONLY.contains(&key.as_str())
@@ -768,6 +854,47 @@ mod tests {
             let entries = decode(&bytes, &recording.identity())
                 .unwrap_or_else(|| panic!("{key} invalidated the manifest"));
             assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        }
+    }
+
+    /// The host's fast-path and diagnostic switches, the residency, title
+    /// memory and movie switches, and the settings menu's start options other
+    /// than HDR and the frame generation unlocker: none reaches a pipeline's
+    /// description, so either value of each, in any case of its name, keeps the
+    /// warm manifest. A longer name sharing one's start still changes the
+    /// identity, as do HDR and a description input.
+    #[test]
+    fn host_switches_and_menu_start_options_keep_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        let kept = [
+            "CLANCY_DESCRIPTOR_STRIPES", "CLANCY_COPY_MEMO", "CLANCY_OPT_SKIP_UNTOUCHED_LISTS",
+            "CLANCY_OPT_COPY_BATCH", "CLANCY_OPT_VIEW_MIRROR", "CLANCY_OPT_LIST_REUSE",
+            "CLANCY_OPT_RELEASE_HELD", "CLANCY_OPT_FENCE_WAIT", "CLANCY_FAST_HEAP_TABLES",
+            "CLANCY_SESSION_WATCH", "CLANCY_RESIDENCY_PRIORITY", "CLANCY_RESIDENCY_ALIAS_POOL",
+            "CLANCY_TITLE_MEMORY", "CLANCY_SKIP_INTRO", "CLANCY_SKIP_BINK", "CLANCY_PERF_OVERLAY",
+            "CLANCY_PANEL_SCALE", "CLANCY_PANEL_CORNER", "CLANCY_PANEL_OPACITY", "CLANCY_PANEL_COLOR",
+            "CLANCY_PANEL_SMALL_DETAIL", "CLANCY_NO_ADVISOR", "CLANCY_STRETCH", "CLANCY_DISPLAY_MODE",
+            "CLANCY_DS_TRIGGERS", "CLANCY_DS_TRIGGER_STRENGTH", "CLANCY_DS_LIGHTBAR",
+            "CLANCY_DS_HAPTICS", "CLANCY_HAPTICS_GAIN_DB",
+        ];
+        for key in kept {
+            let lower = key.to_ascii_lowercase();
+            for (key, value) in [(key, "0"), (key, "1"), (lower.as_str(), "borderless")] {
+                let mut recording = base.clone();
+                recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+                let entries = decode(&bytes, &recording.identity())
+                    .unwrap_or_else(|| panic!("{key}={value} invalidated the manifest"));
+                assert_eq!(entries.get(&name(1)), Some(&name(2)));
+            }
+        }
+        for changes in [
+            "CLANCY_OPT_COPY_BATCH_2", "CLANCY_SESSION_WATCH_2", "CLANCY_SKIP_INTRO_2",
+            "CLANCY_PANEL_COLORS", "CLANCY_HDR", "CLANCY_MFG_UNLOCKER", "CLANCY_SHADER_REPLACE",
+        ] {
+            let mut changed = base.clone();
+            changed.env.extend(blob_env([(OsString::from(changes), OsString::from("1"))].into_iter()));
+            assert!(decode(&bytes, &changed.identity()).is_none(), "{changes} kept the manifest");
         }
     }
 

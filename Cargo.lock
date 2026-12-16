@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "clancy"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -294,24 +294,25 @@ dependencies = [
 
 [[package]]
 name = "clancy-core"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "anyhow",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "clancy-formats"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "fast-bcpack",
 ]
 
 [[package]]
 name = "clancy-game"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "clancy-core",
  "clancy-formats",
@@ -325,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-gpu"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -343,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-hle"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "blake3",
  "clancy-core",
@@ -353,6 +354,7 @@ dependencies = [
  "clancy-loader",
  "clancy-pe",
  "clancy-tracy",
+ "libdeflater",
  "opus-pure",
  "tracing",
  "windows",
@@ -362,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-launcher"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "anyhow",
  "clancy-net",
@@ -374,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-loader"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -389,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-net"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "anyhow",
  "windows-sys 0.61.2",
@@ -397,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-pe"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "object",
  "thiserror 2.0.21",
@@ -405,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-pipeline"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -416,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-shader"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "blake3",
  "clancy-tracy",
@@ -428,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-tracy"
-version = "1.9.1"
+version = "1.9.3"
 dependencies = [
  "tracy-client",
  "tracy-client-sys",
@@ -1240,6 +1242,24 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libdeflate-sys"
+version = "1.27.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1be553e65dd566bc924b53a099b6ada959e724965b3599d4414f8e472ef393a0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "libdeflater"
+version = "1.27.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5820a4ffd7233da18345b0e2e3566baaf126e05ca6a373036dd21299427ef6c9"
+dependencies = [
+ "libdeflate-sys",
+]
 
 [[package]]
 name = "libloading"
@@ -3002,15 +3022,15 @@ checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
 
 [[package]]
 name = "zune-core"
-version = "0.5.4"
+version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
+checksum = "3514e5fd6f1c692bc739bae3db0800e91556c305919b06c4d757f69be1da4453"
 
 [[package]]
 name = "zune-jpeg"
-version = "0.5.15"
+version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
+checksum = "6eb1cee40a2340f6da285a47e41ff72a40a3a62b23ded56a1612683014489165"
 dependencies = [
  "zune-core",
 ]

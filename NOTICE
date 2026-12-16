@@ -53,6 +53,19 @@ code came from:
   heaps compacted, CLANCY_TEXHEAP_COMPACT, and the streaming pool's elastic
   budget, by MrHumanRebel, with IdoSoIam's fix of the pressure that stayed up
   and Gevroska's fix of a piece's last release). GPL-3.0-or-later.
+- VODKA (https://github.com/skuza-oss/vodka), by skuza, GPL-3.0-or-later: the
+  background CPU-speed opt-out (EcoQoS, CLANCY_ECOQOS), the streamed textures'
+  heaps kept apart by size (CLANCY_TEXHEAP_SIZED) and the idle spare card heap
+  released (CLANCY_SPARE_TRIM); larp's pull requests #3531, #3828 and #2458
+  above were carried here from it. In 1.9.3, from its 0.7.1: the constant
+  buffer views' mark in the table of strides on AMD cards, and the heap's
+  buffer reads it guards, after lemonteaau's pull request #209 to larp-amd;
+  and the skinning program's repeated count test folded on AMD cards, after
+  hodenbaer's pull request #1489 to it and LeagueRaINi's #1026 to larp-amd;
+  the console sampler's secondary level bias (CLANCY_SECOND_LOD_BIAS) goes
+  back to hodenbaer's pull request #1578 to it, through VIctory Bogdy below.
+  This credit was left out of the NOTICE of 1.9.0, 1.9.1 and 1.9.2 by
+  mistake; the work it names was in those versions.
 - Changes from larp's main (https://github.com/larpcity/larp, v1.4-rc.1),
   carried here: #6282 (an integrated GPU's pool budget by its memory budget,
   by ExzoTikStyle), #6164 (the sun shadow tile count replacement, by
@@ -61,6 +74,33 @@ code came from:
   and 30 cards, the world's load pipelines kept by commit headroom, draws
   counted per list, mip handles' textures made ahead of the drain, by
   Dr.Jumbled). GPL-3.0-or-later.
+- Fixes from larp's main (https://github.com/larpcity/larp) up to 15/12/2026,
+  rewritten for this tree in 1.9.2: shader translation (image address counts
+  and gradients, half-precision rounding, signed overflow, ray queries, cube
+  samples, dot products), runtime fixes (texture aliases, buffer view slots,
+  copyable footprints, samplers, list guards, pipeline recovery), and
+  performance work (ray tracing updates and barriers, copy checks, mip
+  barriers, fed heap copies, the pager's refusals, the settings menu and
+  overlay, audio conversion, texture detiling in bands, translation and
+  pipeline keys, DLL loading). GPL-3.0-or-later.
+- Ideas read in other GPL-3.0 trees and written anew here in 1.9.2, no code
+  taken: bandaid (https://github.com/dasidk/bandaid, by dasidk): mesh
+  pipelines used once on their worker, whole-buffer zlib inflate; jaxe
+  (MrEikka): the title's thread priorities held at above normal, saves
+  written off the title's thread, denormals flushed on audio threads, the
+  drawn pipeline list kept whole on large PCs; SHADDER
+  (https://github.com/shadder6/SHADDER, by shadder6): fewer helper threads on
+  small processors, upload memory made ahead.
+- VIctory Bogdy (https://git.gtahub.st/ByBogdy/victory-bogdy, by ByBogdy),
+  GPL-3.0-or-later, v2.4.0, carried here in 1.9.3: the console's 16-bit
+  depth bias scaled to the host's 24-bit depth (CLANCY_D16_BIAS), and the
+  console sampler's secondary level bias added to the first
+  (CLANCY_SECOND_LOD_BIAS), which it took from hodenbaer's pull request
+  #1578 to VODKA.
+- PS5 Pro Preset (https://git.gtahub.st/mmc/PS5-Pro-Preset, by mmc),
+  GPL-3.0, after Feroz's graphics preset: the game's options of the
+  launcher's PS5 Pro profile (apps/clancy-launcher/src/system.rs, PS5_PRO),
+  in 1.9.3.
 - The weather fix (crates/clancy-hle/src/weather.rs, the `weather_fix`
   option), carried from larp: after lowbit's ps5-gta6-weather (GPL-3.0,
   ported by boludoz), FIocker's single-hook form, and sov87's larp-weather-fix
@@ -77,6 +117,11 @@ Third-party code with its own notices: D3D12 Memory Allocator
 (crates/clancy-gpu/src/nis, MIT, NVIDIA); their license files are beside them.
 The launcher's font is Barlow (apps/clancy-launcher/assets/fonts, SIL Open
 Font License 1.1, by The Barlow Project Authors; OFL.txt is beside it).
+
+Linked into the clancy binary: libdeflate (https://github.com/ebiggers/libdeflate),
+MIT, "Copyright 2016 Eric Biggers, Copyright 2024 Google LLC", built from
+source through the libdeflater crate (Apache-2.0), for the DirectStorage
+workers' zlib inflate (crates/clancy-hle/src/modules/dstorage/inflate.rs).
 
 Fetched by the launcher on the player's computer, not in Clancy's zip:
 truekeys (https://github.com/FiveNine/truekeys), by FiveNine, GPL-3.0, for the

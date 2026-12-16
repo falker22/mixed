@@ -244,6 +244,63 @@ pub(crate) fn figures() -> Option<Figures> {
     look().0
 }
 
+/// How long [`await_frees`] waits at most.
+const FREES_MOST: Duration = Duration::from_millis(1500);
+/// Between two of [`await_frees`]'s readings.
+const FREES_STEP: Duration = Duration::from_millis(20);
+/// A fall smaller than this between two readings is the use standing.
+const FREES_STEADY: u64 = 16 << 20;
+/// The readings in a row the use stands for before [`await_frees`] stops.
+const FREES_STEADY_READS: usize = 3;
+
+/// After a settle at a change of the alias pool's layout (`crate::poolheap`): waits, up to
+/// [`FREES_MOST`], while the card's own memory in use still falls (the targets the title let go
+/// of, freed once what used them landed), then has the next [`figures`] look again, so what is
+/// made next is weighed and made with them gone. Says what it waited for when the use fell.
+pub(crate) fn await_frees() {
+    let Some(host) = crate::host::host_if_initialized() else {
+        return;
+    };
+    let start = Instant::now();
+    let most = (FREES_MOST.as_millis() / FREES_STEP.as_millis()) as usize;
+    let read = || host.video_memory().map(|[_, used, ..]| used);
+    let mut first = true;
+    let waited = settle_reads(
+        || {
+            if !std::mem::take(&mut first) {
+                std::thread::sleep(FREES_STEP);
+            }
+            read()
+        },
+        most,
+    );
+    LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).at = None;
+    if let Some((from, to, _)) = waited
+        && to.saturating_add(FREES_STEADY) < from
+    {
+        tracing::info!(
+            from_mb = from >> 20,
+            to_mb = to >> 20,
+            ms = start.elapsed().as_millis() as u64,
+            "card memory: waited at a change of the alias pool's layout for the targets let go of to be freed"
+        );
+    }
+}
+
+/// Reads the use with `read` (up to `most` readings) until it stands for [`FREES_STEADY_READS`]
+/// readings in a row: the first reading, the last and the readings taken. `None`: no figures.
+fn settle_reads(mut read: impl FnMut() -> Option<u64>, most: usize) -> Option<(u64, u64, usize)> {
+    let first = read()?;
+    let (mut last, mut reads, mut standing) = (first, 1, 0);
+    while reads < most.max(1) && standing < FREES_STEADY_READS {
+        let Some(now) = read() else { break };
+        reads += 1;
+        standing = if now.saturating_add(FREES_STEADY) < last { 0 } else { standing + 1 };
+        last = now;
+    }
+    Some((first, last, reads))
+}
+
 /// The texture detail the player asked for (`clancy_game` `settings.rs`
 /// `Target::TextureDetail`): how many levels below the title's choice every
 /// streamed texture is asked for, 0 to 2. The title's own band choice is
@@ -437,8 +494,49 @@ impl Pressure {
 static PRESSURE_LEVEL: AtomicU64 = AtomicU64::new(0);
 /// The frame the pressure was last stepped in.
 static PRESSURE_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
-/// The pressure and the refusal counts (all, for the budget) at its last step.
-static PRESSURE: Mutex<(Pressure, [u64; 2])> = Mutex::new((Pressure::NEW, [0; 2]));
+/// The pressure, the refusal counts (all, for the budget) at its last step, and
+/// whether the pool's budget is still rising ([`Rise`]).
+static PRESSURE: Mutex<(Pressure, [u64; 2], Rise)> = Mutex::new((Pressure::NEW, [0; 2], Rise::NEW));
+
+/// Frames the pool's budget may stand still before a refusal at it counts as a
+/// shortage again although the elastic budget could still rise ([`Rise`]).
+const RISE_FRAMES: u32 = 30;
+
+/// Whether the title's pool budget has actually risen of late. A refusal at the
+/// budget is no shortage while the elastic budget rises for it (`crate::pager`
+/// "The elastic budget"); one whose budget could rise by the card's figures but
+/// does not (taken back, held by a pause, at a bound the figures do not show) is
+/// one: an 8 GB card sat at its 3000 MB budget with millions of refusals a minute
+/// and no pressure at all while the card had room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Rise {
+    /// The budget at the last step, and frames since it last rose.
+    last: u64,
+    still: u32,
+}
+
+impl Rise {
+    pub(crate) const NEW: Rise = Rise { last: 0, still: 0 };
+
+    /// Steps by the pool's `budget` this frame: whether it rose within the last
+    /// [`RISE_FRAMES`] frames.
+    pub(crate) fn step(&mut self, budget: u64) -> bool {
+        self.still = if budget > self.last { 0 } else { self.still.saturating_add(1) };
+        self.last = budget;
+        self.still < RISE_FRAMES
+    }
+}
+
+/// The refusals of a frame that count as a shortage: all of them (`refused`),
+/// less those at the budget (`for_budget`) while the elastic budget may rise for
+/// them (`grows`). Whether it has actually been rising (`rising`, [`Rise`]) is not
+/// asked: counting the refusals at a budget that stood raised the pressure on a
+/// card short of memory, and with it the drops and reads of textures (frames past
+/// 50 ms nearly doubled, an RX 7800 XT held to a 6900 MB budget).
+pub(crate) fn shortage(refused: u64, for_budget: u64, grows: bool, rising: bool) -> u64 {
+    let _ = rising;
+    if grows { refused.saturating_sub(for_budget) } else { refused }
+}
 
 /// Cards under this are small cards ([`small_card`]).
 const SMALL_CARD: u64 = 10 << 30;
@@ -496,7 +594,7 @@ pub(crate) fn pressure_tick(frame: u64) {
     }
     let Some((refused_total, used, budget)) = crate::pager::pressure_sample() else { return };
     let Ok(mut g) = PRESSURE.try_lock() else { return };
-    let (p, seen) = &mut *g;
+    let (p, seen, rise) = &mut *g;
     let refused = refused_total[0].saturating_sub(seen[0]);
     let for_budget = refused_total[1].saturating_sub(seen[1]);
     *seen = refused_total;
@@ -504,11 +602,12 @@ pub(crate) fn pressure_tick(frame: u64) {
     let card_most = card_most(f);
     // The elastic budget follows the pool's use down, so against the budget
     // alone the pool reads as full for good and the level never comes back
-    // down; and a refusal the budget rises for is no shortage.
+    // down; and a refusal the budget rises for is no shortage, as long as the
+    // budget does rise.
     let (grows, roof) = f
         .and_then(|f| crate::pager::elastic_room(used, budget, f.used, texture_heap_room(), f.target()))
         .unwrap_or((false, budget));
-    let short = if grows { refused.saturating_sub(for_budget) } else { refused };
+    let short = shortage(refused, for_budget, grows, rise.step(budget));
     let pool_milli = if roof == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(roof)) as u64 };
     if frame.is_multiple_of(SUMMARY_FRAMES) {
         summary(p.level, used, budget, refused);
@@ -586,6 +685,109 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
         pipelines = { let [made, loaded, ..] = crate::pipeline::host_counts(); made + loaded },
         "card memory summary"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The minute's streaming figures, at INFO in every build: the session watch's
+// minute line (`crate::sessionwatch`) ends with them, so a player's log shows
+// whether textures wait for the pool's budget, for the pressure or for storage.
+
+/// DirectStorage requests done since the start, of them failed, and their
+/// nanoseconds from Submit to done in all ([`storage_request_done`]).
+static STORAGE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// The title's texture upgrades a frame as its settings block holds it, and
+/// whether it is the player's choice (bit 32); [`UPGRADES_UNREAD`] before the
+/// first apply.
+static UPGRADES: AtomicU64 = AtomicU64::new(UPGRADES_UNREAD);
+const UPGRADES_UNREAD: u64 = u64::MAX;
+/// The totals at the last minute's line: refusals, storage done, failed, ns.
+static MINUTE_SEEN: Mutex<[u64; 4]> = Mutex::new([0; 4]);
+
+/// A DirectStorage request ended, `ok` or not, `latency` after its Submit
+/// (`clancy_hle` dstorage, on its worker).
+pub fn storage_request_done(latency: Duration, ok: bool) {
+    STORAGE[0].fetch_add(1, Relaxed);
+    if !ok {
+        STORAGE[1].fetch_add(1, Relaxed);
+    }
+    STORAGE[2].fetch_add(u64::try_from(latency.as_nanos()).unwrap_or(u64::MAX), Relaxed);
+}
+
+/// The title's texture upgrades a frame as its settings apply puts it in the
+/// block (`clancy_hle` settings): `value`, the player's choice where `asked`,
+/// else the title's own.
+pub fn texture_upgrades_setting(value: u32, asked: bool) {
+    UPGRADES.store(u64::from(value) | (u64::from(asked) << 32), Relaxed);
+}
+
+/// One minute of streaming, for its line ([`StreamMinute::text`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StreamMinute {
+    pub(crate) pool: Option<crate::pager::PoolMinute>,
+    /// Hand-outs refused in the minute.
+    pub(crate) refused: u64,
+    /// The pressure's level; `None` where it is off.
+    pub(crate) level: Option<u32>,
+    /// DirectStorage requests done in the minute, failed of them, and their mean
+    /// time from Submit to done in ms.
+    pub(crate) storage: [u64; 2],
+    pub(crate) storage_ms: f64,
+    /// The texture upgrades a frame, and whether the player chose it.
+    pub(crate) upgrades: Option<(u32, bool)>,
+}
+
+impl StreamMinute {
+    pub(crate) fn text(&self) -> String {
+        let mb = |b: u64| b >> 20;
+        let pool = self.pool.map_or_else(
+            || "pool not open".to_owned(),
+            |p| {
+                let elastic = if p.base != 0 && p.most > p.base {
+                    format!(", elastic {}-{}", mb(p.base), mb(p.most))
+                } else {
+                    String::new()
+                };
+                format!("pool {} of {} MB ({}{elastic})", mb(p.used), mb(p.budget), p.from)
+            },
+        );
+        let level = self.level.map_or_else(|| "off".to_owned(), |l| format!("{l} of {MOST_PRESSURE}"));
+        let failed = if self.storage[1] > 0 { format!(" ({} failed)", self.storage[1]) } else { String::new() };
+        let upgrades = match self.upgrades {
+            None => "not read".to_owned(),
+            Some((v, true)) => format!("{v} (asked)"),
+            Some((v, false)) => format!("{v} (the title's)"),
+        };
+        format!(
+            "streaming: {pool}, {} refused this minute, pressure level {level}, DirectStorage {} requests done{failed} \
+             at {:.1} ms mean from submit, texture upgrades a frame {upgrades}",
+            self.refused, self.storage[0], self.storage_ms
+        )
+    }
+}
+
+/// The minute since the last call, for the session watch's minute line.
+pub(crate) fn stream_minute() -> String {
+    let pool = crate::pager::pool_minute();
+    let now = [
+        pool.map_or(0, |p| p.refused),
+        STORAGE[0].load(Relaxed),
+        STORAGE[1].load(Relaxed),
+        STORAGE[2].load(Relaxed),
+    ];
+    let mut seen = MINUTE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let d: Vec<u64> = now.iter().zip(seen.iter()).map(|(n, s)| n.saturating_sub(*s)).collect();
+    *seen = now;
+    drop(seen);
+    let upgrades = UPGRADES.load(Relaxed);
+    StreamMinute {
+        pool,
+        refused: d[0],
+        level: pressure_on().then(pressure_level),
+        storage: [d[1], d[2]],
+        storage_ms: if d[1] == 0 { 0.0 } else { d[3] as f64 / d[1] as f64 / 1e6 },
+        upgrades: (upgrades != UPGRADES_UNREAD).then_some((upgrades as u32, upgrades >> 32 != 0)),
+    }
+    .text()
 }
 
 /// The streaming pressure's level now, for the menu and the panel.
@@ -693,8 +895,42 @@ pub(crate) fn apart_fits(bytes: u64) -> bool {
     figures().is_some_and(|f| fits_apart(f, bytes, crate::pager::stream_left().unwrap_or(0)))
 }
 
+/// Cards whose budget is under this get [`APART_SLACK_SMALL`] in place of [`APART_SLACK`].
+const APART_SMALL_UNDER: u64 = 9 << 30;
+
+/// The room left on a card under [`APART_SMALL_UNDER`]. The choice is made at the start, before
+/// the world: on an 8 GB card (RX 6600, 7147 MB target) the members' own 1571 MB fitted by 15 MB
+/// with [`APART_SLACK`], then the world's geometry, textures, copies and ray tracing structures
+/// (2.9 GB on such a card) took it past its budget for the whole session, at 13 fps where it
+/// had 22; shared, the members take 593 MB.
+const APART_SLACK_SMALL: u64 = 3 << 30;
+
+/// The room [`fits_apart`] leaves on a card of these figures.
+pub(crate) fn apart_slack(f: Figures) -> u64 {
+    if f.budget < APART_SMALL_UNDER { APART_SLACK_SMALL } else { APART_SLACK }
+}
+
 fn fits_apart(f: Figures, bytes: u64, stream_left: u64) -> bool {
-    f.used.saturating_add(bytes).saturating_add(stream_left).saturating_add(APART_SLACK) <= f.target()
+    f.used.saturating_add(bytes).saturating_add(stream_left).saturating_add(apart_slack(f)) <= f.target()
+}
+
+#[test]
+fn the_wait_for_frees_ends_when_the_use_stands_or_at_its_most() {
+    const MB: u64 = 1 << 20;
+    let run = |seq: &[u64], most: usize| {
+        let mut it = seq.iter().map(|&mb| mb * MB);
+        settle_reads(|| it.next(), most).map(|(a, b, n)| (a / MB, b / MB, n))
+    };
+    // The old targets freed over three readings, then the use stands three in a row.
+    assert_eq!(run(&[12555, 11800, 10400, 9400, 9405, 9398, 9401, 9000], 75), Some((12555, 9401, 7)));
+    // Standing from the start: four readings.
+    assert_eq!(run(&[9000, 9000, 9000, 9000, 1], 75), Some((9000, 9000, 4)));
+    // Still falling at the most.
+    assert_eq!(run(&[9000, 8000, 7000, 6000, 5000], 3), Some((9000, 7000, 3)));
+    // The readings end: what was read.
+    assert_eq!(run(&[9000, 8000], 75), Some((9000, 8000, 2)));
+    // No figures.
+    assert_eq!(run(&[], 75), None);
 }
 
 #[test]
@@ -713,8 +949,16 @@ fn members_go_apart_only_where_the_stream_and_the_slack_still_fit() {
     // An 8 GB card at 1440p: 1 GB used, 2.2 GB of members, 2.4 GB to stream.
     let small = Figures { budget: 7 * GB + GB / 5, system: 7 * GB + GB / 5, used: GB };
     assert!(!fits_apart(small, 2 * GB + GB / 5, 2 * GB + 2 * GB / 5));
-    // The same card with an upscaler: 0.6 GB of members.
-    assert!(fits_apart(small, 3 * GB / 5, 2 * GB + 2 * GB / 5));
+    // The same card with an upscaler, 0.6 GB of members: shared too, for the world's 3 GB.
+    assert!(!fits_apart(small, 3 * GB / 5, 2 * GB + 2 * GB / 5));
+    // The 8 GB card at the start: 1428 MB used, 1571 MB of members, 2597 MB to stream.
+    const MB: u64 = 1 << 20;
+    let start = Figures { budget: 7378 * MB, system: 7378 * MB, used: 1428 * MB };
+    assert!(!fits_apart(start, 1571 * MB, 2597 * MB));
+    // A 12 GB card keeps the slack it had: 1.4 GB used, 2 GB of members, 4.5 GB to stream.
+    let mid = Figures { budget: 11475 * MB, system: 11475 * MB, used: 1400 * MB };
+    assert_eq!(apart_slack(mid), APART_SLACK);
+    assert!(fits_apart(mid, 2 * GB, 4608 * MB));
 }
 
 /// Whether the small host copies are packed into heaps they share
@@ -1028,6 +1272,74 @@ mod placement_budget_tests {
         assert_eq!(levels, (CARD_OVER_MOST..MOST_PRESSURE).rev().collect::<Vec<_>>());
         // Under the target: down to the title's own detail.
         assert_eq!(run(&mut p, CALM, 1_000_000).last(), Some(&0));
+    }
+
+    #[test]
+    fn the_minutes_streaming_figures_are_one_line() {
+        const MB: u64 = 1 << 20;
+        let pool = crate::pager::PoolMinute {
+            used: 2999 * MB,
+            budget: 3064 * MB,
+            from: "automatic for this card's memory",
+            base: 3000 * MB,
+            most: 3977 * MB,
+            refused: 0,
+        };
+        let m = StreamMinute {
+            pool: Some(pool),
+            refused: 13_072_305,
+            level: Some(2),
+            storage: [51_234, 0],
+            storage_ms: 3.42,
+            upgrades: Some((5, false)),
+        };
+        let line = m.text();
+        assert_eq!(
+            line,
+            "streaming: pool 2999 of 3064 MB (automatic for this card's memory, elastic 3000-3977), 13072305 refused \
+             this minute, pressure level 2 of 4, DirectStorage 51234 requests done at 3.4 ms mean from submit, texture \
+             upgrades a frame 5 (the title's)"
+        );
+        assert!(!line.contains('\n'));
+        let m = StreamMinute { pool: None, level: None, storage: [10, 2], upgrades: None, ..m };
+        let line = m.text();
+        assert!(line.starts_with("streaming: pool not open, "), "{line}");
+        assert!(line.contains("pressure level off"), "{line}");
+        assert!(line.contains("10 requests done (2 failed)"), "{line}");
+        assert!(line.ends_with("texture upgrades a frame not read"), "{line}");
+        let m = StreamMinute { pool: Some(crate::pager::PoolMinute { base: 0, most: 0, ..pool }), upgrades: Some((20, true)), ..m };
+        let line = m.text();
+        assert!(line.contains("(automatic for this card's memory), "), "{line}");
+        assert!(line.ends_with("texture upgrades a frame 20 (asked)"), "{line}");
+    }
+
+    /// Refusals at a budget that could rise by the card's figures are no shortage
+    /// while it does rise; with the budget standing still they are, and they raise
+    /// the pressure.
+    #[test]
+    fn refusals_at_the_budget_are_no_shortage_while_it_may_grow() {
+        const MB: u64 = 1 << 20;
+        let frames = |rising_budget: bool| {
+            let (mut p, mut rise) = (Pressure::default(), Rise::NEW);
+            let mut budget = 3000 * MB;
+            let mut raised = Vec::new();
+            for _ in 0..(RISE_FRAMES + RAISE_FRAMES * 2) {
+                if rising_budget {
+                    budget += 32 * MB;
+                }
+                let refused = shortage(5000, 5000, true, rise.step(budget));
+                raised.extend(p.step(Sample { refused, pool_milli: 1000, card_most: 0 }));
+            }
+            raised
+        };
+        // The elastic budget rises a step a frame: nothing is short.
+        assert!(frames(true).is_empty());
+        // It stands at 3000 MB: the refusals at the budget still count for nothing.
+        assert!(frames(false).is_empty());
+        // Refusals for room count whatever the budget does.
+        assert_eq!(shortage(10, 4, true, true), 6);
+        assert_eq!(shortage(10, 4, false, true), 10);
+        assert_eq!(shortage(10, 4, true, false), 6);
     }
 
     #[test]

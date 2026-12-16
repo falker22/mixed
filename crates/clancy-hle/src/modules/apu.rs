@@ -195,7 +195,7 @@ unsafe impl Send for Job {}
 const DECODE_THREADS: usize = 4;
 
 /// `CLANCY_AUDIO_DECODE_THREAD=1`: commands (Opus decoding, rate conversion)
-/// run on [`DECODE_THREADS`] threads of ours (`THREAD_PRIORITY_HIGHEST`), not on
+/// run on [`DECODE_THREADS`] threads of ours ([`decode_priority`]), not on
 /// the title's mixer thread when it queues them; a stream's commands all go
 /// to one thread, in order, and results still come out in the order of
 /// their commands, "pending" until run, which the title polls for (or waits
@@ -230,22 +230,30 @@ fn decode_thread() -> bool {
     })
 }
 
+/// The decoder threads' priority: highest, above the title's ordinary
+/// threads like the hardware beside them; above normal on a `small`
+/// processor (`clancy_core::processors`), where four threads at highest
+/// took the few cores from the title's threads a frame waits on. The
+/// title's mixer, at time critical, still runs ahead of them.
+fn decode_priority(small: bool) -> i32 {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
+    if small { THREAD_PRIORITY_ABOVE_NORMAL } else { THREAD_PRIORITY_HIGHEST }
+}
+
 /// The decoder threads, started at the first command for them; none if
 /// none could be started.
 fn decoders() -> &'static [Sender<Job>] {
     static THREADS: OnceLock<Vec<Sender<Job>>> = OnceLock::new();
     THREADS.get_or_init(|| {
+        let priority = decode_priority(clancy_core::processors::small());
         (0..DECODE_THREADS)
             .filter_map(|i| {
                 let (send, receive) = channel::<Job>();
                 let spawned = std::thread::Builder::new().name(format!("clancy-apu-{i}")).spawn(move || {
-                    use windows_sys::Win32::System::Threading::{
-                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
-                    };
-                    // Above the title's ordinary threads, like the
-                    // hardware beside them.
+                    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
                     // SAFETY: this thread's own pseudo handle.
-                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+                    unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+                    super::audio::flush_denormals_on_this_thread();
                     for job in receive {
                         finish(job);
                     }
@@ -665,19 +673,17 @@ impl Stream {
         // (checked against `room` above), written as bytes: it need not be
         // aligned.
         let write = |at: usize, v: f32| unsafe { output.add(at * 4).cast::<[u8; 4]>().write_unaligned(v.to_le_bytes()) };
+        // The samples given are read where they lie in the queue (at most two runs of it), and
+        // taken off it in one go after, not drained one at a time.
+        let samples = give * channels;
+        let given = converter.output.range(..samples).enumerate();
         if deinterleaved {
-            let mut out = converter.output.drain(..give * 2);
-            for i in 0..give {
-                if let (Some(l), Some(r)) = (out.next(), out.next()) {
-                    write(i, l);
-                    write(chunk + i, r);
-                }
-            }
+            // Two channels: the left ones from 0, the right ones from `chunk`.
+            given.for_each(|(i, &v)| write(i / 2 + (i % 2) * chunk, v));
         } else {
-            for (i, sample) in converter.output.drain(..give * channels).enumerate() {
-                write(i, sample);
-            }
+            given.for_each(|(i, &v)| write(i, v));
         }
+        converter.output.drain(..samples);
         let left = converter.output.len() / channels;
         result.frames = give as u32;
         result.output_length = match (give, deinterleaved) {
@@ -754,6 +760,16 @@ impl Converter {
         let frames = active.len() / channels;
         let target = if target.is_finite() { target.clamp(*PITCHES.start(), *PITCHES.end()) } else { self.pitch };
         let ramp = ramp.abs();
+        // At pitch 1 held there and on a frame (position +0), every output frame is an input
+        // frame read at 0 toward the next, and the position and pitch end where they were: the
+        // span is converted in one pass, not a frame at a time with its cursor and pitch.
+        if self.pitch == 1.0 && target == 1.0 && ramp == 0.0 && self.pos.to_bits() == 0 && frames > 1 {
+            let used = frames - 1;
+            Self::convert_unity(&mut self.output, active, used * channels, channels);
+            self.input_head += used * channels;
+            self.compact_input();
+            return used;
+        }
         while (self.pos as usize) + 1 < frames {
             let i = self.pos as usize;
             let t = (self.pos - i as f64) as f32;
@@ -776,6 +792,14 @@ impl Converter {
         self.pos -= used as f64;
         self.compact_input();
         used
+    }
+
+    /// The first `samples` of `active` at pitch 1, each read toward the same channel of the
+    /// next frame with the general loop's expression at 0, so a NaN, an infinity or a signed
+    /// zero comes out as it did. Kept out of line so the general loop is compiled as before.
+    #[inline(never)]
+    fn convert_unity(output: &mut VecDeque<f32>, active: &[f32], samples: usize, channels: usize) {
+        output.extend(active[..samples].iter().zip(&active[channels..]).map(|(&a, &b)| a + (b - a) * 0.0));
     }
 
     /// Reclaims consumed prefix without shifting on every command: clears
@@ -951,6 +975,12 @@ mod tests {
     use super::*;
     use opus_pure::{Application, OpusEncoder};
 
+    #[test]
+    fn decoders_run_above_normal_on_a_small_processor_and_highest_elsewhere() {
+        assert_eq!(decode_priority(true), 1);
+        assert_eq!(decode_priority(false), 2);
+    }
+
     fn id(kind: u32, stream: u32) -> CommandId {
         CommandId {
             kind,
@@ -958,6 +988,112 @@ mod tests {
             sequence: 7,
             options: 0,
             context: 0x1234,
+        }
+    }
+
+    /// The converter's loop a frame at a time, as it was before the pitch-1 span: what the
+    /// converter must give bit for bit.
+    fn run_frame_by_frame(converter: &mut Converter, target: f32, ramp: f32) -> usize {
+        let channels = converter.channels;
+        let active = &converter.input[converter.input_head..];
+        let frames = active.len() / channels;
+        let target = if target.is_finite() { target.clamp(*PITCHES.start(), *PITCHES.end()) } else { converter.pitch };
+        let ramp = ramp.abs();
+        while (converter.pos as usize) + 1 < frames {
+            let i = converter.pos as usize;
+            let t = (converter.pos - i as f64) as f32;
+            for c in 0..channels {
+                let (a, b) = (active[i * channels + c], active[(i + 1) * channels + c]);
+                converter.output.push_back(a + (b - a) * t);
+            }
+            converter.pos += f64::from(converter.pitch);
+            converter.pitch = if ramp == 0.0 {
+                target
+            } else if converter.pitch < target {
+                (converter.pitch + ramp).min(target)
+            } else {
+                (converter.pitch - ramp).max(target)
+            };
+        }
+        let used = (converter.pos as usize).min(frames);
+        converter.input_head += used * channels;
+        converter.pos -= used as f64;
+        converter.compact_input();
+        used
+    }
+
+    /// Every output sample bit for bit, and the position, pitch and kept input, as the frame
+    /// by frame loop: across pitch 1 and other pitches, ramps, short and empty commands, a
+    /// queue drained in part, resets, and NaNs, infinities, subnormals and signed zeros.
+    #[test]
+    fn the_pitch_1_span_converts_as_the_frame_by_frame_loop() {
+        pitch_1_span_converts_as_the_frame_by_frame_loop();
+    }
+
+    /// As on a decoder thread of ours, which flushes denormals to zero
+    /// (`super::super::audio::flush_denormals_on_this_thread`): both ways
+    /// still agree bit for bit, a subnormal input coming out of each as zero.
+    #[test]
+    fn the_pitch_1_span_converts_as_the_frame_by_frame_loop_with_denormals_flushed() {
+        std::thread::spawn(|| {
+            super::super::audio::flush_denormals_on_this_thread();
+            let tiny = std::hint::black_box(f32::from_bits(1));
+            assert_eq!(tiny + (tiny - tiny) * 0.0, 0.0, "denormals are flushed on this thread");
+            pitch_1_span_converts_as_the_frame_by_frame_loop();
+        })
+        .join()
+        .unwrap();
+    }
+
+    fn pitch_1_span_converts_as_the_frame_by_frame_loop() {
+        let values = [
+            0.0,
+            -0.0,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+            0.25,
+            -0.75,
+            f32::MAX,
+            -f32::MAX,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::from_bits(0x7fc0_1234),
+            f32::from_bits(0x7f80_1234),
+        ];
+        for channels in [1, 2, 6] {
+            for phase in [0.0f64, -0.0, 0.5, 1.25, 7.0] {
+                for start_pitch in [0.125, 0.5, 1.0, 8.0] {
+                    let mut got = Converter::new(channels, start_pitch);
+                    let mut want = Converter::new(channels, start_pitch);
+                    (got.pos, want.pos) = (phase, phase);
+                    for step in 0..32 {
+                        let frames = [0, 1, 2, 256, 960, 1024, 3, 0][step % 8];
+                        let input: Vec<f32> = (0..frames * channels).map(|i| values[(i + step) % values.len()]).collect();
+                        got.input.extend(&input);
+                        want.input.extend(&input);
+                        let (target, ramp) = match step % 8 {
+                            0..=3 => (1.0, 0.0),
+                            4 => (0.5, 0.0),
+                            5 => (1.0, 0.125),
+                            6 => (f32::NAN, 0.0),
+                            _ => (1.0, f32::NAN),
+                        };
+                        let at = format!("channels {channels}, phase {phase:?}, start pitch {start_pitch}, step {step}");
+                        assert_eq!(got.run(target, ramp), run_frame_by_frame(&mut want, target, ramp), "{at}");
+                        assert_eq!((got.pitch.to_bits(), got.pos.to_bits()), (want.pitch.to_bits(), want.pos.to_bits()), "{at}");
+                        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                        assert_eq!(bits(&got.input[got.input_head..]), bits(&want.input[want.input_head..]), "{at}");
+                        assert_eq!(got.output.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), want.output.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), "{at}");
+                        let take = if step % 3 == 0 { got.output.len() / 2 } else { got.output.len() };
+                        got.output.drain(..take);
+                        want.output.drain(..take);
+                        if step % 13 == 12 {
+                            got.reset();
+                            want.reset();
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1061,9 +1197,11 @@ mod tests {
             let (given, state, data) = (second.frames, second.state, second.state_data);
             assert_eq!((given, state & OUTPUT_READY), (256, OUTPUT_READY));
             assert_eq!(data & 0xffff, 143);
-            // SAFETY: the output just written.
-            let pcm = unsafe { std::slice::from_raw_parts(base.wrapping_add(0x1_0000).cast::<f32>(), 512) };
-            let frame = |i: usize| if deinterleaved { (pcm[i], pcm[256 + i]) } else { (pcm[2 * i], pcm[2 * i + 1]) };
+            let frame = |i: usize| {
+                // SAFETY: the output, all 512 samples written; borrowed between commands only.
+                let pcm = unsafe { std::slice::from_raw_parts(base.wrapping_add(0x1_0000).cast::<f32>(), 512) };
+                if deinterleaved { (pcm[i], pcm[256 + i]) } else { (pcm[2 * i], pcm[2 * i + 1]) }
+            };
             for i in [0, 1, 199, 200, 255] {
                 assert_eq!(frame(i), ((i % 200) as f32, -((i % 200) as f32)), "frame {i}");
             }
@@ -1071,8 +1209,11 @@ mod tests {
             command.id.options = FLUSH;
             command.input_length = 0;
             let flushed = run(handle, (&raw const command).cast());
-            let given = flushed.frames;
-            assert_eq!(given, 143);
+            let (given, bytes) = (flushed.frames, flushed.output_length);
+            assert_eq!((given, bytes), (143, 4 * if deinterleaved { 256 + 143 } else { 2 * 143 }));
+            // Frames 256 to 398 of the stream, the right channel still at the chunk's offset.
+            assert_eq!(frame(0), (56.0, -56.0));
+            assert_eq!(frame(142), (198.0, -198.0));
             assert_eq!(XApuDisconnect(handle), S_OK);
         }
     }

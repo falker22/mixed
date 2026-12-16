@@ -21,6 +21,38 @@
 //!    point on a thread with the stack size the image asks for; from then
 //!    on, pass every thread start and end on to the attached images.
 
+/// `println!` and `eprintln!` for this crate over `clancy_core::out`. The
+/// standard ones panic when the write fails (a closed pipe, a full disk),
+/// and from a hook the title calls that panic aborts the run. Defined
+/// ahead of the modules so every line they print comes through here.
+/// Tests keep the standard macros, whose output the harness captures.
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! println {
+    () => {
+        ::clancy_core::out::stdout(format_args!(""))
+    };
+    ($($args:tt)*) => {
+        ::clancy_core::out::stdout(format_args!($($args)*))
+    };
+}
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    () => {
+        ::clancy_core::out::stderr(format_args!(""))
+    };
+    ($($args:tt)*) => {
+        ::clancy_core::out::stderr(format_args!($($args)*))
+    };
+}
+#[cfg(not(test))]
+macro_rules! eprint {
+    ($($args:tt)*) => {
+        ::clancy_core::out::stderr_text(format_args!($($args)*))
+    };
+}
+
 mod console_insn;
 mod crash;
 mod detour;
@@ -47,7 +79,7 @@ pub use crash::{
 };
 pub use after::call_after;
 pub use detour::{DetourError, call_site, call_stub, detour, near_data, patch, replace};
-pub use prepare::{PrepareError, PreparedImage, prepare};
+pub use prepare::{PrepareError, PreparedImage, prepare, prepare_owned};
 pub use relocate::{MoveError, Moved, function_ends, move_data};
 pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};
 pub use hooks::{watchdog_heartbeat, watchdog_quit_flag};

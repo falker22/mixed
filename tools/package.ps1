@@ -82,7 +82,8 @@ Optional. Clancy Launcher.exe (in the folder above) puts them here: it
 downloads them from AMD's GitHub and checks their SHA-256 and AMD's signature. By hand,
 for FSR as anti-aliasing: amd_fidelityfx_loader_dx12.dll and
 amd_fidelityfx_upscaler_dx12.dll (and amd_fidelityfx_framegeneration_dx12.dll
-for its frame generation) from AMD's FidelityFX SDK, folder
+for its frame generation, amd_fidelityfx_denoiser_dx12.dll for Ray Regeneration)
+from AMD's FidelityFX SDK, folder
 Kits\FidelityFX\signedbin (https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK).
 Without them the game's own anti-aliasing is used.
 '@

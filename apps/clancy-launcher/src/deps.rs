@@ -4,7 +4,7 @@
 //!
 //! - `bin\D3D12\`: `D3D12Core.dll`, `d3d12SDKLayers.dll`, Microsoft's DirectX 12 Agility SDK
 //!   1.620.2 (the `Microsoft.Direct3D.D3D12` package on nuget.org);
-//! - `bin\fsr\`: AMD FidelityFX SDK v2.4.0's loader, upscaler and frame generation (AMD's
+//! - `bin\fsr\`: AMD FidelityFX SDK v2.4.0's loader, upscaler, frame generation and denoiser (AMD's
 //!   GitHub, `signedbin`);
 //! - `bin\dlss\`: NVIDIA DLSS v310.9.16 (NVIDIA's GitHub), on a PC with an NVIDIA card;
 //! - `bin\dlss-<version>\`: an older DLSS upscaler of [`DLSS_OLDER`], when the Graphics page
@@ -28,10 +28,12 @@ const AGILITY_FILES: [(&str, &str); 2] = [
     ("d3d12SDKLayers.dll", "3140822F550003D322B0A0681E0C40AF7364C561296A1D7EEB96B3258C9CD32D"),
 ];
 const FSR_BASE: &str = "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/";
-const FSR_FILES: [(&str, &str); 3] = [
+/// Mixed: the denoiser too (FSR Ray Regeneration, RDNA 4), from the same signed folder.
+const FSR_FILES: [(&str, &str); 4] = [
     ("amd_fidelityfx_loader_dx12.dll", "E2191D3C0828BE45EB8AFFD4E3EC0378F2293ADC345B772A7170EDCF3B021ECB"),
     ("amd_fidelityfx_upscaler_dx12.dll", "AAD4FCCCCB29084A655F9A4F9F613BD22C8C03FB4A0F8840148CC6543B4CCACE"),
     ("amd_fidelityfx_framegeneration_dx12.dll", "E6843252F58B0341A0D80F6A20BC0D840643EE95BC48C22CAC08745344577BB6"),
+    ("amd_fidelityfx_denoiser_dx12.dll", "4CA5182D5C8A855441E0C82673716E4776F9AFCFADFDB4225D2FC6113B0F853C"),
 ];
 /// The DLSS fetched by default, and the older upscalers that can be picked in its place (the
 /// SHA-256 of each `nvngx_dlss.dll`, all signed by NVIDIA): 310.5.3, the first of the second

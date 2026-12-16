@@ -182,6 +182,76 @@ fn code_name(code: u32) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// The dispatch (step 3): the descriptions of `ffx_denoiser.h` (FidelityFX SDK, Kits/FidelityFX/
+// denoisers/include), for when the title's reflection signal is known (step 2). Inputs it takes:
+// signed linear depth (R); motion vectors (RG: previous UV - current UV, B: linear depth delta);
+// normals (RG octahedral, B linear roughness, A material type); specular albedo (sqrt-encoded
+// unless `DISPATCH_NON_ENCODED_ALBEDO`); the signal (RGB radiance, A ray hit distance) and its
+// output; the row-major view and unjittered projection matrices, jitter in pixels, the camera's
+// move since the last frame, the render size and a frame index that goes up by one.
+
+/// `FFX_API_DISPATCH_DESC_TYPE_DENOISER` and `..._INDIRECT_SPECULAR`.
+pub const DISPATCH_DENOISER: u64 = 0x0005_0041;
+pub const DISPATCH_INDIRECT_SPECULAR: u64 = 0x0005_0048;
+/// `FfxApiDispatchDenoiserFlags`.
+pub const DISPATCH_RESET: u32 = 1 << 0;
+pub const DISPATCH_NON_ENCODED_ALBEDO: u32 = 1 << 1;
+
+/// `FfxApiMatrix4x4`: four rows of four floats, row vectors (`v' = vM`).
+pub type Matrix = [[f32; 4]; 4];
+
+/// `ffxDispatchDescDenoiser`.
+#[repr(C)]
+#[allow(dead_code)]
+pub(crate) struct DispatchDenoiser {
+    pub header: Header,
+    pub command_list: *mut c_void,
+    pub linear_depth: ffx::Resource,
+    pub motion_vectors: ffx::Resource,
+    pub normals: ffx::Resource,
+    pub specular_albedo: ffx::Resource,
+    pub diffuse_albedo: ffx::Resource,
+    pub motion_vector_scale: [f32; 3],
+    pub jitter: [f32; 2],
+    pub camera_delta: [f32; 3],
+    pub view: Matrix,
+    pub projection: Matrix,
+    pub depth_bounds: [f32; 2],
+    pub render_size: [u32; 2],
+    pub frame_index: u32,
+    pub flags: u32,
+}
+
+/// `FfxApiDenoiserSignal`.
+#[repr(C)]
+#[allow(dead_code)]
+pub(crate) struct Signal {
+    pub input: ffx::Resource,
+    pub output: ffx::Resource,
+    pub checkerboard_origin: u32,
+}
+
+/// `ffxDispatchDescDenoiserIndirectSpecular`: chained after [`DispatchDenoiser`].
+#[repr(C)]
+#[allow(dead_code)]
+pub(crate) struct DispatchIndirectSpecular {
+    pub header: Header,
+    pub signal: Signal,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<ffx::Resource>() == 48);
+    assert!(std::mem::offset_of!(DispatchDenoiser, linear_depth) == 24);
+    assert!(std::mem::offset_of!(DispatchDenoiser, motion_vector_scale) == 264);
+    assert!(std::mem::offset_of!(DispatchDenoiser, view) == 296);
+    assert!(std::mem::offset_of!(DispatchDenoiser, depth_bounds) == 424);
+    assert!(std::mem::offset_of!(DispatchDenoiser, frame_index) == 440);
+    assert!(std::mem::size_of::<DispatchDenoiser>() == 448);
+    assert!(std::mem::size_of::<Signal>() == 104);
+    assert!(std::mem::size_of::<DispatchIndirectSpecular>() == 120);
+};
+
+// ---------------------------------------------------------------------------
 // Finding the title's reflection chain (step 2)
 
 /// A texture a dispatch names in a table: the table's root slot, the entry's dword in it, and

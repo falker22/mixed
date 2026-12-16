@@ -41,6 +41,9 @@ impl App {
         self.toggle_card(ui, "mx_cpu_tuned", "mx_cpu_tuned", "mx_cpu_tuned_note", true);
         self.toggle_card(ui, "mx_geometry_whole", "mx_geometry_whole", "mx_geometry_whole_note", true);
         self.toggle_card(ui, "mx_sendprep", "mx_sendprep", "mx_sendprep_note", true);
+        self.toggle_card(ui, "mx_card_slabs", "mx_card_slabs", "mx_card_slabs_note", true);
+        self.toggle_card(ui, "mx_defer", "mx_defer", "mx_defer_note", true);
+        self.toggle_card(ui, "mx_defer_boost", "mx_defer_boost", "mx_defer_boost_note", true);
         self.toggle_card(ui, "mx_prio_cap", "mx_prio_cap", "mx_prio_cap_note", true);
         self.toggle_card(ui, "mx_root_amd", "mx_root_amd", "mx_root_amd_note", true);
         self.toggle_card(ui, "mx_root_static", "mx_root_static", "mx_root_static_note", true);

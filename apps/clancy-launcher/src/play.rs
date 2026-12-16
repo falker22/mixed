@@ -862,6 +862,9 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     }
     for (key, var, value) in [
         ("mx_sendprep", "CLANCY_SENDPREP", "1"),
+        ("mx_card_slabs", "CLANCY_POOL_CARD_CONSTANTS", "1"),
+        ("mx_defer", "CLANCY_DEFER_LISTS", "1"),
+        ("mx_defer_boost", "CLANCY_DEFER_BOOST", "highest"),
         ("mx_root_static", "CLANCY_ROOT_STATIC_META", "1"),
         ("mx_texheap", "CLANCY_TEXHEAP_COMPACT", "1"),
         ("mx_rt_compact", "CLANCY_RT_COMPACT_PREBUILT", "1"),

@@ -833,13 +833,33 @@ impl Core {
     }
 }
 
-/// Sets the calling worker's priority above normal (`up`) or back to
+/// Mixed (from VIctory Bogdy's `BOGDY_THIN_BOOST`): the priority a worker takes while a
+/// submission waits for it. `CLANCY_DEFER_BOOST=highest` (+2: it goes before the title's own
+/// threads, only while a submission waits); otherwise above normal (+1), as Clancy has it.
+fn boost_level_for(asked: Option<&str>) -> i32 {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
+    match asked.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("highest" | "high" | "2") => THREAD_PRIORITY_HIGHEST,
+        _ => THREAD_PRIORITY_ABOVE_NORMAL,
+    }
+}
+
+fn boost_level() -> i32 {
+    static LEVEL: OnceLock<i32> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let level = boost_level_for(std::env::var("CLANCY_DEFER_BOOST").ok().as_deref());
+        if level != windows_sys::Win32::System::Threading::THREAD_PRIORITY_ABOVE_NORMAL {
+            tracing::info!(level, "command lists: translation workers go highest while a submission waits (CLANCY_DEFER_BOOST)");
+        }
+        level
+    })
+}
+
+/// Sets the calling worker's priority to the boost (`up`, [`boost_level`]) or back to
 /// normal; whether it was set.
 fn raise(up: bool) -> bool {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL,
-    };
-    let priority = if up { THREAD_PRIORITY_ABOVE_NORMAL } else { THREAD_PRIORITY_NORMAL };
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_NORMAL};
+    let priority = if up { boost_level() } else { THREAD_PRIORITY_NORMAL };
     // SAFETY: the calling thread's pseudo handle.
     unsafe { SetThreadPriority(GetCurrentThread(), priority) != 0 }
 }
@@ -918,3 +938,15 @@ impl Pool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod boost_tests {
+    #[test]
+    fn the_boost_is_above_normal_unless_highest_is_asked() {
+        use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
+        assert_eq!(super::boost_level_for(None), THREAD_PRIORITY_ABOVE_NORMAL);
+        assert_eq!(super::boost_level_for(Some("x")), THREAD_PRIORITY_ABOVE_NORMAL);
+        assert_eq!(super::boost_level_for(Some(" Highest ")), THREAD_PRIORITY_HIGHEST);
+        assert_eq!(super::boost_level_for(Some("2")), THREAD_PRIORITY_HIGHEST);
+    }
+}

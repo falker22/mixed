@@ -846,6 +846,10 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if !s.on("mx_geometry_whole") {
         set(&mut e, "CLANCY_GEOMETRY_WHOLE", "0".into());
     }
+    if s.on("mx_measure") {
+        set(&mut e, "CLANCY_CARD_TIMES", "1".into());
+        set(&mut e, "CLANCY_SUBMIT_TIMES", "1".into());
+    }
     if !s.on("mx_bcpack_fast") {
         set(&mut e, "CLANCY_BCPACK_FAST", "0".into());
     }

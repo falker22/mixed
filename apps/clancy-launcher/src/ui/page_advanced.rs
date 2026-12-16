@@ -44,6 +44,7 @@ impl App {
         self.toggle_card(ui, "mx_card_slabs", "mx_card_slabs", "mx_card_slabs_note", true);
         self.toggle_card(ui, "mx_defer", "mx_defer", "mx_defer_note", true);
         self.toggle_card(ui, "mx_defer_boost", "mx_defer_boost", "mx_defer_boost_note", true);
+        self.toggle_card(ui, "mx_rayregen", "mx_rayregen", "mx_rayregen_note", true);
         self.toggle_card(ui, "mx_prio_cap", "mx_prio_cap", "mx_prio_cap_note", true);
         self.toggle_card(ui, "mx_root_amd", "mx_root_amd", "mx_root_amd_note", true);
         self.toggle_card(ui, "mx_root_static", "mx_root_static", "mx_root_static_note", true);

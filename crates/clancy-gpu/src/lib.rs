@@ -96,6 +96,7 @@ pub mod dof;
 pub mod mfg;
 pub mod slfg;
 pub mod ffx;
+pub mod rayregen;
 pub mod fsr;
 mod fsrfg;
 mod xefg;

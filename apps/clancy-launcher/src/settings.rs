@@ -67,6 +67,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("mx_card_slabs", "off"),
     ("mx_defer", "off"),
     ("mx_defer_boost", "off"),
+    ("mx_rayregen", "off"),
     ("mx_prio_cap", "on"),
     ("mx_root_amd", "on"),
     ("mx_root_static", "off"),

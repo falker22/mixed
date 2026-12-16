@@ -631,6 +631,14 @@ fn dlss(hash: &str, image: &clancy_loader::LoadedImage) -> Result<()> {
             }
         }
     }
+    // Mixed: FSR Ray Regeneration, whether this device runs AMD's denoiser (RDNA 4 and later).
+    // Asked for only (`CLANCY_RAYREGEN=1`).
+    if clancy_hle::rayregen::asked() {
+        match clancy_hle::rayregen::prepare() {
+            Ok(line) => println!("dlss           FSR Ray Regeneration: {line}"),
+            Err(why) => println!("dlss           FSR Ray Regeneration not there: {why}"),
+        }
+    }
     if !ready {
         not_used("neither DLSS, FSR nor DittoSR is there");
         // #4191: frame generation goes by the layer's upscaler, and the menu

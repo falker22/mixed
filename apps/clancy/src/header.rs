@@ -165,8 +165,13 @@ pub fn print(options: &str) {
         .collect();
     let system = system();
     clancy_core::runinfo::set("clancy", format!("build {} ({}), commit {}", build_name(), flavor(build_name()), commit()));
+    // Mixed ships clancy-avx2.exe beside clancy.exe: the exe line names the one that runs
+    let name = exe.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
     for line in lines(build_name(), commit(), exe.as_deref().and_then(hash_file), &system, options, &env) {
-        println!("{line}");
+        match &name {
+            Some(n) if n != "clancy.exe" && line.starts_with("exe ") => println!("{}", line.replacen("clancy.exe", n, 1)),
+            _ => println!("{line}"),
+        }
     }
 }
 

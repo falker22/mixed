@@ -190,6 +190,22 @@ mod tests {
         }
     }
 
+    /// Mixed: the small panel in the strip's look, without frame generation and with it, at
+    /// 2560x1440, written to `target/perf-strip-small-preview*.png`.
+    #[test]
+    #[ignore = "writes pictures to look at"]
+    fn perf_strip_small_preview() {
+        let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        for (generation, name) in [(false, "perf-strip-small-preview.png"), (true, "perf-strip-small-preview-fg.png")] {
+            let (w, h) = (2560u32, 1440u32);
+            let card = super::super::strip::paint_small(&sample(generation), h, &mut 0.0);
+            let px = super::super::over_a_scene(w, h, &card);
+            let raw: Vec<u8> = px.iter().flatten().copied().collect();
+            std::fs::create_dir_all(&target).expect("target folder");
+            std::fs::write(target.join(name), crate::capture::png_rgb(w, h, &raw)).expect("written");
+        }
+    }
+
     /// Hidden, the detail takes its room with it: the card is narrower and shorter.
     #[test]
     fn the_detail_hidden_makes_the_card_smaller() {

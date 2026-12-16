@@ -1131,8 +1131,11 @@ mod copy {
         }
         let at = match place {
             Place::Corner => {
-                // A picture as wide as the output (the Mixed strip) sits on the edge itself.
-                let margin = if f.Width == width { 0 } else { (14 * height).div_ceil(941) };
+                // A picture as wide as the output (the Mixed strip) sits on the edge itself, and
+                // so does the small panel in the strip's look, in its corner.
+                let flush = f.Width == width
+                    || (super::painted::strip_layout() && super::perf::size() == super::perf::Size::Small && !super::perf::classic());
+                let margin = if flush { 0 } else { (14 * height).div_ceil(941) };
                 super::panels::place((f.Width, f.Height), (width, height), margin)
             }
             _ => ((width - f.Width) / 2, (height - f.Height) / 2),

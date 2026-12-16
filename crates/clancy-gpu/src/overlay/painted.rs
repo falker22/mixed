@@ -194,7 +194,7 @@ impl Recorder {
 }
 
 /// Whether the figures show as the Mixed strip (the default) rather than the card.
-fn strip_layout() -> bool {
+pub(super) fn strip_layout() -> bool {
     !matches!(std::env::var("CLANCY_PERF_LAYOUT").as_deref(), Ok("card"))
 }
 
@@ -229,7 +229,13 @@ fn paint_loop(from: Receiver<Snapshot>) {
         if RECORDER.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             continue;
         }
-        let canvas = small::paint(&s, s.height, &mut widest);
+        // Mixed: in the strip's look against the corner, unless CLANCY_PERF_LAYOUT=card.
+        let canvas = if strip_layout() {
+            let detail = super::panels::shows(super::panels::Part::SmallDetail);
+            strip::paint_small(&s, s.height, &mut widest[usize::from(detail)])
+        } else {
+            small::paint(&s, s.height, &mut widest)
+        };
         let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
         // Under the record's lock, which a change of size takes: a picture made as the panel is
         // hidden is not shown after.
@@ -335,7 +341,9 @@ fn over_a_scene(w: u32, h: u32, card: &canvas::Canvas) -> Vec<[u8; 3]> {
         })
         .collect();
     let shown = straight(&card.px);
-    let (x0, y0) = super::panels::place((card.w, card.h), (w, h), (14 * h).div_ceil(941));
+    // (Mixed: the strip's look sits on the corner itself, as in the game.)
+    let margin = if strip_layout() { 0 } else { (14 * h).div_ceil(941) };
+    let (x0, y0) = super::panels::place((card.w, card.h), (w, h), margin);
     for y in 0..card.h.min(h - y0) {
         for x in 0..card.w.min(w - x0) {
             let [r, g, b, a] = shown[(y * card.w + x) as usize];

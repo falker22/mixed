@@ -1179,6 +1179,8 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             _ => None,
         }),
         ("panel_color", "CLANCY_PANEL_COLOR", |v| match v {
+            // (Mixed: the launcher's purple is the default now; black is one to pick.)
+            "black" => Some("black"),
             "plum" => Some("plum"),
             "graphite" => Some("graphite"),
             "navy" => Some("navy"),

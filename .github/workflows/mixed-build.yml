@@ -60,7 +60,7 @@ jobs:
           Copy-Item target-v3\release\clancy.exe out\Mixed\bin\clancy-avx2.exe
           Get-ChildItem out\Mixed -Recurse -File | Measure-Object | Select-Object -ExpandProperty Count
           (Get-FileHash out\Mixed\bin\clancy.exe -Algorithm SHA256).Hash | Out-File out\Mixed\clancy.exe.sha256 -Encoding ascii
-          (Get-FileHash 'out\Mixed\Clancy Launcher.exe' -Algorithm SHA256).Hash | Out-File out\Mixed\launcher.exe.sha256 -Encoding ascii
+          (Get-FileHash 'out\Mixed\Mixed Launcher.exe' -Algorithm SHA256).Hash | Out-File out\Mixed\launcher.exe.sha256 -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: mixed-clancy-${{ inputs.variant || 'teste' }}

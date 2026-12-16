@@ -197,3 +197,80 @@ pub(super) fn paint(f: &Figures, (width, height): (u32, u32), small: bool) -> Ca
     super::shade(&mut c.px, w, |_, _| ground);
     c
 }
+
+/// Mixed: the small panel in the strip's look, as wide as its figures and against the corner:
+/// the name, the frame rate (with frame generation the rate shown) and, unless the detail is
+/// hidden, the frame time, the 1 % low and a short line of the last frames' times. `widest` keeps
+/// it from narrowing while it shows.
+pub(super) fn paint_small(s: &super::paint::Snapshot, height: u32, widest: &mut f32) -> Canvas {
+    let k = super::small::scale(height) * panels::scale();
+    let detail = panels::shows(panels::Part::SmallDetail);
+    let fig = |t: String| (t, FIG, WHITE);
+    let unit = |t: &str| (t.to_owned(), UNIT, LABEL);
+    let mut pieces = Vec::new();
+    let mut rate = vec![fig(format!("{:.0}", s.fps))];
+    if s.generation.0 > 1 {
+        rate.extend([unit("\u{2192}"), (format!("{:.0}", s.screen_fps), FIG, super::medium::GREEN), unit("na tela")]);
+    }
+    pieces.push(Piece { key: "FPS", bits: rate });
+    if detail {
+        let ms = s.frame_ms;
+        pieces.push(Piece { key: "MS", bits: vec![fig(if ms < 99.95 { format!("{ms:.1}") } else { format!("{ms:.0}") })] });
+        let low = if s.counted { format!("{:.0}", s.low1_fps) } else { "\u{2014}".to_owned() };
+        pieces.push(Piece { key: "1%", bits: vec![fig(low)] });
+    }
+
+    let pad = 12.0 * k;
+    let gap = 16.0 * k;
+    let graph_w = if detail { 84.0 * k } else { 0.0 };
+    let width_of = |p: &Piece| {
+        super::canvas::measure(KEY.at(k), p.key) + 6.0 * k + p.bits.iter().map(|(t, ty, _)| super::canvas::measure(ty.at(k), t) + 4.0 * k).sum::<f32>()
+    };
+    let brand_w: f32 = "MIXED".chars().map(|ch| super::canvas::measure(BRAND.at(k), &ch.to_string())).sum();
+    let need = pad + brand_w + pieces.iter().map(|p| gap + width_of(p)).sum::<f32>() + if graph_w > 0.0 { gap + graph_w } else { 0.0 } + pad;
+    let need = need.max(*widest);
+    *widest = need;
+    let (w, h) = (need.ceil() as u32, (H * k).ceil() as u32);
+    let mut c = Canvas::new(w, h);
+    let (right_side, bottom) = panels::sides();
+    let base = BASE * k;
+
+    let mut x = pad;
+    for (i, ch) in "MIXED".chars().enumerate() {
+        x += c.write(x, base, BRAND.at(k), mix(PINK, ORANGE, i as f32 / 4.0), 1.0, Align::Left, &ch.to_string());
+    }
+    for p in &pieces {
+        // A thin divider in the middle of the gap.
+        let dx = (x + gap / 2.0).round() as i32;
+        for y in (h as f32 * 0.3) as i32..(h as f32 * 0.72) as i32 {
+            c.put(dx, y, WHITE, 0.14);
+        }
+        x += gap;
+        x += c.write(x, base, KEY.at(k), LABEL, 0.9, Align::Left, p.key) + 6.0 * k;
+        for (t, ty, col) in &p.bits {
+            x += c.write(x, base, ty.at(k), *col, 1.0, Align::Left, t) + 4.0 * k;
+        }
+    }
+    if graph_w > 0.0 && !s.times.is_empty() {
+        let rect = (w as f32 - pad - graph_w, 5.0 * k, graph_w, h as f32 - 10.0 * k);
+        super::medium::plot(&mut c, rect, 3.0 * k, k, &s.times, super::small::FRAMES, (1.2 * k).max(1.0), false);
+    }
+
+    // The edges toward the game, as the strip's: a fine pink to orange line below (above, in a
+    // bottom corner) and along the side away from the screen's edge.
+    let edge = if bottom { 0 } else { h as i32 - 1 };
+    for xx in 0..w as i32 {
+        let col = mix(PINK, ORANGE, xx as f32 / w.max(2) as f32);
+        c.put(xx, edge, col, 0.85);
+        c.put(xx, if bottom { edge + 1 } else { edge - 1 }, col, 0.35);
+    }
+    let side = if right_side { 0 } else { w as i32 - 1 };
+    for yy in 0..h as i32 {
+        c.put(side, yy, ORANGE, 0.85);
+        c.put(if right_side { side + 1 } else { side - 1 }, yy, ORANGE, 0.35);
+    }
+
+    let ground = 0.3 + 0.35 * panels::opacity();
+    super::shade(&mut c.px, w, |_, _| ground);
+    c
+}

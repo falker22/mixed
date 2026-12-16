@@ -5805,6 +5805,9 @@ impl State {
     /// specular hit-distance texture and fallback camera view constants for
     /// DLSS Ray Reconstruction. Zero-cost fast return when tracking is off.
     fn observe_rr_dispatch(&self, p: &HostPipeline) {
+        if crate::rayregen::following() {
+            self.rayregen_chain(p);
+        }
         if crate::whereabouts::due() && p.stages.iter().any(|s| s.shader.hash == "71883e40620a567a") {
             let words = self.probe_view_words(true, 1, 152, 0, 120);
             crate::whereabouts::note(&words);
@@ -5829,6 +5832,28 @@ impl State {
             if !words.is_empty() {
                 crate::gbuffer::note_view(&words);
             }
+        }
+    }
+
+    /// Mixed: for FSR Ray Regeneration's step 2 (`crate::rayregen::note_dispatch`), what each
+    /// stage of a compute dispatch traces, writes and reads through its tables.
+    fn rayregen_chain(&self, p: &HostPipeline) {
+        for stage in &p.stages {
+            let traces = stage.walks_listed
+                || stage.heap_structures
+                || stage.root_srvs.iter().any(|&(slot, _)| clancy_shader::emit::sites::is_rtas_slot(slot));
+            let (mut writes, mut reads) = (Vec::new(), Vec::new());
+            for u in stage.translated().used.iter().filter(|u| u.root == RootType::Table) {
+                let into = match u.kind {
+                    ResourceType::Uav => &mut writes,
+                    ResourceType::Srv => &mut reads,
+                    _ => continue,
+                };
+                if let Some(r) = self.resolve_table_resource(true, u.slot, u.table_offset_dwords) {
+                    into.push((u.slot, u.table_offset_dwords, r));
+                }
+            }
+            crate::rayregen::note_dispatch(&stage.shader.hash, traces, &writes, &reads);
         }
     }
 

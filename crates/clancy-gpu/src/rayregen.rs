@@ -181,6 +181,115 @@ fn code_name(code: u32) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Finding the title's reflection chain (step 2)
+
+/// A texture a dispatch names in a table: the table's root slot, the entry's dword in it, and
+/// the title resource.
+pub(crate) type Named = (u8, u32, usize);
+
+/// How deep the chain from the tracing programs is followed: what they write (1), what reads
+/// that and writes (2), and so on.
+const DEPTH: u8 = 4;
+/// Lines said at most, in all.
+const MOST_LINES: u32 = 80;
+/// Frames the chain is followed for once the first tracing dispatch is seen.
+const FRAMES: u64 = 4;
+
+#[derive(Default)]
+struct Chain {
+    /// The frame the first tracing dispatch was seen in (0: none yet).
+    began: u64,
+    /// Textures in the chain: the title resource, its depth and the program that wrote it.
+    textures: std::collections::HashMap<usize, (u8, String)>,
+    /// Programs already said.
+    said: std::collections::HashSet<String>,
+    lines: u32,
+    /// Dispatches seen in the frame (`frame`, count) for each line's place in it.
+    frame: u64,
+    order: u32,
+}
+
+static CHAIN: std::sync::Mutex<Option<Chain>> = std::sync::Mutex::new(None);
+/// The chain was said: dispatches are no longer looked at.
+static FOLLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether dispatches are still looked at for the chain ([`note_dispatch`]).
+pub(crate) fn following() -> bool {
+    asked() && !FOLLOWED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A texture as the log names it: its address, DXGI format number, size, levels and layers;
+/// `buffer` for one that is not a texture.
+fn describe(resource: usize) -> String {
+    match crate::resource::host_resource(resource as crate::object::This) {
+        Some(r) => {
+            // SAFETY: a live host resource the title's resource table holds.
+            let d = unsafe { r.GetDesc() };
+            if d.Dimension == windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_BUFFER {
+                format!("{resource:#x} buffer {} bytes", d.Width)
+            } else {
+                format!("{resource:#x} fmt {} {}x{} mips {} layers {}", d.Format.0, d.Width, d.Height, d.MipLevels, d.DepthOrArraySize)
+            }
+        }
+        None => format!("{resource:#x} (no host copy)"),
+    }
+}
+
+fn list(named: &[Named]) -> String {
+    let all: Vec<String> = named.iter().map(|&(slot, at, r)| format!("t{slot}+{at}: {}", describe(r))).collect();
+    if all.is_empty() { "none".to_owned() } else { all.join("; ") }
+}
+
+/// A compute dispatch of program `hash` (with [`asked`] on): `traces` when it walks ray
+/// tracing structures; `writes`/`reads` the textures its tables name as unordered and shader
+/// views. Says, once per program, each tracing program's textures and every program that reads
+/// a texture of the chain from them, `DEPTH` steps deep, for a few frames: where the title's
+/// reflections are made, filtered and composed, to find the signal Ray Regeneration takes.
+pub(crate) fn note_dispatch(hash: &str, traces: bool, writes: &[Named], reads: &[Named]) {
+    let frame = crate::queue::presented().saturating_add(1);
+    let mut guard = CHAIN.lock().unwrap_or_else(|e| e.into_inner());
+    let chain = guard.get_or_insert_with(Chain::default);
+    if chain.lines >= MOST_LINES || (chain.began != 0 && frame > chain.began + FRAMES) {
+        if !FOLLOWED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::info!(programs = chain.said.len(), textures = chain.textures.len(), "FSR Ray Regeneration chain: done");
+        }
+        return;
+    }
+    if chain.frame != frame {
+        (chain.frame, chain.order) = (frame, 0);
+    }
+    chain.order += 1;
+    let from = reads.iter().filter_map(|&(_, _, r)| chain.textures.get(&r).map(|(d, by)| (*d, by.clone()))).min_by_key(|(d, _)| *d);
+    let depth = if traces {
+        if chain.began == 0 {
+            chain.began = frame;
+            tracing::info!("FSR Ray Regeneration: following the title's ray-traced chain for {FRAMES} frames (CLANCY_RAYREGEN)");
+        }
+        1
+    } else {
+        match &from {
+            Some((d, _)) if *d < DEPTH => d + 1,
+            _ => return,
+        }
+    };
+    for &(_, _, r) in writes {
+        chain.textures.entry(r).or_insert((depth, hash.to_owned()));
+    }
+    if !chain.said.insert(hash.to_owned()) {
+        return;
+    }
+    chain.lines += 1;
+    let after = from.map_or(String::new(), |(d, by)| format!(" after {by} (step {d})"));
+    tracing::info!(
+        "FSR Ray Regeneration chain: step {depth} program {hash}{} (frame {frame}, dispatch {} of it){after}; writes {}; reads {}",
+        if traces { " traces rays" } else { "" },
+        chain.order,
+        list(writes),
+        list(reads),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

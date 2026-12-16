@@ -91,7 +91,7 @@ impl App {
         let version = Rect::from_min_size(pos2(rect.left() + 16.0, rect.bottom() - 70.0), vec2(rect.width() - 32.0, 48.0));
         ui.painter().rect_filled(version, 10, c::CARD);
         paint_text(ui, pos2(version.left() + 16.0, version.center().y), Align2::LEFT_CENTER, &format!("v{}", self.root.version), strong(), c::TEXT);
-        paint_text(ui, pos2(version.right() - 14.0, version.center().y), Align2::RIGHT_CENTER, "Clancy", small(), c::SUB);
+        paint_text(ui, pos2(version.right() - 14.0, version.center().y), Align2::RIGHT_CENTER, "Mixed", small(), c::SUB);
     }
     pub(super) fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, nav_w: f32) {
         let rect = ui.max_rect();

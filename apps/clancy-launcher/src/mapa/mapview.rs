@@ -576,11 +576,14 @@ impl Hub {
                     .fill(Color32::from_rgb(20, 12, 34))
                     .inner_margin(egui::Margin { left: 14, right: 12, top: 12, bottom: 10 })
                     .show(ui, |ui| {
-                        ui.set_width((sidebar - 26.0).max(160.0));
-                        ui.set_height((height - 22.0).max(1.0));
-                        egui::ScrollArea::vertical().id_salt("filtros-mapa").auto_shrink([false, false]).show(ui, |ui| {
-                            ui.set_width((ui.available_width() - 8.0).max(1.0));
-                            self.side_panel(ui);
+                        // The frame sits in a horizontal row: its contents go top to bottom.
+                        ui.vertical(|ui| {
+                            ui.set_width((sidebar - 26.0).max(160.0));
+                            ui.set_height((height - 22.0).max(1.0));
+                            egui::ScrollArea::vertical().id_salt("filtros-mapa").auto_shrink([false, false]).show(ui, |ui| {
+                                ui.set_width((ui.available_width() - 8.0).max(1.0));
+                                self.side_panel(ui);
+                            });
                         });
                     });
             }

@@ -442,13 +442,13 @@ impl Card<'_> {
     /// and the processor and the card at the right (under it where the line has not the room).
     fn brand(&mut self, machine: &str) {
         let (left, right) = (self.left, self.right);
-        let name = self.wide(BRAND, "CLANCY");
+        let name = self.wide(BRAND, "MIXED");
         let version = self.wide(SMALL, env!("CARGO_PKG_VERSION"));
         let own = name + 5.0 + version;
         let hw = self.wide(SMALL, machine);
         self.need = self.need.max(own).max(hw);
         let baseline = self.y + 10.0;
-        self.write(left, baseline, BRAND, ACCENT, 1.0, Align::Left, "CLANCY");
+        self.write(left, baseline, BRAND, ACCENT, 1.0, Align::Left, "MIXED");
         self.write(left + name + 5.0, baseline, SMALL, LABEL, 1.0, Align::Left, env!("CARGO_PKG_VERSION"));
         if machine.is_empty() {
             self.y += 15.0;

@@ -173,7 +173,8 @@ impl Hub {
             });
             if let Some(a) = &last {
                 let accent = rarity_color(a.rarity);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                // A fixed height, or the card fills the whole page and the list goes off it.
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 76.0), egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     egui::Frame::new()
                         .fill(Color32::from_rgb(24, 13, 38))
                         .stroke(Stroke::new(1.5, accent.gamma_multiply(0.85)))

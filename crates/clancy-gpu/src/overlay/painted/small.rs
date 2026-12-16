@@ -77,7 +77,7 @@ fn card(s: &Snapshot, k: f32, detail: bool, widest: &mut f32) -> Canvas {
     let low_label = clancy_core::i18n::text("perf.1pct_low");
 
     // What each part needs of width.
-    let name_w = wide(BRAND, "CLANCY");
+    let name_w = wide(BRAND, "MIXED");
     let brand_w = name_w + 5.0 + wide(BUILD, VERSION);
     let rate_w = wide(RATE, &rate);
     let unit_w = wide(RATE_UNIT, "FPS");
@@ -101,7 +101,7 @@ fn card(s: &Snapshot, k: f32, detail: bool, widest: &mut f32) -> Canvas {
 
     // The build, so a screenshot of the panel says which version a player runs.
     let baseline = PAD_TOP + BRAND_BASE;
-    write(&mut c, left, baseline, BRAND, ACCENT, Align::Left, "CLANCY");
+    write(&mut c, left, baseline, BRAND, ACCENT, Align::Left, "MIXED");
     write(&mut c, left + name_w + 5.0, baseline, BUILD, LABEL, Align::Left, VERSION);
 
     // The rate, its unit in Clancy's red, and with frame generation the rate shown.

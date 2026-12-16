@@ -12,11 +12,13 @@ use eframe::egui;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::mapa::atlas::{self, Asset, Atlas, Loc};
+use crate::mapa::icons;
 use crate::mapa::map::{self, Map, Point, When};
 use crate::mapa::Hub;
 
 /// The sea of the project's day tiles.
 const WATER: Color32 = Color32::from_rgb(1, 90, 144);
+const WATER_NIGHT: Color32 = Color32::from_rgb(14, 19, 34);
 /// The land's bounds in map units, for the first view.
 const LAND: Rect = Rect { min: pos2(170.0, 210.0), max: pos2(640.0, 780.0) };
 /// The closest zoom: past the sharpest tiles' own size (32 px a unit) only a little.
@@ -51,6 +53,7 @@ pub struct State {
     scale: f32,
     fit: f32,
     selected: Option<Sel>,
+    pinned_route: Option<Sel>,
     adding: bool,
     new_category: String,
     hide_taken: bool,
@@ -113,6 +116,7 @@ impl Default for State {
             scale: 0.0,
             fit: 1.0,
             selected: None,
+            pinned_route: None,
             adding: false,
             new_category: String::new(),
             hide_taken: false,
@@ -523,7 +527,7 @@ impl Hub {
     fn loc_shown(&self, a: &Atlas, l: &Loc) -> bool {
         let m = &self.mapv.map;
         !m.hidden.contains(&l.kind)
-            && !(self.mapv.hide_taken && m.taken.contains(&l.id))
+            && !(m.hide_taken && m.taken.contains(&l.id))
             && !(m.standard && l.ultimate)
             && !m.wrong.contains(&l.id)
             && !(m.only_checked && l.community)
@@ -534,7 +538,7 @@ impl Hub {
         let m = &self.mapv.map;
         let when = p.when(m.chapter);
         !m.hidden.contains(&format!("meus:{}", p.category))
-            && !(self.mapv.hide_taken && m.taken.contains(&p.id))
+            && !(m.hide_taken && m.taken.contains(&p.id))
             && !(self.mapv.only_last_chance && when != When::LastChance)
             && !(self.mapv.hide_later && when == When::Later)
             // Chapters are left out for now: nothing sets these filters.
@@ -553,91 +557,32 @@ impl Hub {
         }
         self.live_rises();
 
-        ui.horizontal_wrapped(|ui| {
-            let fold = if self.mapv.panel_hidden { tr!("☰ Filtros", "☰ Filters") } else { tr!("◀ Esconder filtros", "◀ Hide filters") };
-            if ui.button(fold).clicked() {
-                self.mapv.panel_hidden = !self.mapv.panel_hidden;
-            }
-            ui.separator();
-            match (&self.mapv.atlas, &self.mapv.data) {
-                (_, Some(_)) => {
-                    ui.spinner();
-                    ui.label(tr!("Baixando os pontos do Open GTA 6 Map…", "Downloading the Open GTA 6 Map points…"));
-                }
-                (Some(a), None) => {
-                    ui.strong(trf!("{} locais", "{} places", a.locs.len()));
-                }
-                (None, None) => {}
-            }
-            ui.menu_button(tr!("⚙ Opções", "⚙ Options"), |ui| {
-            let mut changed = false;
-            changed |= ui.checkbox(&mut self.mapv.map.only_checked, tr!("Só pontos confirmados", "Only confirmed points")).changed();
-            changed |= ui.checkbox(&mut self.mapv.map.balloons, tr!("Ícones em balão (com ponta)", "Balloon icons (with a tail)")).changed();
-            changed |= ui.checkbox(&mut self.mapv.map.standard, tr!("Tenho a edição padrão (esconder Ultimate)", "I have the standard edition (hide Ultimate)")).changed();
-            let mut popup = !self.mapv.map.no_popup;
-            if ui.checkbox(&mut popup, tr!("Avisar por cima do jogo quando estiver num item", "Tell me over the game when I am at an item"))
-                .on_hover_text(tr!("Com o launcher minimizado ou atrás do jogo, abre um aviso pequeno no canto de cima, à direita", "With the launcher minimized or behind the game, a small window opens at the top right"))
-                .changed()
-            {
-                self.mapv.map.no_popup = !popup;
-                changed = true;
-            }
-            if !self.mapv.map.wrong.is_empty() && ui.button(trf!("Mostrar de novo os {} que não tinham nada", "Show again the {} with nothing there", self.mapv.map.wrong.len())).clicked() {
-                self.mapv.map.wrong.clear();
-                changed = true;
-            }
-            if changed {
-                self.save_map();
-            }
-            ui.separator();
-            if ui.add_enabled(!self.mapv.map.taken.is_empty(), egui::Button::new(egui::RichText::new(tr!("🗑 Zerar coletas…", "🗑 Reset pickups…")).color(Color32::from_rgb(240, 110, 110)))).clicked() {
-                self.mapv.confirm_reset = true;
-                ui.close();
-            }
-            if ui
-                .add_enabled(self.mapv.data.is_none(), egui::Button::new(tr!("🔄 Atualizar pontos", "🔄 Update points")))
-                .on_hover_text(tr!("Baixa de novo a lista do Open GTA 6 Map (ela cresce toda semana)", "Downloads the Open GTA 6 Map list again (it grows every week)"))
-                .clicked()
-            {
-                self.fetch_data(&ctx, true);
-            }
-            if ui.add_enabled(!self.mapv.map.points.is_empty(), egui::Button::new(tr!("📤 Exportar meus pontos", "📤 Export my points"))).clicked() {
-                match map::export(&self.mapv.map.points) {
-                    Ok(p) => {
-                        self.say(true, trf!("Lista exportada: {}", "List exported: {}", p.display()));
-                        crate::mapa::util::open(&map::dir().display().to_string());
-                    }
-                    Err(e) => self.say(false, format!("{e:#}")),
-                }
-            }
-            if ui.button(tr!("📁 Pasta do mapa", "📁 Map folder")).clicked() {
-                let _ = std::fs::create_dir_all(map::dir());
-                crate::mapa::util::open(&map::dir().display().to_string());
-            }
-            });
-        });
-        self.live_bar(ui);
         if let Some(e) = self.mapv.data_error.clone() {
-            ui.colored_label(Color32::from_rgb(220, 90, 80), trf!("Não deu para baixar os pontos: {e}", "Could not download the points: {e}"));
-            if ui.button(tr!("Tentar de novo", "Try again")).clicked() {
-                self.fetch_data(&ctx, true);
-            }
+            ui.horizontal(|ui| {
+                ui.colored_label(Color32::from_rgb(220, 90, 80), trf!("Não deu para baixar os pontos: {e}", "Could not download the points: {e}"));
+                if ui.button(tr!("Tentar de novo", "Try again")).clicked() {
+                    self.fetch_data(&ctx, true);
+                }
+            });
         }
-        ui.separator();
 
         let height = ui.available_height().max(1.0);
-        let sidebar = (ui.available_width() * 0.4).clamp(170.0, 300.0);
-        let folded = self.mapv.panel_hidden;
+        let sidebar = (ui.available_width() * 0.25).clamp(235.0, 290.0);
+        let folded = self.mapv.map.panel_hidden;
         ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
             if !folded {
-            ui.allocate_ui_with_layout(vec2(sidebar, height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(sidebar);
-                ui.set_height(height);
-                egui::ScrollArea::vertical().id_salt("filtros-mapa").auto_shrink([false, false]).show(ui, |ui| {
-                    ui.set_width((ui.available_width() - 14.0).max(1.0));
-                    self.side_panel(ui);
-                });
-            });
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(20, 12, 34))
+                    .inner_margin(egui::Margin { left: 14, right: 12, top: 12, bottom: 10 })
+                    .show(ui, |ui| {
+                        ui.set_width((sidebar - 26.0).max(160.0));
+                        ui.set_height((height - 22.0).max(1.0));
+                        egui::ScrollArea::vertical().id_salt("filtros-mapa").auto_shrink([false, false]).show(ui, |ui| {
+                            ui.set_width((ui.available_width() - 8.0).max(1.0));
+                            self.side_panel(ui);
+                        });
+                    });
             }
             let width = ui.available_width().max(1.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click_and_drag());
@@ -695,8 +640,10 @@ impl Hub {
             self.zoom_at(rect, at, 2.0);
         }
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 4.0, WATER);
+        let water = if self.mapv.map.night_map { WATER_NIGHT } else { WATER };
+        painter.rect_filled(rect, 0.0, water);
         self.draw_tiles(&painter, rect);
+        self.draw_pinned_route(&painter, rect);
         let marks = self.draw_marks(ui, &painter, rect);
         self.draw_player(ui, &painter, rect, resp.dragged());
 
@@ -743,6 +690,7 @@ impl Hub {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
 
+        self.floating_top_left(ui, rect);
         self.map_buttons(ui, rect);
         self.reset_window(ui.ctx());
         self.card(ui, rect);
@@ -997,7 +945,9 @@ impl Hub {
                 .min_by(|x, y| x.0.total_cmp(&y.0));
             if let Some((_, l)) = best {
                 let (id, name) = (l.id.clone(), l.name.clone());
-                self.mapv.map.taken.insert(id);
+                if self.mapv.map.taken.insert(id) {
+                    self.record_pickup();
+                }
                 self.save_map();
                 self.say(true, trf!("Marcado sozinho: {name}", "Ticked by itself: {name}"));
             }
@@ -1095,7 +1045,9 @@ impl Hub {
             .find(|l| pos2(l.x, l.y).distance(p) < 2.0 / 32.0)
             .map(|l| (l.id.clone(), l.name.clone()));
         if let Some((id, name)) = on {
-            self.mapv.map.taken.insert(id.clone());
+            if self.mapv.map.taken.insert(id.clone()) {
+                self.record_pickup();
+            }
             self.mapv.near = None;
             self.save_map();
             self.say(true, trf!("Marcado sozinho: {} (clique no ponto para desmarcar)", "Ticked by itself: {} (click the point to undo)", crate::mapa::tradu::name(&name)));
@@ -1221,7 +1173,9 @@ impl Hub {
         }
         match answer {
             Some(1) | Some(3) => {
-                self.mapv.map.taken.insert(id);
+                if self.mapv.map.taken.insert(id) {
+                    self.record_pickup();
+                }
                 self.save_map();
                 if answer == Some(3) {
                     self.say(true, trf!("Contou como pego: {name}", "Counted as picked up: {name}"));
@@ -1243,6 +1197,7 @@ impl Hub {
 
     fn draw_tiles(&mut self, painter: &egui::Painter, rect: Rect) {
         let scale = self.mapv.scale;
+        let night = self.mapv.map.night_map;
         // A tile at zoom z has 2^z of its pixels per map unit: the level whose pixels are at
         // least the screen's (it was one level short, so the map was always stretched twice).
         let z = (scale * painter.ctx().pixels_per_point()).log2().ceil().clamp(0.0, atlas::MAX_Z as f32) as u32;
@@ -1255,7 +1210,7 @@ impl Hub {
             for x in range(lo.x, hi.x) {
                 let u = Rect::from_min_size(pos2(x as f32 * span, y as f32 * span), vec2(span, span));
                 let screen = Rect::from_min_max(self.to_screen(rect, u.min), self.to_screen(rect, u.max)).expand(0.5);
-                if let Some(t) = self.texture(&Asset::Tile(z, x, y)) {
+                if let Some(t) = self.texture(&Asset::Tile(night, z, x, y)) {
                     painter.image(t.id(), screen, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
                     continue;
                 }
@@ -1263,7 +1218,7 @@ impl Hub {
                 for pz in (0..z).rev() {
                     let d = z - pz;
                     let (px, py) = (x >> d, y >> d);
-                    if let Some(t) = self.texture_if_ready(&Asset::Tile(pz, px, py)) {
+                    if let Some(t) = self.texture_if_ready(&Asset::Tile(night, pz, px, py)) {
                         let k = 1.0 / (1u32 << d) as f32;
                         let uv0 = pos2((x - (px << d)) as f32 * k, (y - (py << d)) as f32 * k);
                         painter.image(t.id(), screen, Rect::from_min_size(uv0, vec2(k, k)), Color32::WHITE);
@@ -1326,23 +1281,24 @@ impl Hub {
                         continue;
                     }
                     let first = &a.locs[list[0]];
-                    let fill = a.kind(&first.kind).map_or(Color32::GRAY, |k| rgb(k.colour));
-                    let pin = a.pins.iter().any(|p| p == first.pin()).then(|| Asset::Pin(first.pin().to_owned()));
-                    if let Some(t) = pin.and_then(|p| self.texture(&p)) {
-                        // The kind's own icon (the pin's square head), and how many under it.
-                        let r = Rect::from_center_size(at, vec2(26.0, 26.0));
-                        painter.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 52.0 / 64.0)), Color32::WHITE);
-                        let badge = at + vec2(13.0, -11.0);
-                        let text = list.len().to_string();
-                        let bw = 8.0 + 6.5 * text.len() as f32;
-                        painter.rect_filled(Rect::from_center_size(badge, vec2(bw.max(16.0), 15.0)), 7.5, Color32::from_rgb(28, 32, 40));
-                        painter.rect_stroke(Rect::from_center_size(badge, vec2(bw.max(16.0), 15.0)), 7.5, egui::Stroke::new(1.5, fill), egui::StrokeKind::Inside);
-                        painter.text(badge, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(10.5), Color32::WHITE);
+                    let fallback_rgb = a.kind(&first.kind).map_or([180, 180, 180], |k| k.colour);
+                    if self.mapv.map.use_atlas_pins {
+                        let fill = rgb(fallback_rgb);
+                        let pin = a.pins.iter().any(|p| p == first.pin()).then(|| Asset::Pin(first.pin().to_owned()));
+                        if let Some(t) = pin.and_then(|p| self.texture(&p)) {
+                            let r = Rect::from_center_size(at, vec2(26.0, 26.0));
+                            painter.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 52.0 / 64.0)), Color32::WHITE);
+                            let badge = at + vec2(13.0, -11.0);
+                            let text = list.len().to_string();
+                            let bw = 8.0 + 6.5 * text.len() as f32;
+                            painter.rect_filled(Rect::from_center_size(badge, vec2(bw.max(16.0), 15.0)), 7.5, Color32::from_rgb(28, 32, 40));
+                            painter.rect_stroke(Rect::from_center_size(badge, vec2(bw.max(16.0), 15.0)), 7.5, egui::Stroke::new(1.5, fill), egui::StrokeKind::Inside);
+                            painter.text(badge, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(10.5), Color32::WHITE);
+                        } else {
+                            icons::draw_cluster(painter, at, list.len(), &first.kind, fallback_rgb);
+                        }
                     } else {
-                        let r = 11.0 + (list.len() as f32).log2() * 2.2;
-                        painter.circle(at, r + 4.0, fill.gamma_multiply(0.3), egui::Stroke::NONE);
-                        painter.circle(at, r, Color32::from_rgb(28, 32, 40), egui::Stroke::new(3.0, fill));
-                        painter.text(at, egui::Align2::CENTER_CENTER, list.len().to_string(), egui::FontId::proportional(13.0), Color32::WHITE);
+                        icons::draw_cluster(painter, at, list.len(), &first.kind, fallback_rgb);
                     }
                     marks.push((at, Mark::Bubble(at, list.len())));
                 } else {
@@ -1351,44 +1307,37 @@ impl Hub {
                     let tip = self.to_screen(rect, pos2(l.x, l.y));
                     let found = self.mapv.map.taken.contains(&l.id);
                     let kind = a.kind(&l.kind);
-                    let pin = a.pins.iter().any(|p| p == l.pin()).then(|| Asset::Pin(l.pin().to_owned()));
-                    let tex = pin.and_then(|p| self.texture(&p));
-                    // Small icons on the spot, or balloons standing on it.
-                    let compact = !self.mapv.map.balloons;
-                    let head = if compact { tip } else { tip - vec2(0.0, 18.0) };
-                    if selected.as_deref() == Some(l.id.as_str()) {
-                        painter.circle_stroke(head, if compact { 16.0 } else { 20.0 }, egui::Stroke::new(3.0, Color32::WHITE));
-                    }
-                    let tint = if found { Color32::from_white_alpha(110) } else { Color32::WHITE };
-                    if let Some(t) = &tex
-                        && compact
-                    {
-                        // The balloon's square head only (the pin is 56×64, its tail below 52).
-                        painter.image(t.id(), Rect::from_center_size(tip, vec2(24.0, 22.3)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 52.0 / 64.0)), tint);
-                    } else if let Some(t) = tex {
-                        painter.image(t.id(), Rect::from_min_max(tip - vec2(16.0, 36.0), tip + vec2(16.0, 0.0)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), tint);
-                    } else if compact {
-                        let fill = kind.map_or(Color32::GRAY, |k| rgb(k.colour));
-                        let fill = if found { fill.gamma_multiply(0.45) } else { fill };
-                        painter.rect(Rect::from_center_size(tip, vec2(20.0, 20.0)), 5.0, fill, egui::Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Inside);
-                        let icon = kind.map_or("•", |k| k.icon.as_str());
-                        painter.text(tip, egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(12.0), Color32::BLACK);
+                    let fallback_rgb = kind.map_or([180, 180, 180], |k| k.colour);
+                    let is_selected = selected.as_deref() == Some(l.id.as_str());
+                    let is_pinned = self.mapv.pinned_route.as_ref() == Some(&Sel::Loc(l.id.clone()));
+                    if !self.mapv.map.use_atlas_pins {
+                        let head = icons::draw_pin(painter, tip, &l.kind, fallback_rgb, found, is_selected, is_pinned, self.mapv.map.balloons);
+                        marks.push((head, Mark::Loc(i)));
                     } else {
-                        let fill = kind.map_or(Color32::GRAY, |k| rgb(k.colour));
-                        let fill = if found { fill.gamma_multiply(0.45) } else { fill };
-                        painter.add(egui::Shape::convex_polygon(vec![tip, head + vec2(7.0, 8.0), head + vec2(-7.0, 8.0)], fill, egui::Stroke::new(1.5, Color32::WHITE)));
-                        painter.circle(head, 12.0, fill, egui::Stroke::new(2.0, Color32::WHITE));
-                        let icon = kind.map_or("•", |k| k.icon.as_str());
-                        painter.text(head, egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(13.0), Color32::BLACK);
+                        let pin = a.pins.iter().any(|p| p == l.pin()).then(|| Asset::Pin(l.pin().to_owned()));
+                        let tex = pin.and_then(|p| self.texture(&p));
+                        let compact = !self.mapv.map.balloons;
+                        let head = if compact { tip } else { tip - vec2(0.0, 18.0) };
+                        if is_selected {
+                            painter.circle_stroke(head, if compact { 16.0 } else { 20.0 }, egui::Stroke::new(3.0, Color32::WHITE));
+                        }
+                        let tint = if found { Color32::from_white_alpha(110) } else { Color32::WHITE };
+                        if let Some(t) = &tex && compact {
+                            painter.image(t.id(), Rect::from_center_size(tip, vec2(24.0, 22.3)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 52.0 / 64.0)), tint);
+                        } else if let Some(t) = tex {
+                            painter.image(t.id(), Rect::from_min_max(tip - vec2(16.0, 36.0), tip + vec2(16.0, 0.0)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), tint);
+                        } else {
+                            let h = icons::draw_pin(painter, tip, &l.kind, fallback_rgb, found, is_selected, is_pinned, self.mapv.map.balloons);
+                            marks.push((h, Mark::Loc(i)));
+                            continue;
+                        }
+                        if found {
+                            let b = if compact { head + vec2(10.0, -9.0) } else { head + vec2(11.0, -11.0) };
+                            painter.circle(b, 6.0, Color32::from_rgb(60, 180, 90), egui::Stroke::new(1.5, Color32::WHITE));
+                            painter.text(b, egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(9.5), Color32::WHITE);
+                        }
+                        marks.push((head, Mark::Loc(i)));
                     }
-                    if found && compact {
-                        painter.circle(head + vec2(10.0, -9.0), 6.0, Color32::from_rgb(60, 180, 90), egui::Stroke::new(1.5, Color32::WHITE));
-                        painter.text(head + vec2(10.0, -9.0), egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(9.0), Color32::WHITE);
-                    } else if found {
-                        painter.circle(head + vec2(11.0, -11.0), 7.0, Color32::from_rgb(60, 180, 90), egui::Stroke::new(1.5, Color32::WHITE));
-                        painter.text(head + vec2(11.0, -11.0), egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(10.0), Color32::WHITE);
-                    }
-                    marks.push((head, Mark::Loc(i)));
                 }
             }
         }
@@ -1453,52 +1402,167 @@ impl Hub {
         self.save_map();
     }
 
-    /// Zoom buttons over the map's top left corner.
+    /// Draws a dashed cyan route line from the live player position to the pinned destination.
+    fn draw_pinned_route(&self, painter: &egui::Painter, rect: Rect) {
+        let Some(pin) = &self.mapv.pinned_route else { return };
+        let target_u = match pin {
+            Sel::Loc(id) => self.mapv.atlas.as_ref().and_then(|a| a.locs.iter().find(|l| &l.id == id)).map(|l| pos2(l.x, l.y)),
+            Sel::Point(id) => self.mapv.map.points.iter().find(|p| &p.id == id).map(|p| pos2(p.x * 1024.0, p.y * 1024.0)),
+        };
+        let Some(tu) = target_u else { return };
+        let ts = self.to_screen(rect, tu);
+        let cyan = Color32::from_rgb(56, 232, 245);
+        painter.circle_stroke(ts, 18.0, egui::Stroke::new(2.2, cyan.gamma_multiply(0.85)));
+
+        let player_u = self.mapv.live.as_ref().and_then(|l| l.snapshot().pos).filter(|(_, ago)| *ago < 120.0).map(|(p, _)| p);
+        let Some(pu) = player_u else { return };
+        let ps = self.to_screen(rect, pu);
+        let delta = ts - ps;
+        let dist_px = delta.length();
+        if dist_px > 4.0 {
+            let dir = delta / dist_px;
+            let mut d = 0.0;
+            while d < dist_px {
+                let a = ps + dir * d;
+                let b = ps + dir * (d + 10.0).min(dist_px);
+                painter.line_segment([a, b], egui::Stroke::new(2.5, cyan));
+                d += 18.0;
+            }
+            let meters = (pu.distance(tu) * 32.0).round() as u32;
+            let mid = ps + delta * 0.5;
+            let label = format!("{meters} m");
+            let pill = Rect::from_center_size(mid, vec2(58.0, 20.0));
+            painter.rect_filled(pill, 10.0, Color32::from_rgba_unmultiplied(18, 12, 32, 225));
+            painter.rect_stroke(pill, 10.0, egui::Stroke::new(1.2, cyan), egui::StrokeKind::Inside);
+            painter.text(mid, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.5), Color32::WHITE);
+        }
+    }
+
+    /// Floating pills over the top-left corner of the map (Filters toggle when folded + Live status).
+    fn floating_top_left(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let live_pos = self.mapv.live.as_ref().and_then(|l| l.snapshot().pos);
+        let live_ok = live_pos.is_some_and(|(_, ago)| ago < 15.0);
+        egui::Area::new(egui::Id::new("mapa-topo-esq"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.left_top() + vec2(12.0, 12.0))
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if self.mapv.map.panel_hidden {
+                        let btn = egui::Button::new(egui::RichText::new(tr!("☰ Filtros", "☰ Filters")).strong().color(Color32::WHITE))
+                            .fill(Color32::from_rgba_unmultiplied(22, 14, 38, 232))
+                            .stroke(egui::Stroke::new(1.2, Color32::from_rgb(92, 54, 138)))
+                            .corner_radius(16)
+                            .min_size(vec2(0.0, 32.0));
+                        if ui.add(btn).clicked() {
+                            self.mapv.map.panel_hidden = false;
+                            self.save_map();
+                        }
+                    }
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(20, 14, 36, 228))
+                        .stroke(egui::Stroke::new(1.0, if live_ok { Color32::from_rgb(56, 232, 245).gamma_multiply(0.6) } else { Color32::from_rgb(76, 48, 114) }))
+                        .corner_radius(16)
+                        .inner_margin(egui::Margin { left: 12, right: 12, top: 6, bottom: 6 })
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (dot_col, label) = if live_ok {
+                                    (Color32::from_rgb(56, 232, 245), tr!("Marcando sozinho enquanto você joga", "Auto-ticking while you play"))
+                                } else {
+                                    (Color32::from_rgb(130, 115, 160), tr!("Esperando o jogo (play.log)", "Waiting for the game (play.log)"))
+                                };
+                                let (dr, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                                ui.painter().circle_filled(dr.center(), 4.0, dot_col);
+                                ui.label(egui::RichText::new(label).size(12.5).color(Color32::from_rgb(235, 228, 248)));
+                                if live_pos.is_some() {
+                                    if ui.small_button("📍").on_hover_text(tr!("Centralizar no jogador", "Center on player")).clicked() {
+                                        self.mapv.follow = true;
+                                        self.mapv.near_player = false;
+                                    }
+                                    ui.toggle_value(&mut self.mapv.show_trail, "〰").on_hover_text(tr!("Mostrar rastro", "Show trail"));
+                                }
+                                if self.mapv.pinned_route.is_some()
+                                    && ui.small_button(tr!("✕ Rota", "✕ Route")).on_hover_text(tr!("Limpar rota fixada", "Clear pinned route")).clicked()
+                                {
+                                    self.mapv.pinned_route = None;
+                                }
+                            });
+                        });
+                });
+            });
+    }
+
+    /// Zoom, reset and Day/Night controls over the map's bottom right corner (above credit bar).
     fn map_buttons(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let mut at = rect.left_top() + vec2(8.0, 8.0);
-        for (text, tip, what) in [("➕", tr!("Aproximar", "Zoom in"), 1), ("➖", tr!("Afastar", "Zoom out"), 2), ("⟲", tr!("Mapa inteiro", "Whole map"), 3)] {
-            let b = ui.put(Rect::from_min_size(at, vec2(30.0, 28.0)), egui::Button::new(egui::RichText::new(text).size(16.0)));
+        let mut at = rect.right_bottom() - vec2(44.0, 174.0);
+        let day_icon = if self.mapv.map.night_map { "☀" } else { "🌙" };
+        let day_tip = if self.mapv.map.night_map { tr!("Mudar para mapa diurno (cores originais)", "Switch to day map (original colours)") } else { tr!("Mudar para mapa noturno", "Switch to night map") };
+        for (text, tip, what) in [
+            ("+", tr!("Aproximar", "Zoom in"), 1),
+            ("−", tr!("Afastar", "Zoom out"), 2),
+            ("⟲", tr!("Mapa inteiro", "Whole map"), 3),
+            (day_icon, day_tip, 4),
+        ] {
+            let btn = egui::Button::new(egui::RichText::new(text).size(16.0).strong().color(Color32::WHITE))
+                .fill(Color32::from_rgba_unmultiplied(22, 14, 38, 232))
+                .stroke(egui::Stroke::new(1.0, Color32::from_rgb(80, 50, 118)))
+                .corner_radius(10);
+            let b = ui.put(Rect::from_min_size(at, vec2(34.0, 32.0)), btn);
             if b.on_hover_text(tip).clicked() {
                 match what {
                     1 => self.zoom_at(rect, rect.center(), 1.6),
                     2 => self.zoom_at(rect, rect.center(), 1.0 / 1.6),
-                    _ => {
+                    3 => {
                         self.mapv.scale = self.mapv.fit;
                         self.mapv.center = LAND.center();
                     }
+                    _ => {
+                        self.mapv.map.night_map = !self.mapv.map.night_map;
+                        self.save_map();
+                    }
                 }
             }
-            at.y += 32.0;
+            at.y += 36.0;
         }
-        let tip = tr!("Roda: zoom · arrastar: mover · duplo clique: aproximar · clique num pino: detalhes", "Wheel: zoom · drag: move · double click: zoom in · click a pin: details");
-        ui.put(Rect::from_min_size(at + vec2(0.0, 4.0), vec2(30.0, 24.0)), egui::Label::new(egui::RichText::new("❓").size(15.0).color(Color32::WHITE))).on_hover_text(tip);
     }
 
-    /// The card of the place or point clicked, over the map's top right corner.
+    /// The card of the place or point clicked, strictly constrained inside the map's top-right corner.
     fn card(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let Some(sel) = self.mapv.selected.clone() else { return };
-        let width = 320.0_f32.min(rect.width() - 60.0);
-        let area = egui::Area::new(egui::Id::unique("cartao-mapa")).order(egui::Order::Foreground).fixed_pos(rect.right_top() + vec2(-width - 12.0, 10.0));
+        let width = 330.0_f32.min((rect.width() - 32.0).max(200.0));
+        let pos = pos2(
+            (rect.right() - width - 14.0).max(rect.left() + 12.0),
+            rect.top() + 12.0,
+        );
+        let area = egui::Area::new(egui::Id::new("cartao-mapa-flutuante"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain_to(rect.shrink(6.0));
         let mut close = false;
         let mut changed = false;
         area.show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_width(width);
-                ui.set_max_height(rect.height() - 30.0);
-                egui::ScrollArea::vertical().id_salt("cartao").show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                            if ui.small_button("✖").clicked() {
-                                close = true;
-                            }
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(22, 13, 38, 245))
+                .stroke(egui::Stroke::new(1.3, Color32::from_rgb(92, 54, 136)))
+                .corner_radius(14)
+                .inner_margin(14)
+                .show(ui, |ui| {
+                    ui.set_width(width - 28.0);
+                    ui.set_max_height((rect.height() - 60.0).max(120.0));
+                    egui::ScrollArea::vertical().id_salt("cartao").show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                if ui.small_button("✖").clicked() {
+                                    close = true;
+                                }
+                            });
                         });
+                        match &sel {
+                            Sel::Loc(id) => changed |= self.loc_card(ui, id),
+                            Sel::Point(id) => changed |= self.point_card(ui, id),
+                        }
                     });
-                    match &sel {
-                        Sel::Loc(id) => changed |= self.loc_card(ui, id),
-                        Sel::Point(id) => changed |= self.point_card(ui, id),
-                    }
                 });
-            });
         });
         if close {
             self.mapv.selected = None;
@@ -1511,15 +1575,20 @@ impl Hub {
     fn found_box(&mut self, ui: &mut egui::Ui, id: &str) -> bool {
         let mut found = self.mapv.map.taken.contains(id);
         let (text, fill) = if found {
-            (tr!("✔ Já peguei (clique para desmarcar)", "✔ Found (click to undo)"), Color32::from_rgb(52, 140, 86))
+            (tr!("✓ Já peguei", "✓ Found"), Color32::from_rgb(44, 148, 86))
         } else {
-            (tr!("Marcar como pego", "Mark as found"), Color32::from_rgb(214, 62, 140))
+            (tr!("✓ Já peguei", "✓ Mark found"), Color32::from_rgb(232, 62, 134))
         };
-        let b = egui::Button::new(egui::RichText::new(text).strong().size(15.0).color(Color32::WHITE)).fill(fill).min_size(vec2(ui.available_width(), 34.0));
+        let b = egui::Button::new(egui::RichText::new(text).strong().size(14.0).color(Color32::WHITE))
+            .fill(fill)
+            .corner_radius(10)
+            .min_size(vec2(ui.available_width(), 34.0));
         if ui.add(b).clicked() {
             found = !found;
             if found {
-                self.mapv.map.taken.insert(id.to_owned());
+                if self.mapv.map.taken.insert(id.to_owned()) {
+                    self.record_pickup();
+                }
             } else {
                 self.mapv.map.taken.remove(id);
             }
@@ -1533,17 +1602,18 @@ impl Hub {
         let Some(l) = a.locs.iter().find(|l| l.id == id) else { return false };
         let kind = a.kind(&l.kind);
         let mut changed = false;
-        ui.heading(crate::mapa::tradu::name(&l.name));
+        ui.label(egui::RichText::new(crate::mapa::tradu::name(&l.name)).size(18.0).strong().color(Color32::WHITE));
         ui.horizontal_wrapped(|ui| {
             if let Some(k) = kind {
-                ui.label(egui::RichText::new(format!("{} {}", k.icon, crate::mapa::achievements::kind_name(&k.key, &k.name))).color(rgb(k.colour)));
+                let col = icons::kind_color(&k.key, k.colour);
+                ui.label(egui::RichText::new(crate::mapa::achievements::kind_name(&k.key, &k.name)).strong().color(col));
             }
             if !l.what.is_empty() {
-                ui.weak(crate::mapa::achievements::type_name(&l.what));
+                ui.weak(format!("· {}", crate::mapa::achievements::type_name(&l.what)));
             }
         });
         if !l.area.is_empty() {
-            ui.label(format!("📍 {}", l.area));
+            ui.label(egui::RichText::new(format!("📍 {} · Leonida", l.area)).size(13.0).color(Color32::from_rgb(56, 220, 225)));
         }
         if l.ultimate {
             ui.colored_label(Color32::from_rgb(230, 190, 60), tr!("⭐ Só na Ultimate Edition", "⭐ Ultimate Edition only"));
@@ -1551,14 +1621,57 @@ impl Hub {
         if l.community {
             ui.colored_label(Color32::from_rgb(240, 180, 60), tr!("⚠ Ainda não confirmado: pode não estar aí", "⚠ Not confirmed yet: may not be there"));
         }
-        if kind.is_some_and(|k| k.found) {
-            changed |= self.found_box(ui, &l.id);
-            if ui.small_button(tr!("✗ Fui lá e não tinha nada", "✗ Went there, nothing")).on_hover_text(tr!("Esconde este ponto do mapa", "Hides this point from the map")).clicked() {
-                self.mapv.map.wrong.insert(l.id.clone());
-                changed = true;
-            }
+        // No screenshots: they are captures of the game, its owner's work.
+        let (pt, all) = crate::mapa::tradu::text(&l.description);
+        let (text, rows) = atlas::facts(&pt);
+        if !text.is_empty() {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(text).color(Color32::from_rgb(225, 218, 240)));
         }
-        // Where the game says the player is: the point moved there, for good, on this PC.
+        if !all && ui.small_button(tr!("🌐 Traduzir o resto (Google Tradutor)", "🌐 Translate the rest")).on_hover_text(tr!("Parte do texto veio em inglês; abre no navegador já traduzido", "Part of the text is in English; opens it translated in the browser")).clicked() {
+            crate::mapa::util::open(&crate::mapa::tradu::translator_link(&l.description));
+        }
+        if !rows.is_empty() {
+            ui.add_space(4.0);
+            egui::Grid::new("fatos").num_columns(2).striped(true).show(ui, |ui| {
+                for (k, v) in rows {
+                    ui.strong(k);
+                    ui.label(v);
+                    ui.end_row();
+                }
+            });
+        }
+
+        // Primary action row: "✓ Já peguei" + "📌 Fixar rota" side by side (as in mockup)
+        ui.add_space(8.0);
+        let is_pinned = self.mapv.pinned_route.as_ref() == Some(&Sel::Loc(l.id.clone()));
+        let half = ((ui.available_width() - 8.0) / 2.0).max(90.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if kind.is_some_and(|k| k.found) {
+                ui.allocate_ui(vec2(half, 34.0), |ui| {
+                    changed |= self.found_box(ui, &l.id);
+                });
+            }
+            let route_label = if is_pinned { tr!("📌 Tirar rota", "📌 Unpin route") } else { tr!("📌 Fixar rota", "📌 Pin route") };
+            let route_btn = egui::Button::new(egui::RichText::new(route_label).strong().size(13.5).color(Color32::WHITE))
+                .fill(if is_pinned { Color32::from_rgb(28, 92, 110) } else { Color32::from_rgb(42, 26, 68) })
+                .stroke(egui::Stroke::new(1.0, if is_pinned { Color32::from_rgb(56, 232, 245) } else { Color32::from_rgb(86, 56, 128) }))
+                .corner_radius(10)
+                .min_size(vec2(if kind.is_some_and(|k| k.found) { half } else { ui.available_width() }, 34.0));
+            if ui.add(route_btn).clicked() {
+                self.mapv.pinned_route = if is_pinned { None } else { Some(Sel::Loc(l.id.clone())) };
+            }
+        });
+
+        // Secondary utility actions
+        ui.add_space(6.0);
+        if kind.is_some_and(|k| k.found)
+            && ui.small_button(tr!("✗ Fui lá e não tinha nada", "✗ Went there, nothing")).on_hover_text(tr!("Esconde este ponto do mapa", "Hides this point from the map")).clicked()
+        {
+            self.mapv.map.wrong.insert(l.id.clone());
+            changed = true;
+        }
         let here = self.mapv.live.as_ref().and_then(|live| live.snapshot().pos).filter(|(_, ago)| *ago < 10.0).map(|(p, _)| p);
         if let Some(p) = here {
             let far = ((p.x - l.x).powi(2) + (p.y - l.y).powi(2)).sqrt();
@@ -1576,25 +1689,6 @@ impl Hub {
                 changed = true;
             }
         }
-        // No screenshots: they are captures of the game, its owner's work.
-        let (pt, all) = crate::mapa::tradu::text(&l.description);
-        let (text, rows) = atlas::facts(&pt);
-        if !text.is_empty() {
-            ui.label(text);
-        }
-        if !all && ui.small_button(tr!("🌐 Traduzir o resto (Google Tradutor)", "🌐 Translate the rest")).on_hover_text(tr!("Parte do texto veio em inglês; abre no navegador já traduzido", "Part of the text is in English; opens it translated in the browser")).clicked() {
-            crate::mapa::util::open(&crate::mapa::tradu::translator_link(&l.description));
-        }
-        if !rows.is_empty() {
-            egui::Grid::new("fatos").num_columns(2).striped(true).show(ui, |ui| {
-                for (k, v) in rows {
-                    ui.strong(k);
-                    ui.label(v);
-                    ui.end_row();
-                }
-            });
-        }
-        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if ui.small_button(tr!("📋 Copiar nome", "📋 Copy name")).clicked() {
                 ui.ctx().copy_text(l.name.clone());
@@ -1648,25 +1742,101 @@ impl Hub {
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let mut changed = false;
-        ui.add(egui::TextEdit::singleline(&mut self.mapv.search).hint_text(tr!("🔍 Procurar (nome, tipo, lugar)", "🔍 Search (name, type, place)")).desired_width(f32::INFINITY));
+
+        // Cabeçalho do painel (como no mockup: Mapa + subtítulo + botões compactos de recolher e opções)
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(tr!("Mapa", "Map")).size(22.0).strong().color(Color32::WHITE));
+                let ed = if self.mapv.map.standard { tr!("padrão", "standard") } else { tr!("completo", "full") };
+                ui.label(egui::RichText::new(format!("Leonida · {ed}")).size(11.5).color(Color32::from_rgb(155, 138, 185)));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui.small_button("◀").on_hover_text(tr!("Esconder painel de filtros", "Hide filters panel")).clicked() {
+                    self.mapv.map.panel_hidden = true;
+                    changed = true;
+                }
+                ui.menu_button("⚙", |ui| {
+                    changed |= ui.checkbox(&mut self.mapv.map.night_map, tr!("Mapa noturno", "Night map")).changed();
+                    changed |= ui.checkbox(&mut self.mapv.map.use_atlas_pins, tr!("Usar pinos clássicos do Open GTA 6 Map", "Use classic Open GTA 6 Map pins")).changed();
+                    changed |= ui.checkbox(&mut self.mapv.map.balloons, tr!("Ícones em balão (com ponta)", "Balloon icons (with a tail)")).changed();
+                    changed |= ui.checkbox(&mut self.mapv.map.only_checked, tr!("Só pontos confirmados", "Only confirmed points")).changed();
+                    changed |= ui.checkbox(&mut self.mapv.map.standard, tr!("Edição padrão (esconder Ultimate)", "Standard edition (hide Ultimate)")).changed();
+                    let mut popup = !self.mapv.map.no_popup;
+                    if ui.checkbox(&mut popup, tr!("Avisos por cima do jogo", "Popups over the game")).changed() {
+                        self.mapv.map.no_popup = !popup;
+                        changed = true;
+                    }
+                    if !self.mapv.map.wrong.is_empty() && ui.button(trf!("Mostrar {} removidos", "Restore {} hidden", self.mapv.map.wrong.len())).clicked() {
+                        self.mapv.map.wrong.clear();
+                        changed = true;
+                    }
+                    ui.separator();
+                    if ui.add_enabled(!self.mapv.map.taken.is_empty(), egui::Button::new(egui::RichText::new(tr!("🗑 Zerar coletas…", "🗑 Reset pickups…")).color(Color32::from_rgb(240, 110, 110)))).clicked() {
+                        self.mapv.confirm_reset = true;
+                        ui.close();
+                    }
+                    if ui.add_enabled(self.mapv.data.is_none(), egui::Button::new(tr!("🔄 Atualizar pontos", "🔄 Update points"))).clicked() {
+                        self.fetch_data(&ctx, true);
+                    }
+                    if ui.add_enabled(!self.mapv.map.points.is_empty(), egui::Button::new(tr!("📤 Exportar meus pontos", "📤 Export my points"))).clicked() {
+                        match map::export(&self.mapv.map.points) {
+                            Ok(p) => {
+                                self.say(true, trf!("Lista exportada: {}", "List exported: {}", p.display()));
+                                crate::mapa::util::open(&map::dir().display().to_string());
+                            }
+                            Err(e) => self.say(false, format!("{e:#}")),
+                        }
+                    }
+                    if ui.button(tr!("📁 Pasta do mapa", "📁 Map folder")).clicked() {
+                        let _ = std::fs::create_dir_all(map::dir());
+                        crate::mapa::util::open(&map::dir().display().to_string());
+                    }
+                });
+            });
+        });
+        ui.add_space(6.0);
+
+        // Campo de busca inteligente (encontra mesmo em categorias ocultas e reativa ao clicar)
+        ui.add(
+            egui::TextEdit::singleline(&mut self.mapv.search)
+                .hint_text(tr!("🔍 Buscar local, item ou região…", "🔍 Search place, item or region…"))
+                .desired_width(f32::INFINITY),
+        );
         let atlas = self.mapv.atlas.clone();
         let search = self.mapv.search.trim().to_lowercase();
         if !search.is_empty() {
-            let mut go = None;
+            let mut go: Option<(Sel, Pos2, Option<String>)> = None;
             let mut shown = 0;
             if let Some(a) = &atlas {
-                for l in a.locs.iter().filter(|l| self.loc_shown(a, l)) {
+                for l in a.locs.iter().filter(|l| !(self.mapv.map.standard && l.ultimate) && !self.mapv.map.wrong.contains(&l.id)) {
                     if shown >= 80 {
                         break;
                     }
-                    if l.name.to_lowercase().contains(&search) || crate::mapa::tradu::name(&l.name).to_lowercase().contains(&search) || l.what.to_lowercase().contains(&search) || l.area.to_lowercase().contains(&search) {
+                    let pt_name = crate::mapa::tradu::name(&l.name);
+                    if l.name.to_lowercase().contains(&search)
+                        || pt_name.to_lowercase().contains(&search)
+                        || l.what.to_lowercase().contains(&search)
+                        || l.area.to_lowercase().contains(&search)
+                    {
                         shown += 1;
-                        let icon = a.kind(&l.kind).map_or("", |k| k.icon.as_str());
+                        let hidden_cat = self.mapv.map.hidden.contains(&l.kind);
                         let found = self.mapv.map.taken.contains(&l.id);
-                        let text = egui::RichText::new(format!("{icon} {}", crate::mapa::tradu::name(&l.name))).color(if found { Color32::GRAY } else { ui.visuals().text_color() });
+                        let label = if hidden_cat {
+                            format!("{pt_name} {}", tr!("(oculto)", "(hidden)"))
+                        } else {
+                            pt_name
+                        };
+                        let text = egui::RichText::new(label).color(if found {
+                            Color32::GRAY
+                        } else if hidden_cat {
+                            Color32::from_rgb(175, 160, 200)
+                        } else {
+                            Color32::WHITE
+                        });
                         if ui.selectable_label(false, text).on_hover_text(&l.area).clicked() {
-                            go = Some((Sel::Loc(l.id.clone()), pos2(l.x, l.y)));
+                            go = Some((Sel::Loc(l.id.clone()), pos2(l.x, l.y), hidden_cat.then(|| l.kind.clone())));
                         }
                     }
                 }
@@ -1675,48 +1845,87 @@ impl Hub {
                 if p.name.to_lowercase().contains(&search) || p.note.to_lowercase().contains(&search) {
                     shown += 1;
                     if ui.selectable_label(false, format!("📌 {}", p.name)).clicked() {
-                        go = Some((Sel::Point(p.id.clone()), pos2(p.x * 1024.0, p.y * 1024.0)));
+                        go = Some((Sel::Point(p.id.clone()), pos2(p.x * 1024.0, p.y * 1024.0), None));
                     }
                 }
             }
             if shown == 0 {
-                ui.weak(tr!("Nada encontrado (ou escondido pelos filtros).", "Nothing found (or hidden by the filters)."));
+                ui.weak(tr!("Nada encontrado.", "Nothing found."));
             }
-            if let Some((sel, at)) = go {
+            if let Some((sel, at, unhide)) = go {
+                if let Some(k) = unhide {
+                    self.mapv.map.hidden.remove(&k);
+                    changed = true;
+                }
                 self.mapv.selected = Some(sel);
+                self.mapv.scale = self.mapv.scale.max(12.0);
                 self.go_to(at);
             }
             ui.separator();
         }
 
-        if ui.button(tr!("☑ Marcar o que já peguei antes…", "☑ Tick what I found before…")).on_hover_text(tr!("Uma lista por coleção, como a tela de Progresso do jogo", "A list by collection, like the game's Progress screen")).clicked() {
-            self.mapv.checklist = true;
-        }
-        ui.checkbox(&mut self.mapv.hide_taken, tr!("Esconder os que já peguei", "Hide what I found"));
         if let Some(a) = &atlas {
+            let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
+            let (mut total_found, mut total_all) = (0usize, 0usize);
+            for l in a.locs.iter().filter(|l| !(self.mapv.map.standard && l.ultimate) && !self.mapv.map.wrong.contains(&l.id)) {
+                let e = counts.entry(l.kind.as_str()).or_default();
+                e.1 += 1;
+                let is_taken = self.mapv.map.taken.contains(&l.id);
+                if is_taken {
+                    e.0 += 1;
+                }
+                if a.kind(&l.kind).is_some_and(|k| k.found) {
+                    total_all += 1;
+                    if is_taken {
+                        total_found += 1;
+                    }
+                }
+            }
+
+            // Cartão PROGRESSO com barra degradê rosa → laranja (igual ao mockup)
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .fill(Color32::from_rgb(26, 16, 46))
+                .stroke(egui::Stroke::new(1.2, Color32::from_rgb(42, 130, 152)))
+                .corner_radius(12)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(tr!("PROGRESSO", "PROGRESS")).size(11.0).strong().color(Color32::from_rgb(56, 220, 225)));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(format!("{total_found} / {total_all}")).size(13.0).strong().color(Color32::WHITE));
+                        });
+                    });
+                    ui.add_space(4.0);
+                    crate::mapa::page_achievements::bar(ui, ui.available_width(), total_found as f32 / total_all.max(1) as f32);
+                });
+            ui.add_space(6.0);
+
+            // Atalhos rápidos estilo IGN
             ui.horizontal(|ui| {
-                if ui.small_button(tr!("Só colecionáveis", "Collectibles only")).on_hover_text(tr!("O mapa limpo do começo", "The clean map from the start")).clicked() {
+                if ui.small_button(tr!("Colecionáveis", "Collectibles")).on_hover_text(tr!("Mapa limpo padrão", "Clean default map")).clicked() {
                     self.mapv.map.hidden.retain(|k| k.starts_with("meus:"));
                     self.mapv.map.hidden.extend(a.kinds.iter().filter(|k| !map::shown_at_first(&k.key, &k.group)).map(|k| k.key.clone()));
                     changed = true;
                 }
-                if ui.small_button(tr!("Mostrar tudo", "Show all")).clicked() {
+                if ui.small_button(tr!("Tudo", "All")).clicked() {
                     self.mapv.map.hidden.retain(|k| k.starts_with("meus:"));
                     changed = true;
                 }
-                if ui.small_button(tr!("Esconder tudo", "Hide all")).clicked() {
+                if ui.small_button(tr!("Limpar", "None")).clicked() {
                     self.mapv.map.hidden.extend(a.kinds.iter().map(|k| k.key.clone()));
                     changed = true;
                 }
             });
-            let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
-            for l in a.locs.iter().filter(|l| !(self.mapv.map.standard && l.ultimate)) {
-                let e = counts.entry(l.kind.as_str()).or_default();
-                e.1 += 1;
-                if self.mapv.map.taken.contains(&l.id) {
-                    e.0 += 1;
-                }
+            if ui.checkbox(&mut self.mapv.map.hide_taken, tr!("Esconder já pegos", "Hide found")).changed() {
+                changed = true;
             }
+            if ui.small_button(tr!("☑ Marcar em lote (Progresso)…", "☑ Batch tick (Progress)…")).clicked() {
+                self.mapv.checklist = true;
+            }
+            ui.add_space(6.0);
+
+            // Grupos e categorias com ícones vetoriais próprios
             for g in &a.groups {
                 let kinds: Vec<&atlas::Kind> = a.kinds.iter().filter(|k| &k.group == g && counts.get(k.key.as_str()).is_some_and(|c| c.1 > 0)).collect();
                 if kinds.is_empty() {
@@ -1727,71 +1936,63 @@ impl Hub {
                     (s.0 + c.0, s.1 + c.1)
                 });
                 let title = if gt > 0 { format!("{} · {gf}/{gt}", group_name(g)) } else { group_name(g).to_owned() };
-                egui::CollapsingHeader::new(egui::RichText::new(title).strong()).id_salt(("grupo", g)).default_open(g == "Collectibles").show(ui, |ui| {
-                    if gt > 0 {
-                        ui.add(egui::ProgressBar::new(gf as f32 / gt as f32).desired_height(6.0));
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.small_button(tr!("todos", "all")).clicked() {
-                            for k in &kinds {
-                                self.mapv.map.hidden.remove(&k.key);
+                egui::CollapsingHeader::new(egui::RichText::new(title).size(12.5).strong().color(Color32::from_rgb(185, 165, 215)))
+                    .id_salt(("grupo", g))
+                    .default_open(g == "Collectibles")
+                    .show(ui, |ui| {
+                        for k in kinds {
+                            let (f, t) = counts[k.key.as_str()];
+                            let shown = !self.mapv.map.hidden.contains(&k.key);
+                            let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), egui::Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(row_r, 6.0, Color32::from_rgba_unmultiplied(255, 255, 255, 12));
                             }
-                            changed = true;
-                        }
-                        if ui.small_button(tr!("nenhum", "none")).clicked() {
-                            for k in &kinds {
-                                self.mapv.map.hidden.insert(k.key.clone());
-                            }
-                            changed = true;
-                        }
-                    });
-                    for k in kinds {
-                        let (f, t) = counts[k.key.as_str()];
-                        let mut shown = !self.mapv.map.hidden.contains(&k.key);
-                        ui.horizontal(|ui| {
-                            if ui.checkbox(&mut shown, egui::RichText::new(format!("{} {}", k.icon, crate::mapa::achievements::kind_name(&k.key, &k.name))).color(rgb(k.colour))).changed() {
+                            icons::draw_sidebar_dot(ui.painter(), pos2(row_r.left() + 12.0, row_r.center().y), &k.key, k.colour, shown);
+                            let name = crate::mapa::achievements::kind_name(&k.key, &k.name);
+                            let name_col = if shown { Color32::WHITE } else { Color32::from_rgb(115, 102, 140) };
+                            ui.painter().text(pos2(row_r.left() + 28.0, row_r.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), name_col);
+                            let count_txt = if k.found { format!("{f}/{t}") } else { t.to_string() };
+                            ui.painter().text(pos2(row_r.right() - 4.0, row_r.center().y), egui::Align2::RIGHT_CENTER, count_txt, egui::FontId::proportional(12.0), Color32::from_rgb(145, 130, 172));
+                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 if shown {
-                                    self.mapv.map.hidden.remove(&k.key);
-                                } else {
                                     self.mapv.map.hidden.insert(k.key.clone());
+                                } else {
+                                    self.mapv.map.hidden.remove(&k.key);
                                 }
                                 changed = true;
                             }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if k.found {
-                                    ui.weak(format!("{f}/{t}"));
-                                } else {
-                                    ui.weak(t.to_string());
-                                }
-                            });
-                        });
-                        if k.found && f > 0 {
-                            ui.add(egui::ProgressBar::new(f as f32 / t as f32).desired_height(3.0).fill(rgb(k.colour)));
                         }
-                    }
-                });
+                    });
             }
+        } else if self.mapv.data.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tr!("Baixando pontos…", "Downloading points…"));
+            });
         }
 
-        // The person's own points, with chapters.
-        egui::CollapsingHeader::new(egui::RichText::new(trf!("📌 Meus pontos · {}", "📌 My points · {}", self.mapv.map.points.len())).strong()).id_salt("meus").show(ui, |ui| {
-            ui.toggle_value(&mut self.mapv.adding, tr!("➕ Adicionar pontos no mapa", "➕ Add points on the map"))
-                .on_hover_text(tr!("Ligado: cada clique no mapa cria um ponto ali", "On: each click on the map makes a point there"));
-            ui.add(egui::TextEdit::singleline(&mut self.mapv.new_category).hint_text(tr!("Categoria dos novos", "Category of new ones")).desired_width(f32::INFINITY));
-            for c in map::categories(&self.mapv.map.points) {
-                let key = format!("meus:{c}");
-                let mut shown = !self.mapv.map.hidden.contains(&key);
-                let name = if c.is_empty() { tr!("(sem categoria)", "(no category)").to_owned() } else { c.clone() };
-                if ui.checkbox(&mut shown, egui::RichText::new(name).color(color(&c))).changed() {
-                    if shown {
-                        self.mapv.map.hidden.remove(&key);
-                    } else {
-                        self.mapv.map.hidden.insert(key);
+        // Meus pontos personalizados
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(egui::RichText::new(trf!("📌 Meus pontos · {}", "📌 My points · {}", self.mapv.map.points.len())).size(12.5).strong())
+            .id_salt("meus")
+            .show(ui, |ui| {
+                ui.toggle_value(&mut self.mapv.adding, tr!("➕ Adicionar pontos no mapa", "➕ Add points on the map"))
+                    .on_hover_text(tr!("Ligado: cada clique no mapa cria um ponto ali", "On: each click on the map makes a point there"));
+                ui.add(egui::TextEdit::singleline(&mut self.mapv.new_category).hint_text(tr!("Categoria dos novos", "Category of new ones")).desired_width(f32::INFINITY));
+                for c in map::categories(&self.mapv.map.points) {
+                    let key = format!("meus:{c}");
+                    let mut shown = !self.mapv.map.hidden.contains(&key);
+                    let name = if c.is_empty() { tr!("(sem categoria)", "(no category)").to_owned() } else { c.clone() };
+                    if ui.checkbox(&mut shown, egui::RichText::new(name).color(color(&c))).changed() {
+                        if shown {
+                            self.mapv.map.hidden.remove(&key);
+                        } else {
+                            self.mapv.map.hidden.insert(key);
+                        }
+                        changed = true;
                     }
-                    changed = true;
                 }
-            }
-        });
+            });
         if changed {
             self.save_map();
         }

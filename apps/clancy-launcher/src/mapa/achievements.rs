@@ -12,17 +12,51 @@ use std::path::PathBuf;
 
 use crate::mapa::atlas::Atlas;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rarity {
+    Common,
+    Rare,
+    Epic,
+    Legendary,
+}
+
+impl Rarity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Rarity::Common => tr!("COMUM", "COMMON"),
+            Rarity::Rare => tr!("RARA", "RARE"),
+            Rarity::Epic => tr!("ÉPICA", "EPIC"),
+            Rarity::Legendary => tr!("LENDÁRIA", "LEGENDARY"),
+        }
+    }
+
+    pub fn from_points(points: u32) -> Self {
+        if points >= 150 {
+            Rarity::Legendary
+        } else if points >= 60 {
+            Rarity::Epic
+        } else if points >= 20 {
+            Rarity::Rare
+        } else {
+            Rarity::Common
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ach {
     pub id: String,
     pub icon: String,
+    /// Vector icon key for `crate::mapa::icons::draw_medal`.
+    pub icon_key: String,
     pub title: String,
     pub what: String,
-    /// The group of the map it is under ("" for the milestones of everything found).
+    /// The group of the map it is under ("" for milestones, "Special" for regional/combo/streak).
     pub group: String,
     pub have: usize,
     pub need: usize,
     pub points: u32,
+    pub rarity: Rarity,
 }
 
 impl Ach {
@@ -228,6 +262,7 @@ fn group_title(g: &str) -> &str {
         "Activities" => tr!("Atividades", "Activities"),
         "Crime" => tr!("Crime", "Crime"),
         "Other" => tr!("Outros", "Other"),
+        "Special" => tr!("Especiais", "Special"),
         _ => g,
     }
 }
@@ -293,12 +328,14 @@ pub fn list(a: &Atlas, taken: &BTreeSet<String>, standard: bool) -> Vec<Ach> {
             out.push(Ach {
                 id: format!("kind:{}:{p}", k.key),
                 icon: k.icon.clone(),
+                icon_key: k.key.clone(),
                 title: format!("{tier}: {name}"),
                 what,
                 group: k.group.clone(),
                 have: found.min(need),
                 need,
                 points,
+                rarity: Rarity::from_points(points),
             });
         }
     }
@@ -307,12 +344,14 @@ pub fn list(a: &Atlas, taken: &BTreeSet<String>, standard: bool) -> Vec<Ach> {
         out.push(Ach {
             id: format!("group:{g}"),
             icon: group_icon(g).to_owned(),
+            icon_key: "crown".into(),
             title: trf!("Mestre: {name}", "Master: {name}"),
             what: trf!("Encontre tudo de {name} ({total} itens).", "Find everything in {name} ({total} items)."),
             group: g.to_owned(),
             have: found.min(total),
             need: total,
             points: 150,
+            rarity: Rarity::Legendary,
         });
     }
     for (need, name, points) in milestones() {
@@ -322,26 +361,214 @@ pub fn list(a: &Atlas, taken: &BTreeSet<String>, standard: bool) -> Vec<Ach> {
         out.push(Ach {
             id: format!("all:{need}"),
             icon: "🏆".into(),
+            icon_key: "trophy".into(),
             title: name.to_owned(),
             what: trf!("Encontre {need} itens no mapa, de qualquer tipo.", "Find {need} items on the map, of any kind."),
             group: String::new(),
             have: all_found.min(need),
             need,
             points,
+            rarity: Rarity::from_points(points),
         });
     }
     if all > 0 {
         out.push(Ach {
             id: "all:100%".into(),
             icon: "👑".into(),
+            icon_key: "crown".into(),
             title: "100% Leonida".into(),
             what: trf!("Encontre todos os {all} itens do mapa.", "Find all {all} items on the map."),
             group: String::new(),
             have: all_found.min(all),
             need: all,
             points: 500,
+            rarity: Rarity::Legendary,
         });
     }
+    out
+}
+
+/// Full achievement list: standard map achievements + creative regional, combination and streak ones.
+pub fn list_full(
+    a: &Atlas,
+    taken: &BTreeSet<String>,
+    standard: bool,
+    recent_pickups: &[std::time::Instant],
+    unlocked: &BTreeMap<String, String>,
+) -> Vec<Ach> {
+    let mut out = list(a, taken, standard);
+
+    let foundable_kinds: BTreeSet<&str> = a.kinds.iter().filter(|k| k.found).map(|k| k.key.as_str()).collect();
+    let collectible_kinds: BTreeSet<&str> = a
+        .kinds
+        .iter()
+        .filter(|k| k.found && k.group == "Collectibles")
+        .map(|k| k.key.as_str())
+        .collect();
+
+    let mut kind_found: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut area_counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for l in a.locs.iter().filter(|l| !(standard && l.ultimate) && foundable_kinds.contains(l.kind.as_str())) {
+        let is_taken = taken.contains(&l.id);
+        if is_taken {
+            *kind_found.entry(l.kind.as_str()).or_default() += 1;
+        }
+        if !l.area.is_empty() {
+            let e = area_counts.entry(l.area.as_str()).or_default();
+            e.0 += 1;
+            if is_taken {
+                e.1 += 1;
+            }
+        }
+    }
+
+    // 1. Combination achievements ("Um de cada", "Luxo em Leonida", "Do fundo do mar ao céu")
+    let distinct_kinds = kind_found.len();
+    for (need, title, what, points) in [
+        (5usize, tr!("Um pouco de tudo", "A bit of everything"), tr!("Encontre pelo menos 1 item em 5 categorias diferentes.", "Find at least 1 item in 5 different categories."), 25u32),
+        (10usize, tr!("Colecionador eclético", "Eclectic collector"), tr!("Encontre pelo menos 1 item em 10 categorias diferentes.", "Find at least 1 item in 10 different categories."), 60u32),
+    ] {
+        if foundable_kinds.len() >= need {
+            out.push(Ach {
+                id: format!("combo:variety:{need}"),
+                icon: "✦".into(),
+                icon_key: "combo".into(),
+                title: title.into(),
+                what: what.into(),
+                group: "Special".into(),
+                have: distinct_kinds.min(need),
+                need,
+                points,
+                rarity: Rarity::from_points(points),
+            });
+        }
+    }
+
+    let active_collectibles: Vec<&str> = collectible_kinds
+        .iter()
+        .copied()
+        .filter(|k| a.locs.iter().any(|l| l.kind == *k && !(standard && l.ultimate)))
+        .collect();
+    if active_collectibles.len() >= 4 {
+        let have = active_collectibles.iter().filter(|k| kind_found.get(*k).copied().unwrap_or(0) > 0).count();
+        let need = active_collectibles.len();
+        out.push(Ach {
+            id: "combo:all_collectibles_one".into(),
+            icon: "✦".into(),
+            icon_key: "star".into(),
+            title: tr!("Degustação completa", "Full sampler").into(),
+            what: trf!("Encontre pelo menos 1 item de cada uma das {need} categorias de colecionáveis.", "Find at least 1 item in each of the {need} collectible categories."),
+            group: "Special".into(),
+            have: have.min(need),
+            need,
+            points: 80,
+            rarity: Rarity::Epic,
+        });
+    }
+
+    let has_kind = |k: &str| usize::from(kind_found.get(k).copied().unwrap_or(0) > 0);
+    if foundable_kinds.contains("watch") && foundable_kinds.contains("doubloon") {
+        let have = has_kind("watch") + has_kind("doubloon");
+        out.push(Ach {
+            id: "combo:luxury".into(),
+            icon: "⌚".into(),
+            icon_key: "watch".into(),
+            title: tr!("Vida de luxo", "High life").into(),
+            what: tr!("Encontre pelo menos 1 relógio de luxo e 1 dobrão.", "Find at least 1 luxury watch and 1 doubloon.").into(),
+            group: "Special".into(),
+            have,
+            need: 2,
+            points: 30,
+            rarity: Rarity::Rare,
+        });
+    }
+    if foundable_kinds.contains("underwater") && (foundable_kinds.contains("stunt") || foundable_kinds.contains("basejump")) {
+        let air = usize::from(kind_found.get("stunt").copied().unwrap_or(0) > 0 || kind_found.get("basejump").copied().unwrap_or(0) > 0);
+        let have = has_kind("underwater") + air;
+        out.push(Ach {
+            id: "combo:sea_and_sky".into(),
+            icon: "🌊".into(),
+            icon_key: "underwater".into(),
+            title: tr!("Do fundo do mar ao céu", "Deep sea to sky").into(),
+            what: tr!("Encontre 1 descoberta submarina e complete 1 salto acrobático ou BASE.", "Find 1 underwater discovery and 1 stunt or BASE jump.").into(),
+            group: "Special".into(),
+            have,
+            need: 2,
+            points: 35,
+            rarity: Rarity::Rare,
+        });
+    }
+
+    // 2. Regional achievements ("Limpe [Região]" & "Volta por Leonida")
+    let regions_visited = area_counts.values().filter(|(_, f)| *f > 0).count();
+    let total_regions = area_counts.len();
+    for (need, title, points) in [
+        (3usize, tr!("Pé na estrada", "Road trip"), 20u32),
+        (6usize, tr!("Volta por Leonida", "Around Leonida"), 50u32),
+    ] {
+        if total_regions >= need {
+            out.push(Ach {
+                id: format!("region:visited:{need}"),
+                icon: "🧭".into(),
+                icon_key: "region".into(),
+                title: title.into(),
+                what: trf!("Encontre itens em {need} regiões diferentes do mapa.", "Find items in {need} different map regions."),
+                group: "Special".into(),
+                have: regions_visited.min(need),
+                need,
+                points,
+                rarity: Rarity::from_points(points),
+            });
+        }
+    }
+
+    let mut major_areas: Vec<(&str, usize, usize)> = area_counts
+        .into_iter()
+        .filter(|(_, (total, _))| *total >= 10)
+        .map(|(name, (total, found))| (name, total, found))
+        .collect();
+    major_areas.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    major_areas.truncate(10);
+    for (area, total, found) in major_areas {
+        let slug: String = area.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let points = (40 + (total as u32 / 5)).min(120);
+        out.push(Ach {
+            id: format!("region:clear:{slug}"),
+            icon: "🧭".into(),
+            icon_key: "region".into(),
+            title: trf!("Limpe {area}", "Clear {area}"),
+            what: trf!("Encontre todos os {total} itens em {area}.", "Find all {total} items in {area}."),
+            group: "Special".into(),
+            have: found.min(total),
+            need: total,
+            points,
+            rarity: Rarity::from_points(points),
+        });
+    }
+
+    // 3. Streak / Session achievements (persisted once unlocked)
+    let in_10m = recent_pickups.iter().filter(|t| t.elapsed().as_secs() <= 600).count();
+    let in_30m = recent_pickups.iter().filter(|t| t.elapsed().as_secs() <= 1800).count();
+    for (id, count, need, title, what, points) in [
+        ("streak:3_10m", in_10m, 3usize, tr!("Na sequência", "On a roll"), tr!("Pegue 3 itens em menos de 10 minutos.", "Pick up 3 items within 10 minutes."), 20u32),
+        ("streak:5_10m", in_10m, 5usize, tr!("Mão quente", "Hot streak"), tr!("Pegue 5 itens em menos de 10 minutos.", "Pick up 5 items within 10 minutes."), 45u32),
+        ("streak:10_30m", in_30m, 10usize, tr!("Maratona de Leonida", "Leonida marathon"), tr!("Pegue 10 itens em menos de 30 minutos.", "Pick up 10 items within 30 minutes."), 75u32),
+    ] {
+        let have = if unlocked.contains_key(id) { need } else { count.min(need) };
+        out.push(Ach {
+            id: id.into(),
+            icon: "⚡".into(),
+            icon_key: "streak".into(),
+            title: title.into(),
+            what: what.into(),
+            group: "Special".into(),
+            have,
+            need,
+            points,
+            rarity: Rarity::from_points(points),
+        });
+    }
+
     out
 }
 

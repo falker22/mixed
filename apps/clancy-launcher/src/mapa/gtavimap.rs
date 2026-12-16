@@ -243,6 +243,29 @@ pub fn merge(atlas: &mut Atlas, files: &[String], moved: &mut Vec<(String, Strin
         }
         atlas.locs.push(l);
     }
+    // Ensure every GTAVIMap category exists in atlas.kinds so new collectibles
+    // (luxury watches, doubloons, underwater discoveries, Kenton relics, etc.) always appear.
+    for k in &kinds {
+        if atlas.kind(k).is_none() {
+            let colour = match k.as_str() {
+                "watch" => [234, 179, 8],
+                "doubloon" => [217, 119, 6],
+                "underwater" => [14, 165, 233],
+                "kenton" => [245, 158, 11],
+                "flamingo" => [236, 72, 153],
+                "scoop" => [249, 115, 22],
+                _ => [236, 72, 153],
+            };
+            atlas.kinds.push(crate::mapa::atlas::Kind {
+                key: k.clone(),
+                name: title(k),
+                colour,
+                icon: "•".to_owned(),
+                group: "Collectibles".to_owned(),
+                found: true,
+            });
+        }
+    }
 }
 
 #[cfg(test)]

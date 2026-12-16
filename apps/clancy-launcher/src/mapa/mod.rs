@@ -17,6 +17,7 @@ pub mod achievements;
 mod page_achievements;
 pub mod atlas;
 pub mod gtavimap;
+pub mod icons;
 pub mod json;
 pub mod live;
 pub mod map;
@@ -32,6 +33,10 @@ pub struct Hub {
     achievement_group: String,
     unlocked: std::collections::BTreeMap<String, String>,
     achievements_loaded: bool,
+    /// Timestamps of pickups made in this session (for streak achievements).
+    pub(super) recent_pickups: Vec<std::time::Instant>,
+    /// Queue of newly unlocked achievements to show as a glowing toast (also over the game).
+    pub(super) achievement_toasts: Vec<(achievements::Ach, std::time::Instant)>,
 }
 
 impl Hub {
@@ -46,11 +51,19 @@ impl Hub {
         self.sync_achievements();
     }
 
+    /// Records a new pickup in this session (for streak achievements).
+    pub(super) fn record_pickup(&mut self) {
+        let now = std::time::Instant::now();
+        self.recent_pickups.push(now);
+        self.recent_pickups.retain(|t| t.elapsed().as_secs() <= 1800);
+    }
+
     pub fn notifications(&mut self, ctx: &eframe::egui::Context) {
         self.ask_popup(ctx);
+        self.achievement_popup(ctx);
         self.messages.retain(|message| message.2.elapsed().as_secs() < 8);
         // Below the "did you pick it up?" card when it is open.
-        let y = if self.mapv.asking() { 290.0 } else { 24.0 };
+        let y = if self.mapv.asking() { 290.0 } else if !self.achievement_toasts.is_empty() { 132.0 } else { 24.0 };
         if let Some((ok, text, _)) = self.messages.last() {
             eframe::egui::Area::new(eframe::egui::Id::new("mixed-notification"))
                 .anchor(eframe::egui::Align2::RIGHT_TOP, [-30.0, y])

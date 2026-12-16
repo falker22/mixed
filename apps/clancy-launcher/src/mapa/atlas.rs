@@ -212,7 +212,8 @@ pub fn download() -> Result<Atlas> {
 /// which are captures of the game).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Asset {
-    Tile(u32, u32, u32),
+    /// `(night, z, x, y)`
+    Tile(bool, u32, u32, u32),
     Pin(String),
 }
 
@@ -220,7 +221,8 @@ impl Asset {
     fn path(&self) -> (String, PathBuf) {
         let d = dir();
         match self {
-            Asset::Tile(z, x, y) => (format!("{SITE}/tiles/day/{z}/{z},{y},{x}.webp"), d.join("tiles").join(format!("{z}-{y}-{x}.webp"))),
+            Asset::Tile(false, z, x, y) => (format!("{SITE}/tiles/day/{z}/{z},{y},{x}.webp"), d.join("tiles").join(format!("{z}-{y}-{x}.webp"))),
+            Asset::Tile(true, z, x, y) => (format!("{SITE}/tiles/night/{z}/{z},{y},{x}.webp"), d.join("tiles-night").join(format!("{z}-{y}-{x}.webp"))),
             // (The meteorites' own pin is a rock with no pin around it: the hidden packages' pin is
             // taken and a meteorite drawn on it, kept apart from the site's.)
             Asset::Pin(p) if p == "meteorite" => (format!("{SITE}/icons/pins/hidden-package.webp"), d.join("pins").join("meteorite-mixed.webp")),

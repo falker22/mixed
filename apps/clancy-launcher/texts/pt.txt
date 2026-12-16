@@ -364,6 +364,7 @@ pc_vram = {0} GB de memória de vídeo
 perf = Painel de desempenho desde o início
 perf_note = F9 alterna durante o jogo
 play = Jogar
+play_opening = Abrindo…
 play_tip = Abrir o jogo (Enter)
 power_note = O Windows está segurando o desempenho deste PC: {0}. Para jogar, ligue o carregador e escolha o modo de energia Melhor desempenho (Configurações > Sistema > Energia e bateria).
 power_r_balanced = o modo de energia do notebook é Equilibrado

@@ -5842,6 +5842,9 @@ impl State {
             let traces = stage.walks_listed
                 || stage.heap_structures
                 || stage.root_srvs.iter().any(|&(slot, _)| clancy_shader::emit::sites::is_rtas_slot(slot));
+            if !traces && !crate::rayregen::began() {
+                continue;
+            }
             let (mut writes, mut reads) = (Vec::new(), Vec::new());
             for u in stage.translated().used.iter().filter(|u| u.root == RootType::Table) {
                 let into = match u.kind {

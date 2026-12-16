@@ -633,11 +633,10 @@ fn dlss(hash: &str, image: &clancy_loader::LoadedImage) -> Result<()> {
     }
     // Mixed: FSR Ray Regeneration, whether this device runs AMD's denoiser (RDNA 4 and later).
     // Asked for only (`CLANCY_RAYREGEN=1`).
+    // The check needs the card, which is not opened yet: it runs at the first ray-traced frame
+    // and goes to play.log.
     if clancy_hle::rayregen::asked() {
-        match clancy_hle::rayregen::prepare() {
-            Ok(line) => println!("dlss           FSR Ray Regeneration: {line}"),
-            Err(why) => println!("dlss           FSR Ray Regeneration not there: {why}"),
-        }
+        println!("dlss           FSR Ray Regeneration: asked; the card is checked at the first ray-traced frame (play.log)");
     }
     if !ready {
         not_used("neither DLSS, FSR nor DittoSR is there");

@@ -178,6 +178,8 @@ pub struct App {
     /// When this folder's running game was last looked for, and its processes (PLAY becomes
     /// End game while it runs).
     running: (Option<std::time::Instant>, Vec<u32>),
+    /// Mixed: when PLAY was last clicked; it reads "Opening..." until the game runs (or 30 s).
+    opening: Option<std::time::Instant>,
     /// Windows' GPU timeout as last read (`None` inside: not set, 2 s), and the answer of the
     /// Administrator run that changes it, while it runs (on a thread of its own).
     tdr: (Option<Option<u32>>, Option<Receiver<Option<u32>>>),
@@ -270,6 +272,7 @@ impl App {
             mods_view: None,
             opts: OptionsView::default(),
             running: (None, Vec::new()),
+            opening: None,
             tdr: (None, None),
             last_crash: None,
             donors: (Vec::new(), None),
@@ -1626,7 +1629,8 @@ impl eframe::App for App {
         if PAGES[self.page].0 != "game_mods" {
             self.mods_view = None;
         }
-        if enter && self.root.layer.is_some() {
+        if enter && self.root.layer.is_some() && self.opening.is_none() && self.running.1.is_empty() {
+            self.opening = Some(std::time::Instant::now());
             self.play(&ctx, 0);
         }
         if let Some(then) = self.show_dialog(&ctx) {

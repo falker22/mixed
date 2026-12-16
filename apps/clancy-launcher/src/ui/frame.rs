@@ -98,7 +98,21 @@ impl App {
         ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::LINE));
         // While this folder's game runs, PLAY ends it instead (after a question).
         let ending = !self.running.1.is_empty();
-        let play_label = if ending { self.t("end_game") } else { self.t("play") };
+        // Mixed: after a click, "Opening..." until the game's process is there (or 30 s).
+        if ending || !self.dialogs.is_empty() || self.opening.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(30)) {
+            self.opening = None;
+        }
+        let opening = self.opening.is_some();
+        if opening {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        let play_label = if ending {
+            self.t("end_game")
+        } else if opening {
+            self.t("play_opening")
+        } else {
+            self.t("play")
+        };
         let play_w = (ui.fonts_mut(|f| f.layout_no_wrap(play_label.to_owned(), cond(17.0), c::TEXT).size().x) + 90.0).max(180.0);
         let play_rect = Rect::from_min_size(pos2(rect.right() - 24.0 - play_w, rect.center().y - 23.0), vec2(play_w, 46.0));
         let enabled = self.root.layer.is_some() && self.task.is_none();
@@ -125,7 +139,13 @@ impl App {
                 } else {
                     c::ACCENT
                 };
-                if on && !ending { super::theme::gradient_round(ui.painter(), r, 14.0, c::ACCENT, Color32::from_rgb(255, 133, 61)); } else { ui.painter().rect_filled(r, CornerRadius::same(14), fill); }
+                if on && !ending {
+                    // Mixed: the gradient shows the press (darker), the hover (lighter) and the
+                    // wait while the game opens (dimmed).
+                    let shade = |col: Color32, k: f32| Color32::from_rgb((col.r() as f32 * k).min(255.0) as u8, (col.g() as f32 * k).min(255.0) as u8, (col.b() as f32 * k).min(255.0) as u8);
+                    let k = if opening || resp.is_pointer_button_down_on() { 0.72 } else if resp.hovered() { 1.12 } else { 1.0 };
+                    super::theme::gradient_round(ui.painter(), r, 14.0, shade(c::ACCENT, k), shade(Color32::from_rgb(255, 133, 61), k));
+                } else { ui.painter().rect_filled(r, CornerRadius::same(14), fill); }
                 if ending {
                     ui.painter().rect_stroke(r, CornerRadius::same(14), Stroke::new(1.0, c::BAD), StrokeKind::Inside);
                 }
@@ -174,7 +194,8 @@ impl App {
         let _ = nav_w;
         if clicked && ending {
             self.ask(self.t("m_end_game"), Kind::Question, Then::EndOnly(self.running.1.clone()));
-        } else if clicked {
+        } else if clicked && !opening {
+            self.opening = Some(std::time::Instant::now());
             self.play(ctx, 0);
         }
     }

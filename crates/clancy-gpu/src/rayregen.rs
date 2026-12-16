@@ -289,6 +289,14 @@ pub(crate) fn following() -> bool {
     asked() && !FOLLOWED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the first tracing dispatch was seen: before it, a dispatch that traces no rays is not
+/// looked at (no table read), so menus and loading cost nothing.
+static BEGAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn began() -> bool {
+    BEGAN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A texture as the log names it: its address, DXGI format number, size, levels and layers;
 /// `buffer` for one that is not a texture.
 fn describe(resource: usize) -> String {
@@ -334,7 +342,14 @@ pub(crate) fn note_dispatch(hash: &str, traces: bool, writes: &[Named], reads: &
     let depth = if traces {
         if chain.began == 0 {
             chain.began = frame;
+            BEGAN.store(true, std::sync::atomic::Ordering::Relaxed);
             tracing::info!("FSR Ray Regeneration: following the title's ray-traced chain for {FRAMES} frames (CLANCY_RAYREGEN)");
+            // The card is open now (it was not when the hooks were set): whether it runs the
+            // denoiser, once.
+            match prepare() {
+                Ok(line) => tracing::info!("FSR Ray Regeneration: {line}"),
+                Err(why) => tracing::warn!("FSR Ray Regeneration not there: {why}"),
+            }
         }
         1
     } else {

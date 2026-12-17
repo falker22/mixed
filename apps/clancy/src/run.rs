@@ -303,6 +303,7 @@ pub fn run(
     crate::hooks::wcheap_final(&hash, image.base());
     // After the other hooks, whose checks read the title's own bytes.
     zero_loops(&image);
+    jsav_find(&image);
     dlss(&hash, &image)?;
     apply_denoiser_patches(&hash, image.base());
     if clancy_hle::modules::d3d12x::virtual_hud()
@@ -1346,6 +1347,51 @@ fn zero_loops(image: &clancy_loader::LoadedImage) {
             "console instructions: the title's clzero loops done by stores of ours (CLANCY_ZERO_LOOPS)"
         ),
         Err(e) => tracing::warn!("console instructions: clzero loops not patched: {e}"),
+    }
+}
+
+/// Mixed: where the title's code reads and writes its save block (`JSAV`), found and logged
+/// (`clancy_loader::jsavfind`) with `CLANCY_JSAV_FIND=1` or `CLANCY_JSAV=1`. Nothing is
+/// patched; the lines say which functions to hook next.
+fn jsav_find(image: &clancy_loader::LoadedImage) {
+    let on = |k: &str| std::env::var(k).is_ok_and(|v| matches!(v.trim(), "1" | "on"));
+    if !on("CLANCY_JSAV_FIND") && !on("CLANCY_JSAV") {
+        return;
+    }
+    const EXECUTE: u32 = 0x2000_0000;
+    let base = image.base();
+    let info = image.info();
+    let size = info.size_of_image as usize;
+    let started = std::time::Instant::now();
+    // SAFETY: the image is mapped at `base`, `size` bytes; no title code runs yet.
+    let funcs = match unsafe { clancy_loader::jsavfind::exception_table(base, size) } {
+        Some((rva, len)) => {
+            // SAFETY: as above; the table and the unwind info are in the image.
+            let image_bytes = unsafe { std::slice::from_raw_parts(base as *const u8, size) };
+            clancy_loader::jsavfind::functions(&image_bytes[rva as usize..(rva + len) as usize], image_bytes)
+        }
+        None => Vec::new(),
+    };
+    let mut found = Vec::new();
+    for s in info.sections.iter().filter(|s| s.characteristics & EXECUTE != 0) {
+        // SAFETY: an executable section of the mapped image.
+        let code = unsafe { std::slice::from_raw_parts((base + s.rva as usize) as *const u8, s.virtual_size as usize) };
+        found.extend(clancy_loader::jsavfind::find(code, s.rva, base as u64, &funcs));
+    }
+    tracing::info!(
+        found = found.len(),
+        functions = funcs.len(),
+        ms = started.elapsed().as_millis() as u64,
+        "jsav find: instructions with the save's magic JSAV in the title's code"
+    );
+    for f in found.iter().take(64) {
+        tracing::info!(
+            "jsav find: {:?} at +{:#x} in function {} ({})",
+            f.use_,
+            f.at - base as u64,
+            f.function.map_or("unknown".to_string(), |(b, e)| format!("+{:#x}..+{:#x}", b - base as u64, e - base as u64)),
+            f.text
+        );
     }
 }
 

@@ -72,6 +72,7 @@ mod tls;
 mod tls_watch;
 pub mod vehicle_notch;
 mod windows;
+pub mod jsavfind;
 pub mod zeroloops;
 
 pub use crash::{

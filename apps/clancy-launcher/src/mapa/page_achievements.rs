@@ -102,6 +102,8 @@ impl Hub {
                 // never take the focus from the game, nor its clicks
                 .with_active(false)
                 .with_mouse_passthrough(true)
+                // see-through outside the card, so its round corners show no square behind them
+                .with_transparent(true)
                 .with_taskbar(false)
                 .with_resizable(false)
                 .with_inner_size([width, 104.0])

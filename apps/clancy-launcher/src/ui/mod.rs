@@ -1570,6 +1570,13 @@ impl App {
 use egui::Widget as _;
 
 impl eframe::App for App {
+    /// Fully see-through behind what is painted: the achievement card's own window is
+    /// transparent outside its round corners (the main window is opaque, and every pixel of it
+    /// is painted by a panel).
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.first_frames(&ctx);

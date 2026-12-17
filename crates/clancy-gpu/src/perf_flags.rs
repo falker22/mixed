@@ -181,6 +181,33 @@ pub(crate) fn opt_skip_untouched_lists() -> bool {
     })
 }
 
+/// `CLANCY_JOIN_SUBMITS` (Mixed, off by default): a title submission to the
+/// graphics queue sent while the card still has at least
+/// [`JOIN_BEHIND`] of the queue's submissions to run is held and sent in
+/// one `ExecuteCommandLists` with the next one, behind one signal. The card
+/// sat about 70 us idle at the start of each submission it was sent well
+/// ahead of (RX 9070 XT, about 30 a frame); joined, it starts the second
+/// with no gap. A held submission is sent at the latest after
+/// [`JOIN_MOST_US`], and before anything else is sent to the queue or
+/// waits on its fence.
+#[inline]
+pub(crate) fn join_submits() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = skip_untouched_asked(std::env::var_os("CLANCY_JOIN_SUBMITS").as_deref());
+        tracing::info!(on, "perf: join graphics submissions sent while the card is behind (CLANCY_JOIN_SUBMITS)");
+        on
+    })
+}
+
+/// How many of the graphics queue's signals the card must still have to
+/// run for a submission to be held ([`join_submits`]).
+pub(crate) const JOIN_BEHIND: u64 = 3;
+/// The longest a submission is held ([`join_submits`]), in microseconds.
+pub(crate) const JOIN_MOST_US: u64 = 1500;
+/// The most lists a held batch grows to before it is sent.
+pub(crate) const JOIN_MOST_LISTS: usize = 96;
+
 /// An opt-in switch (`CLANCY_OPT_SKIP_UNTOUCHED_LISTS`, `CLANCY_RETIRE_HOLD`):
 /// on only with `1` or `on`.
 fn skip_untouched_asked(value: Option<&std::ffi::OsStr>) -> bool {

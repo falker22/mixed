@@ -65,6 +65,17 @@ thread_local! {
     static TARGET_VIEWS: std::cell::OnceCell<TargetViews> = const { std::cell::OnceCell::new() };
 }
 
+/// Lists of the graphics queue not sent yet, and the fence value given out
+/// for them (`CLANCY_JOIN_SUBMITS`).
+struct Held {
+    lists: Vec<Option<ID3D12CommandList>>,
+    value: u64,
+    since: std::time::Instant,
+}
+
+/// Held graphics batches made and sent with the next (diagnostics).
+static JOINED: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
 pub(crate) struct Host {
     pub(crate) device: ID3D12Device,
     /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
@@ -81,6 +92,9 @@ pub(crate) struct Host {
     /// for last ([`Host::order`]); held while a wait is put on a queue, so
     /// that what any thread sends after it is behind it.
     waited: Mutex<[u64; 2]>,
+    /// A graphics submission held to be sent with the next
+    /// (`CLANCY_JOIN_SUBMITS`, [`Host::send_or_hold`]).
+    held: Mutex<Option<Held>>,
     /// Per host queue, the other queue's fence value the title's waits put
     /// its work behind, the highest so far ([`Host::title_ordered`]).
     ordered: [std::sync::atomic::AtomicU64; 2],
@@ -2201,6 +2215,37 @@ fn vkd3d_reports_faults() -> Option<String> {
 /// behaves as before: nothing executes).
 static HOST: OnceLock<Option<Host>> = OnceLock::new();
 
+/// Starts, once, the thread that sends a held graphics batch
+/// (`CLANCY_JOIN_SUBMITS`) once it has waited
+/// [`crate::perf_flags::JOIN_MOST_US`], and says every 10 s how many were
+/// held and joined.
+fn join_watch() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new().name("clancy-join-submits".into()).spawn(|| {
+            let most = std::time::Duration::from_micros(crate::perf_flags::JOIN_MOST_US);
+            let mut said = std::time::Instant::now();
+            loop {
+                std::thread::sleep(std::time::Duration::from_micros(250));
+                let Some(host) = host_if_initialized() else { continue };
+                {
+                    let mut held = host.held.lock().unwrap_or_else(|e| e.into_inner());
+                    if held.as_ref().is_some_and(|h| h.since.elapsed() >= most)
+                        && let Some(h) = held.take()
+                    {
+                        host.send_held(h);
+                    }
+                }
+                if said.elapsed() >= std::time::Duration::from_secs(10) {
+                    said = std::time::Instant::now();
+                    let [made, joined, alone] = JOINED.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+                    tracing::info!(made, joined, sent_alone = alone, "join submits (CLANCY_JOIN_SUBMITS): graphics submissions held, joined with the next, and sent alone in the last 10 s");
+                }
+            }
+        });
+    });
+}
+
 pub(crate) fn initialized<T>(cell: &OnceLock<Option<T>>) -> Option<&T> {
     cell.get().and_then(Option::as_ref)
 }
@@ -3224,6 +3269,7 @@ fn create() -> windows::core::Result<Host> {
             submitted: Mutex::new([0; 2]),
             signalled: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
             waited: Mutex::new([0; 2]),
+            held: Mutex::new(None),
             ordered: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
             sends_made: std::sync::atomic::AtomicBool::new(false),
             sends_at: std::sync::atomic::AtomicU64::new(0),
@@ -7829,6 +7875,10 @@ fn late_threads() {
 /// as waiting for the card. The caller may hold the submission lock: the
 /// thread that lands flights never takes it.
 fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
+    // A held graphics batch (`CLANCY_JOIN_SUBMITS`) may be what is waited for.
+    if let Some(host) = host_if_initialized() {
+        host.flush_held();
+    }
     let mut line = line();
     if done(&line) {
         return;
@@ -7932,6 +7982,9 @@ fn relay_worker() {
             Err((queue, target)) => {
                 let waiting = std::time::Instant::now();
                 // SAFETY: the flight's queue's fence and this thread's event.
+                if queue == crate::queues::GRAPHICS {
+                    host.flush_held();
+                }
                 let waited = unsafe {
                     host.fences[queue].SetEventOnCompletion(target, event).map(|()| {
                         wait_card(event, "the relay");
@@ -8841,6 +8894,7 @@ impl Host {
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
+                    self.flush_held();
                     self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
                 })?;
@@ -8919,6 +8973,7 @@ impl Host {
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
+                    self.flush_held();
                     self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
                 })?;
@@ -9200,6 +9255,9 @@ impl Host {
     /// under the lock of [`Host::copy_waited`], so that whatever any thread
     /// sends to the queue after it returns is behind the copies.
     fn behind_copies(&self, queue: usize) {
+        if queue == crate::queues::GRAPHICS {
+            self.flush_held();
+        }
         self.signal_copies();
         let value = self.copy_sent.load(Ordering::Acquire);
         let mut waited = self.copy_waited.lock().unwrap_or_else(|e| e.into_inner());
@@ -9370,6 +9428,7 @@ impl Host {
                     crate::cardzones::layer_close(&list);
                     crate::submitzones::host(|| -> windows::core::Result<()> {
                         list.Close()?;
+                        self.flush_held();
                         self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
                         Ok(())
                     })?;
@@ -9553,6 +9612,7 @@ impl Host {
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
+                    self.flush_held();
                     self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
                 })?;
@@ -9646,6 +9706,7 @@ impl Host {
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
+                    self.flush_held();
                     self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
                 })?;
@@ -9692,6 +9753,7 @@ impl Host {
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
+                    self.flush_held();
                     self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
                 })?;
@@ -10066,6 +10128,7 @@ impl Host {
                     crate::cardzones::layer_close(list);
                     crate::submitzones::host(|| -> windows::core::Result<()> {
                         list.Close()?;
+                        self.flush_held();
                         self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
                         Ok(())
                     })?;
@@ -10104,6 +10167,7 @@ impl Host {
                     crate::cardzones::layer_close(list);
                     crate::submitzones::host(|| -> windows::core::Result<()> {
                         list.Close()?;
+                        self.flush_held();
                         self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
                         Ok(())
                     })?;
@@ -10361,6 +10425,7 @@ impl Host {
                     list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                 }
                 list.Close()?;
+                self.flush_held();
                 let graphics = &self.queues[crate::queues::GRAPHICS];
                 graphics.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>()?)]);
                 graphics.Signal(fence, sent)?;
@@ -10949,6 +11014,7 @@ impl Host {
                         list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
                     }
                     list.Close()?;
+                    self.flush_held();
                     self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
                     self.card_sent(crate::queues::GRAPHICS);
                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
@@ -11007,6 +11073,7 @@ impl Host {
     /// lock of [`Host::waited`], so that whatever any thread sends to the
     /// queue after it returns is behind the wait.
     fn order(&self, queue: usize, value: u64, why: usize) -> bool {
+        self.flush_held();
         let mut waited = self.waited.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: a plain query.
         if value <= waited[queue] || unsafe { self.fences[crate::queues::other(queue)].GetCompletedValue() } >= value {
@@ -11131,6 +11198,15 @@ impl Host {
     /// Signals host queue `queue`'s fence behind what was sent to it: the
     /// value (`submitted` is the submission lock's).
     fn signal(&self, submitted: &mut [u64; 2], queue: usize) -> windows::core::Result<u64> {
+        if queue == crate::queues::GRAPHICS {
+            // (A held batch's value is below this one: it goes first.)
+            self.flush_held();
+        }
+        self.signal_raw(submitted, queue)
+    }
+
+    /// [`Host::signal`] with no held batch to send first (the caller sent it).
+    fn signal_raw(&self, submitted: &mut [u64; 2], queue: usize) -> windows::core::Result<u64> {
         submitted[queue] += 1;
         let value = submitted[queue];
         // SAFETY: our queue and its fence.
@@ -11149,6 +11225,18 @@ impl Host {
         queue: usize,
         lists: &[Option<ID3D12CommandList>],
     ) -> windows::core::Result<u64> {
+        // A held batch goes in front, in the same call: its value is below
+        // the one signalled here.
+        let mut held = self.held_of(queue);
+        let joined: Vec<Option<ID3D12CommandList>>;
+        let lists = match held.as_mut().and_then(|h| h.take()) {
+            Some(h) => {
+                JOINED[1].fetch_add(1, Ordering::Relaxed);
+                joined = h.lists.into_iter().chain(lists.iter().cloned()).collect();
+                &joined[..]
+            }
+            None => lists,
+        };
         // (None where every list of the submission was left out: then only
         // the signal is sent.)
         if !lists.is_empty() {
@@ -11166,7 +11254,90 @@ impl Host {
         }
         #[cfg(not(feature = "diagnostics"))]
         crate::queues::sent(queue, false);
-        self.signal(submitted, queue)
+        let value = if held.is_some() { self.signal_raw(submitted, queue) } else { self.signal(submitted, queue) };
+        drop(held);
+        value
+    }
+
+    /// The held graphics batch's lock, for a send to `queue` (`None` for
+    /// the compute queue or with `CLANCY_JOIN_SUBMITS` off).
+    fn held_of(&self, queue: usize) -> Option<std::sync::MutexGuard<'_, Option<Held>>> {
+        (queue == crate::queues::GRAPHICS && crate::perf_flags::join_submits())
+            .then(|| self.held.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Sends the held graphics batch, if any, behind its own signal: before
+    /// anything else goes to the graphics queue or waits for its fence by
+    /// another way than [`Host::send_lists`].
+    pub(crate) fn flush_held(&self) {
+        if !crate::perf_flags::join_submits() {
+            return;
+        }
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = held.take() {
+            self.send_held(h);
+        }
+    }
+
+    fn send_held(&self, h: Held) {
+        let queue = crate::queues::GRAPHICS;
+        // SAFETY: closed lists, our queue and fence.
+        let sent = unsafe {
+            self.queues[queue].ExecuteCommandLists(&h.lists);
+            self.queues[queue].Signal(&self.fences[queue], h.value)
+        };
+        if let Err(e) = sent {
+            fail(format_args!("a held graphics submission could not be followed by its signal ({e})"));
+        }
+        JOINED[2].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// [`Host::send_lists`], or, with `CLANCY_JOIN_SUBMITS` and the card
+    /// [`crate::perf_flags::JOIN_BEHIND`] signals behind on the graphics
+    /// queue, the lists held to go with the next send, the fence value
+    /// given out for them now. The value is not reached before they are
+    /// sent: whoever would wait for it sends them first ([`Host::flush_held`]),
+    /// and a thread of ours sends them after
+    /// [`crate::perf_flags::JOIN_MOST_US`].
+    fn send_or_hold(
+        &self,
+        submitted: &mut [u64; 2],
+        queue: usize,
+        lists: &[Option<ID3D12CommandList>],
+    ) -> windows::core::Result<u64> {
+        if queue != crate::queues::GRAPHICS || !crate::perf_flags::join_submits() || lists.is_empty() {
+            return self.send_lists(submitted, queue, lists);
+        }
+        // SAFETY: a plain query.
+        let done = unsafe { self.fences[queue].GetCompletedValue() };
+        if submitted[queue] < done.saturating_add(crate::perf_flags::JOIN_BEHIND) {
+            return self.send_lists(submitted, queue, lists);
+        }
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut all, since) = match held.take() {
+            Some(h) => {
+                JOINED[1].fetch_add(1, Ordering::Relaxed);
+                (h.lists, h.since)
+            }
+            None => (Vec::new(), std::time::Instant::now()),
+        };
+        all.extend(lists.iter().cloned());
+        if all.len() > crate::perf_flags::JOIN_MOST_LISTS
+            || since.elapsed() >= std::time::Duration::from_micros(crate::perf_flags::JOIN_MOST_US)
+        {
+            drop(held);
+            return self.send_lists(submitted, queue, &all);
+        }
+        crate::cardzones::sending(self, queue);
+        crate::queues::sent(queue, false);
+        submitted[queue] += 1;
+        let value = submitted[queue];
+        self.signalled[queue].store(value, Ordering::Release);
+        JOINED[0].fetch_add(1, Ordering::Relaxed);
+        *held = Some(Held { lists: all, value, since });
+        drop(held);
+        join_watch();
+        Ok(value)
     }
 
     /// [`Host::send_lists`] in groups: `lists` up to each of `ends` (places
@@ -11186,6 +11357,9 @@ impl Host {
     ) -> windows::core::Result<(Vec<u64>, u64)> {
         let mut marks = Vec::with_capacity(ends.len());
         let mut start = 0;
+        if !ends.is_empty() && queue == crate::queues::GRAPHICS {
+            self.flush_held();
+        }
         for &end in ends {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
@@ -11194,7 +11368,11 @@ impl Host {
             crate::queues::marked(queue);
             start = end;
         }
-        let last = self.send_lists(submitted, queue, &lists[start..])?;
+        let last = if ends.is_empty() {
+            self.send_or_hold(submitted, queue, &lists[start..])?
+        } else {
+            self.send_lists(submitted, queue, &lists[start..])?
+        };
         Ok((marks, last))
     }
 
@@ -11286,6 +11464,7 @@ impl Host {
     /// tiles. Either way the send is marked, so that every compute submission
     /// from here on goes behind it ([`Host::sends_signal`]).
     pub(crate) fn tiles_send(&self, unmaps: bool, send: impl FnOnce(&ID3D12CommandQueue)) {
+        self.flush_held();
         Self::send_tile_mappings(
             unmaps,
             || self.behind_copies(crate::queues::GRAPHICS),
@@ -11598,6 +11777,7 @@ impl Host {
     pub(crate) fn run_own(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
         // SAFETY: a closed list, our queue and the caller's fence.
         unsafe {
+            self.flush_held();
             self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
             self.queues[crate::queues::GRAPHICS].Signal(fence, value)?;
         }
@@ -17052,6 +17232,7 @@ impl Host {
         frame: u64,
     ) -> Option<bool> {
         let _zone = clancy_tracy::zone!("present: copy and Present");
+        self.flush_held();
         let texture = &shown.texture;
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };

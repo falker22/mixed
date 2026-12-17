@@ -68,6 +68,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("mx_defer", "off"),
     ("mx_defer_boost", "off"),
     ("mx_join", "off"),
+    ("mx_jsav_find", "off"),
     ("mx_rayregen", "off"),
     ("mx_prio_cap", "on"),
     ("mx_root_amd", "on"),

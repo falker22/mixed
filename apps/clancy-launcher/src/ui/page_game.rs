@@ -154,7 +154,10 @@ impl App {
         } else {
             rows.push(("st_agility", Dot::Bad, self.t("agility_missing").to_owned(), String::new(), Some(deps::Set::Agility)));
         }
-        if play::has_fsr(l) {
+        if play::has_fsr(l) && !play::has_fsr_denoiser(l) {
+            // Mixed: the FSR there, without the denoiser that came with it later.
+            rows.push(("st_fsr", Dot::Warn, self.t("fsr_denoiser_missing").to_owned(), String::new(), Some(deps::Set::Fsr)));
+        } else if play::has_fsr(l) {
             rows.push(("st_fsr", Dot::Good, found.clone(), l.map(|l| l.bin.join("fsr").display().to_string()).unwrap_or_default(), None));
         } else {
             rows.push(("st_fsr", Dot::Warn, self.t("fsr_missing").to_owned(), String::new(), Some(deps::Set::Fsr)));

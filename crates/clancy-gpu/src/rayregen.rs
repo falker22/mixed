@@ -261,8 +261,11 @@ pub(crate) type Named = (u8, u32, usize);
 /// How deep the chain from the tracing programs is followed: what they write (1), what reads
 /// that and writes (2), and so on.
 const DEPTH: u8 = 4;
-/// Lines said at most, in all.
-const MOST_LINES: u32 = 80;
+/// Lines said at most for the programs that read the chain, and for those that trace rays (each
+/// tracing program is said even once the readers filled theirs: the first run filled all 80 with
+/// readers of one program's buffers in one frame).
+const MOST_LINES: u32 = 40;
+const MOST_TRACERS: u32 = 24;
 /// Frames the chain is followed for once the first tracing dispatch is seen.
 const FRAMES: u64 = 4;
 
@@ -275,6 +278,7 @@ struct Chain {
     /// Programs already said.
     said: std::collections::HashSet<String>,
     lines: u32,
+    tracers: u32,
     /// Dispatches seen in the frame (`frame`, count) for each line's place in it.
     frame: u64,
     order: u32,
@@ -298,6 +302,15 @@ pub(crate) fn began() -> bool {
 }
 
 /// A texture as the log names it: its address, DXGI format number, size, levels and layers;
+/// Whether the title resource is a texture the host has: only those are followed (buffers and
+/// resources with no host copy are said, not followed: every pass reads some of them).
+fn is_texture(resource: usize) -> bool {
+    crate::resource::host_resource(resource as crate::object::This).is_some_and(|r| {
+        // SAFETY: a live host resource the title's resource table holds.
+        unsafe { r.GetDesc() }.Dimension != windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_BUFFER
+    })
+}
+
 /// `buffer` for one that is not a texture.
 fn describe(resource: usize) -> String {
     match crate::resource::host_resource(resource as crate::object::This) {
@@ -328,7 +341,8 @@ pub(crate) fn note_dispatch(hash: &str, traces: bool, writes: &[Named], reads: &
     let frame = crate::queue::presented().saturating_add(1);
     let mut guard = CHAIN.lock().unwrap_or_else(|e| e.into_inner());
     let chain = guard.get_or_insert_with(Chain::default);
-    if chain.lines >= MOST_LINES || (chain.began != 0 && frame > chain.began + FRAMES) {
+    let full = chain.lines >= MOST_LINES && chain.tracers >= MOST_TRACERS;
+    if full || (chain.began != 0 && frame > chain.began + FRAMES) {
         if !FOLLOWED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             tracing::info!(programs = chain.said.len(), textures = chain.textures.len(), "FSR Ray Regeneration chain: done");
         }
@@ -359,12 +373,25 @@ pub(crate) fn note_dispatch(hash: &str, traces: bool, writes: &[Named], reads: &
         }
     };
     for &(_, _, r) in writes {
-        chain.textures.entry(r).or_insert((depth, hash.to_owned()));
+        if is_texture(r) {
+            chain.textures.entry(r).or_insert((depth, hash.to_owned()));
+        }
+    }
+    if traces {
+        if chain.tracers >= MOST_TRACERS {
+            return;
+        }
+    } else if chain.lines >= MOST_LINES {
+        return;
     }
     if !chain.said.insert(hash.to_owned()) {
         return;
     }
-    chain.lines += 1;
+    if traces {
+        chain.tracers += 1;
+    } else {
+        chain.lines += 1;
+    }
     let after = from.map_or(String::new(), |(d, by)| format!(" after {by} (step {d})"));
     tracing::info!(
         "FSR Ray Regeneration chain: step {depth} program {hash}{} (frame {frame}, dispatch {} of it){after}; writes {}; reads {}",

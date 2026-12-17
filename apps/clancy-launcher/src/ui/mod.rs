@@ -652,7 +652,7 @@ impl App {
             return;
         }
         let mut sets = vec![deps::Set::Agility];
-        if !play::has_fsr(layer) {
+        if !play::has_fsr(layer) || !play::has_fsr_denoiser(layer) {
             sets.push(deps::Set::Fsr);
         }
         if self.has_nvidia && !play::has_dlss_all(layer) {

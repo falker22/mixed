@@ -11,6 +11,11 @@ use crate::system::{self, RES_SIZES};
 pub const STORE_ID_ULTIMATE_EDITION: &str = "9PN4LLBR8RCH";
 pub const STORE_ID_VICE_CITY_PACK: &str = "9PLVSSH8849X";
 
+/// Mixed: AMD's denoiser (FSR Ray Regeneration) beside the FSR loader.
+pub fn has_fsr_denoiser(layer: Option<&Layer>) -> bool {
+    layer.is_some_and(|l| l.bin.join("fsr").join("amd_fidelityfx_denoiser_dx12.dll").is_file())
+}
+
 pub fn has_fsr(layer: Option<&Layer>) -> bool {
     layer.is_some_and(|l| l.bin.join("fsr").join("amd_fidelityfx_loader_dx12.dll").is_file())
 }

@@ -359,11 +359,11 @@ pub(crate) fn note_dispatch(hash: &str, traces: bool, writes: &[Named], reads: &
             BEGAN.store(true, std::sync::atomic::Ordering::Relaxed);
             tracing::info!("FSR Ray Regeneration: following the title's ray-traced chain for {FRAMES} frames (CLANCY_RAYREGEN)");
             // The card is open now (it was not when the hooks were set): whether it runs the
-            // denoiser, once.
-            match prepare() {
+            // denoiser, once, on a thread of its own (the first run held the frame 4 s for it).
+            let _ = std::thread::Builder::new().name("clancy-rayregen-probe".into()).spawn(|| match prepare() {
                 Ok(line) => tracing::info!("FSR Ray Regeneration: {line}"),
                 Err(why) => tracing::warn!("FSR Ray Regeneration not there: {why}"),
-            }
+            });
         }
         1
     } else {

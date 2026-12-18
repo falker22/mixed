@@ -97,11 +97,14 @@ pub fn draw_cluster(painter: &Painter, at: Pos2, count: usize, key: &str, fallba
     painter.circle_filled(at, r + 3.2, accent.gamma_multiply(0.34));
     // Núcleo escuro + anel colorido
     painter.circle(at, r, Color32::from_rgb(22, 16, 36), Stroke::new(2.6, accent));
+    // Mixed: the category's glyph beside the count, so a cluster reads as its collection
+    // at a glance, not just a number.
+    draw_glyph(painter, at + vec2(-r * 0.48, 0.0), r * 0.34, key, accent);
     painter.text(
-        at,
+        at + vec2(r * 0.30, 0.0),
         egui::Align2::CENTER_CENTER,
         count.to_string(),
-        egui::FontId::proportional(if count >= 100 { 11.5 } else { 13.0 }),
+        egui::FontId::proportional(if count >= 100 { 11.0 } else { 12.5 }),
         Color32::WHITE,
     );
 }
@@ -148,136 +151,423 @@ pub fn draw_medal(painter: &Painter, rect: Rect, icon_key: &str, accent: Color32
 }
 
 /// Símbolos geométricos brancos limpos por categoria / conquista.
+/// Mixed (2026-12-18): um glifo distinto por categoria de colecionável e de atividade,
+/// desenhado na mesma grade (caixa ~2s, traço único), legível a 18–24 px. Categorias de
+/// crime/lugares ganham formas simples próprias; o restante cai no ponto.
 pub fn draw_glyph(p: &Painter, c: Pos2, s: f32, key: &str, fg: Color32) {
     let st = Stroke::new((s * 0.24).clamp(1.2, 2.2), fg);
+    let line = |a: (f32, f32), b: (f32, f32)| p.line_segment([c + vec2(a.0 * s, a.1 * s), c + vec2(b.0 * s, b.1 * s)], st);
+    let rect = |w: f32, h: f32, dy: f32| p.rect_stroke(Rect::from_center_size(c + vec2(0.0, dy * s), vec2(w * s, h * s)), 1.5, st, egui::StrokeKind::Inside);
+    let circ = |dx: f32, dy: f32, r: f32| p.circle_stroke(c + vec2(dx * s, dy * s), r * s, st);
+    let dot = |dx: f32, dy: f32, r: f32| p.circle_filled(c + vec2(dx * s, dy * s), r * s, fg);
+    let poly = |pts: &[(f32, f32)]| p.add(egui::Shape::closed_line(pts.iter().map(|q| c + vec2(q.0 * s, q.1 * s)).collect(), st));
     match key {
         "card" => {
-            let r = Rect::from_center_size(c, vec2(s * 1.45, s * 1.9));
-            p.rect_stroke(r, 1.5, st, egui::StrokeKind::Inside);
-            p.circle_filled(c, s * 0.25, fg);
+            rect(1.45, 1.9, 0.0);
+            dot(0.0, 0.0, 0.25);
         }
-        "magazine" | "bookswap" => {
-            p.line_segment([c + vec2(0.0, -s * 0.6), c + vec2(0.0, s * 0.7)], st);
-            p.line_segment([c + vec2(-s, -s * 0.5), c + vec2(0.0, -s * 0.3)], st);
-            p.line_segment([c + vec2(s, -s * 0.5), c + vec2(0.0, -s * 0.3)], st);
-            p.line_segment([c + vec2(-s, s * 0.6), c + vec2(0.0, s * 0.7)], st);
-            p.line_segment([c + vec2(s, s * 0.6), c + vec2(0.0, s * 0.7)], st);
-            p.line_segment([c + vec2(-s, -s * 0.5), c + vec2(-s, s * 0.6)], st);
-            p.line_segment([c + vec2(s, -s * 0.5), c + vec2(s, s * 0.6)], st);
+        "magazine" => {
+            line((0.0, -0.6), (0.0, 0.7));
+            line((-1.0, -0.5), (0.0, -0.3));
+            line((1.0, -0.5), (0.0, -0.3));
+            line((-1.0, 0.6), (0.0, 0.7));
+            line((1.0, 0.6), (0.0, 0.7));
+            line((-1.0, -0.5), (-1.0, 0.6));
+            line((1.0, -0.5), (1.0, 0.6));
+        }
+        "bookswap" => {
+            // Dois livros / setas de troca
+            rect(0.8, 1.5, 0.0);
+            line((0.55, -0.55), (0.95, -0.55));
+            line((0.8, -0.75), (0.95, -0.55));
+            line((0.8, -0.35), (0.95, -0.55));
+            line((-0.95, 0.55), (-0.55, 0.55));
+            line((-0.8, 0.35), (-0.95, 0.55));
+            line((-0.8, 0.75), (-0.95, 0.55));
         }
         "watch" => {
-            p.circle_stroke(c, s * 0.72, st);
-            p.line_segment([c, c + vec2(0.0, -s * 0.42)], st);
-            p.line_segment([c, c + vec2(s * 0.35, 0.0)], st);
+            circ(0.0, 0.0, 0.72);
+            line((0.0, 0.0), (0.0, -0.42));
+            line((0.0, 0.0), (0.35, 0.0));
         }
-        "doubloon" | "treasure" | "kenton" => {
-            let pts = vec![
-                c + vec2(0.0, -s),
-                c + vec2(s * 0.85, 0.0),
-                c + vec2(0.0, s),
-                c + vec2(-s * 0.85, 0.0),
-            ];
-            p.add(egui::Shape::closed_line(pts, st));
+        "doubloon" => {
+            // Moeda com estrela
+            circ(0.0, 0.0, 0.85);
+            dot(0.0, 0.0, 0.22);
+            line((0.0, -0.55), (0.0, -0.3));
+            line((0.0, 0.3), (0.0, 0.55));
+            line((-0.55, 0.0), (-0.3, 0.0));
+            line((0.3, 0.0), (0.55, 0.0));
         }
-        "scoop" | "package" | "loot" => {
-            let r = Rect::from_center_size(c, vec2(s * 1.7, s * 1.35));
-            p.rect_stroke(r, 1.5, st, egui::StrokeKind::Inside);
-            p.line_segment([pos2(r.min.x, c.y - s * 0.15), pos2(r.max.x, c.y - s * 0.15)], st);
+        "kenton" => {
+            // Alvo concêntrico
+            circ(0.0, 0.0, 0.85);
+            circ(0.0, 0.0, 0.5);
+            dot(0.0, 0.0, 0.18);
+        }
+        "treasure" => {
+            // Baú: tampa curva + fecho
+            line((-0.9, 0.1), (-0.9, -0.35));
+            line((-0.9, -0.35), (0.0, -0.75));
+            line((0.0, -0.75), (0.9, -0.35));
+            line((0.9, -0.35), (0.9, 0.1));
+            rect(1.8, 0.8, 0.5);
+            dot(0.0, 0.35, 0.16);
+        }
+        "scoop" => {
+            rect(1.7, 1.35, 0.0);
+            line((-0.85, -0.15), (0.85, -0.15));
+            dot(0.0, 0.35, 0.15);
+        }
+        "package" => {
+            // Pacote com fita cruzada
+            rect(1.6, 1.6, 0.0);
+            line((0.0, -0.8), (0.0, 0.8));
+            line((-0.8, 0.0), (0.8, 0.0));
+        }
+        "loot" => {
+            // Caixa com faixa vertical e fecho
+            rect(1.7, 1.3, 0.1);
+            line((-0.25, -0.55), (-0.25, 0.75));
+            line((0.25, -0.55), (0.25, 0.75));
+            dot(0.0, 0.1, 0.14);
         }
         "waink" => {
-            let r = Rect::from_center_size(c + vec2(0.0, s * 0.1), vec2(s * 1.8, s * 1.25));
-            p.rect_stroke(r, 1.5, st, egui::StrokeKind::Inside);
-            p.circle_stroke(c + vec2(0.0, s * 0.1), s * 0.35, st);
+            rect(1.8, 1.25, 0.1);
+            circ(0.0, 0.1, 0.35);
+            dot(0.62, -0.28, 0.1);
         }
-        "underwater" | "bottle" => {
-            p.line_segment([c + vec2(-s * 0.9, s * 0.2), c + vec2(-s * 0.3, -s * 0.3)], st);
-            p.line_segment([c + vec2(-s * 0.3, -s * 0.3), c + vec2(s * 0.3, s * 0.3)], st);
-            p.line_segment([c + vec2(s * 0.3, s * 0.3), c + vec2(s * 0.9, -s * 0.2)], st);
+        "underwater" => {
+            // Concha em leque
+            for a in [-0.8f32, -0.4, 0.0, 0.4, 0.8] {
+                line((0.0, 0.75), (a, -0.55));
+            }
+            line((-0.85, -0.5), (0.85, -0.5));
+        }
+        "bottle" => {
+            // Garrafa com rolha
+            line((-0.18, -0.95), (0.18, -0.95));
+            line((-0.18, -0.95), (-0.18, -0.45));
+            line((0.18, -0.95), (0.18, -0.45));
+            line((-0.18, -0.45), (-0.5, 0.0));
+            line((0.18, -0.45), (0.5, 0.0));
+            line((-0.5, 0.0), (-0.5, 0.85));
+            line((0.5, 0.0), (0.5, 0.85));
+            line((-0.5, 0.85), (0.5, 0.85));
         }
         "playlist" => {
-            p.circle_filled(c + vec2(-s * 0.35, s * 0.45), s * 0.3, fg);
-            p.line_segment([c + vec2(-s * 0.1, s * 0.4), c + vec2(-s * 0.1, -s * 0.7)], st);
-            p.line_segment([c + vec2(-s * 0.1, -s * 0.7), c + vec2(s * 0.6, -s * 0.45)], st);
+            dot(-0.35, 0.45, 0.3);
+            line((-0.1, 0.4), (-0.1, -0.7));
+            line((-0.1, -0.7), (0.6, -0.45));
         }
-        "stunt" | "basejump" | "race" | "bridge" | "knife" => {
-            let pts = vec![
-                c + vec2(0.0, -s * 0.9),
-                c + vec2(s * 0.8, s * 0.7),
-                c + vec2(0.0, s * 0.3),
-                c + vec2(-s * 0.8, s * 0.7),
-            ];
-            p.add(egui::Shape::closed_line(pts, st));
+        "clothing" | "footwear" => {
+            // Camiseta
+            poly(&[(-0.35, -0.7), (0.35, -0.7), (0.95, -0.25), (0.6, 0.15), (0.6, 0.85), (-0.6, 0.85), (-0.6, 0.15), (-0.95, -0.25)]);
+        }
+        "mural" => {
+            // Quadro com montanha e sol
+            rect(1.8, 1.4, 0.0);
+            dot(0.5, -0.35, 0.16);
+            line((-0.8, 0.6), (-0.25, -0.05));
+            line((-0.25, -0.05), (0.15, 0.3));
+            line((0.15, 0.3), (0.45, 0.0));
+            line((0.45, 0.0), (0.8, 0.6));
+        }
+        "streetart" => {
+            // Lata de spray + nuvem
+            rect(0.75, 1.3, 0.25);
+            line((-0.2, -0.65), (0.2, -0.65));
+            dot(0.62, -0.62, 0.11);
+            dot(0.85, -0.4, 0.09);
+            dot(0.55, -0.35, 0.08);
         }
         "vehicle" => {
-            let body = Rect::from_center_size(c + vec2(0.0, s * 0.15), vec2(s * 1.8, s * 0.75));
-            p.rect_stroke(body, 1.5, st, egui::StrokeKind::Inside);
-            p.circle_filled(c + vec2(-s * 0.5, s * 0.65), s * 0.22, fg);
-            p.circle_filled(c + vec2(s * 0.5, s * 0.65), s * 0.22, fg);
+            rect(1.8, 0.75, 0.15);
+            line((-0.55, -0.22), (-0.3, -0.65));
+            line((-0.3, -0.65), (0.45, -0.65));
+            line((0.45, -0.65), (0.7, -0.22));
+            dot(-0.5, 0.65, 0.22);
+            dot(0.5, 0.65, 0.22);
         }
-        "meteorite" | "star" | "combo" => {
-            for (dx, dy) in [(0.0, 1.0), (1.0, 0.0), (0.7, 0.7), (-0.7, 0.7)] {
-                p.line_segment([c - vec2(dx * s * 0.85, dy * s * 0.85), c + vec2(dx * s * 0.85, dy * s * 0.85)], st);
-            }
+        "meteorite" => {
+            // Rocha irregular + rastro
+            poly(&[(-0.15, -0.55), (0.55, -0.75), (0.9, -0.1), (0.55, 0.55), (-0.25, 0.45), (-0.5, -0.1)]);
+            line((-0.55, -0.75), (-0.9, -0.95));
+            line((-0.7, -0.35), (-1.0, -0.45));
         }
         "flamingo" => {
-            p.circle_filled(c + vec2(s * 0.25, -s * 0.55), s * 0.26, fg);
-            p.line_segment([c + vec2(s * 0.1, -s * 0.4), c + vec2(-s * 0.25, s * 0.15)], st);
-            p.line_segment([c + vec2(-s * 0.25, s * 0.15), c + vec2(s * 0.35, s * 0.25)], st);
-            p.line_segment([c + vec2(0.0, s * 0.25), c + vec2(0.0, s * 0.9)], st);
+            dot(0.25, -0.55, 0.26);
+            line((0.1, -0.4), (-0.25, 0.15));
+            line((-0.25, 0.15), (0.35, 0.25));
+            line((0.0, 0.25), (0.0, 0.9));
+        }
+        "meditation" => {
+            // Figura sentada
+            dot(0.0, -0.62, 0.24);
+            line((0.0, -0.35), (0.0, 0.3));
+            line((-0.75, 0.75), (0.0, 0.3));
+            line((0.75, 0.75), (0.0, 0.3));
+            line((-0.75, 0.75), (0.75, 0.75));
+        }
+        "hoop" => {
+            // Aro + tabela
+            line((-0.7, -0.85), (0.7, -0.85));
+            line((-0.7, -0.85), (-0.7, -0.35));
+            line((0.7, -0.85), (0.7, -0.35));
+            circ(0.0, 0.05, 0.42);
+            line((-0.3, 0.4), (-0.18, 0.85));
+            line((0.3, 0.4), (0.18, 0.85));
+        }
+        "stunt" => {
+            // Rampa + seta
+            line((-0.95, 0.8), (0.45, 0.8));
+            line((0.45, 0.8), (0.45, -0.1));
+            line((-0.95, 0.8), (0.45, -0.1));
+            line((0.45, -0.55), (0.9, -0.85));
+            line((0.55, -0.85), (0.9, -0.85));
+            line((0.9, -0.5), (0.9, -0.85));
+        }
+        "bridge" => {
+            // Arco de ponte
+            line((-0.95, 0.35), (0.95, 0.35));
+            line((-0.95, 0.35), (-0.5, -0.45));
+            line((-0.5, -0.45), (0.5, -0.45));
+            line((0.5, -0.45), (0.95, 0.35));
+            line((-0.5, -0.45), (-0.5, 0.35));
+            line((0.5, -0.45), (0.5, 0.35));
+            line((0.0, -0.45), (0.0, 0.35));
+        }
+        "knife" => {
+            // Faca diagonal
+            poly(&[(0.85, -0.85), (0.1, -0.1), (-0.25, 0.25), (-0.05, 0.45), (0.3, 0.1)]);
+            line((-0.25, 0.25), (-0.8, 0.8));
+        }
+        "basejump" => {
+            // Paraquedas
+            line((-0.9, -0.1), (-0.45, -0.75));
+            line((-0.45, -0.75), (0.45, -0.75));
+            line((0.45, -0.75), (0.9, -0.1));
+            line((-0.9, -0.1), (0.0, 0.55));
+            line((0.9, -0.1), (0.0, 0.55));
+            dot(0.0, 0.72, 0.16);
+        }
+        "race" => {
+            // Bandeira quadriculada (mastro + grade)
+            line((-0.7, -0.9), (-0.7, 0.9));
+            rect(1.35, 0.95, -0.42);
+            line((-0.7, -0.42), (0.65, -0.42));
+            line((-0.25, -0.9), (-0.25, 0.05));
+            line((0.2, -0.9), (0.2, 0.05));
+        }
+        "drone" => {
+            circ(0.0, 0.0, 0.32);
+            for (dx, dy) in [(-0.75, -0.75), (0.75, -0.75), (-0.75, 0.75), (0.75, 0.75)] {
+                line((0.0, 0.0), (dx * 0.8, dy * 0.8));
+                circ(dx, dy, 0.2);
+            }
+        }
+        "range" | "bret" => {
+            // Mira
+            circ(0.0, 0.0, 0.8);
+            line((0.0, -1.0), (0.0, -0.45));
+            line((0.0, 0.45), (0.0, 1.0));
+            line((-1.0, 0.0), (-0.45, 0.0));
+            line((0.45, 0.0), (1.0, 0.0));
+            dot(0.0, 0.0, 0.14);
+        }
+        "arcade" => {
+            // Joystick
+            dot(0.0, -0.62, 0.26);
+            line((0.0, -0.4), (0.0, 0.35));
+            rect(1.5, 0.55, 0.62);
+        }
+        "fishing" => {
+            // Peixe
+            poly(&[(-0.95, 0.0), (-0.2, -0.5), (0.55, -0.35), (0.95, -0.7), (0.95, 0.7), (0.55, 0.35), (-0.2, 0.5)]);
+            dot(-0.55, -0.08, 0.11);
+        }
+        "hunting" => {
+            // Arco e flecha
+            line((-0.35, -0.9), (0.35, 0.0));
+            line((0.35, 0.0), (-0.35, 0.9));
+            line((-0.35, -0.9), (-0.35, 0.9));
+            line((-0.8, 0.0), (0.9, 0.0));
+            line((0.6, -0.22), (0.9, 0.0));
+            line((0.6, 0.22), (0.9, 0.0));
+        }
+        "event" => {
+            poly(&[(0.0, -0.95), (0.8, 0.0), (0.0, 0.95), (-0.8, 0.0)]);
+            line((0.0, -0.45), (0.0, 0.25));
+            dot(0.0, 0.55, 0.12);
+        }
+        "gang" => {
+            // Caveira simplificada
+            circ(0.0, -0.15, 0.68);
+            dot(-0.28, -0.2, 0.14);
+            dot(0.28, -0.2, 0.14);
+            line((-0.3, 0.75), (0.3, 0.75));
+            line((-0.15, 0.45), (-0.15, 0.75));
+            line((0.15, 0.45), (0.15, 0.75));
+        }
+        "bank" => {
+            // Frontão com colunas
+            line((-0.95, -0.35), (0.0, -0.85));
+            line((0.0, -0.85), (0.95, -0.35));
+            line((-0.95, -0.35), (0.95, -0.35));
+            for x in [-0.65, -0.22, 0.22, 0.65] {
+                line((x, -0.15), (x, 0.6));
+            }
+            line((-0.95, 0.8), (0.95, 0.8));
+        }
+        "smash" => {
+            // Diamante
+            poly(&[(-0.55, -0.7), (0.55, -0.7), (0.95, -0.15), (0.0, 0.9), (-0.95, -0.15)]);
+            line((-0.95, -0.15), (0.95, -0.15));
+        }
+        "store" | "shop" => {
+            // Toldo de loja / sacola
+            line((-0.8, -0.25), (-0.6, -0.8));
+            line((-0.6, -0.8), (0.6, -0.8));
+            line((0.6, -0.8), (0.8, -0.25));
+            line((-0.8, -0.25), (0.8, -0.25));
+            rect(1.4, 1.0, 0.4);
+        }
+        "fence" => {
+            // Chave inglesa
+            circ(-0.45, -0.45, 0.42);
+            line((-0.2, -0.2), (0.75, 0.75));
+            line((0.5, 0.5), (0.85, 0.85));
+        }
+        "kittylab" => {
+            // Frasco de laboratório
+            line((-0.25, -0.9), (0.25, -0.9));
+            line((-0.25, -0.9), (-0.25, -0.3));
+            line((0.25, -0.9), (0.25, -0.3));
+            line((-0.25, -0.3), (-0.75, 0.8));
+            line((0.25, -0.3), (0.75, 0.8));
+            line((-0.75, 0.8), (0.75, 0.8));
+            line((-0.45, 0.35), (0.45, 0.35));
+        }
+        "safe" => {
+            rect(1.6, 1.6, 0.0);
+            circ(0.0, 0.0, 0.42);
+            dot(0.0, 0.0, 0.13);
+        }
+        "towatm" => {
+            rect(1.5, 1.8, 0.0);
+            rect(1.0, 0.55, -0.45);
+            line((-0.4, 0.45), (0.4, 0.45));
+        }
+        "payday" => {
+            // Cédula
+            rect(1.9, 1.1, 0.0);
+            circ(0.0, 0.0, 0.32);
+        }
+        "weapon" => {
+            // Alvo de tiro (decisão neutra, sem desenhar arma)
+            circ(0.0, 0.0, 0.85);
+            circ(0.0, 0.0, 0.45);
+            dot(0.0, 0.0, 0.15);
+        }
+        "safehouse" => {
+            // Casa
+            line((-0.9, -0.05), (0.0, -0.85));
+            line((0.0, -0.85), (0.9, -0.05));
+            rect(1.3, 1.05, 0.42);
+            dot(0.0, 0.45, 0.13);
+        }
+        "food" => {
+            // Garfo e faca
+            line((-0.55, -0.85), (-0.55, -0.25));
+            line((-0.3, -0.85), (-0.3, -0.25));
+            line((-0.55, -0.25), (-0.3, -0.25));
+            line((-0.42, -0.25), (-0.42, 0.9));
+            line((0.45, -0.85), (0.45, 0.9));
+            line((0.45, -0.85), (0.75, -0.4));
+            line((0.75, -0.4), (0.45, 0.05));
+        }
+        "hotel" => {
+            // Cama
+            line((-0.95, 0.55), (0.95, 0.55));
+            line((-0.95, 0.55), (-0.95, -0.35));
+            line((0.95, 0.55), (0.95, 0.1));
+            dot(-0.6, 0.1, 0.2);
+            line((-0.95, 0.85), (-0.95, 0.55));
+            line((0.95, 0.85), (0.95, 0.55));
+        }
+        "transport" => {
+            // Ônibus/trem
+            rect(1.7, 1.35, -0.1);
+            line((-0.85, -0.1), (0.85, -0.1));
+            dot(-0.45, 0.72, 0.17);
+            dot(0.45, 0.72, 0.17);
+        }
+        "civic" => {
+            // Escudo
+            poly(&[(0.0, -0.9), (0.75, -0.6), (0.75, 0.15), (0.0, 0.9), (-0.75, 0.15), (-0.75, -0.6)]);
+            dot(0.0, -0.1, 0.16);
+        }
+        "leisure" => {
+            // Roda-gigante
+            circ(0.0, -0.15, 0.7);
+            dot(0.0, -0.15, 0.12);
+            line((0.0, -0.15), (-0.55, 0.9));
+            line((0.0, -0.15), (0.55, 0.9));
+        }
+        "nature" => {
+            // Palmeira
+            line((0.0, 0.9), (0.15, -0.25));
+            line((0.15, -0.25), (-0.75, -0.7));
+            line((0.15, -0.25), (-0.3, -0.9));
+            line((0.15, -0.25), (0.55, -0.9));
+            line((0.15, -0.25), (0.9, -0.55));
+        }
+        "building" => {
+            rect(1.15, 1.85, 0.0);
+            for (x, y) in [(-0.28, -0.55), (0.28, -0.55), (-0.28, 0.0), (0.28, 0.0), (-0.28, 0.55), (0.28, 0.55)] {
+                dot(x, y, 0.1);
+            }
+        }
+        "easteregg" => {
+            // Ovo
+            circ(0.0, 0.08, 0.62);
+            line((-0.45, -0.05), (-0.15, 0.2));
+            line((-0.15, 0.2), (0.15, -0.05));
+            line((0.15, -0.05), (0.45, 0.2));
+        }
+        "star" | "combo" => {
+            for (dx, dy) in [(0.0, 1.0), (1.0, 0.0), (0.7, 0.7), (-0.7, 0.7)] {
+                line((-dx * 0.85, -dy * 0.85), (dx * 0.85, dy * 0.85));
+            }
         }
         "trophy" | "milestone" => {
-            // Taça simplificada
-            let cup = Rect::from_center_size(c + vec2(0.0, -s * 0.2), vec2(s * 1.2, s * 0.95));
-            p.rect_stroke(cup, 2.0, st, egui::StrokeKind::Inside);
-            p.line_segment([c + vec2(0.0, s * 0.28), c + vec2(0.0, s * 0.78)], st);
-            p.line_segment([c + vec2(-s * 0.48, s * 0.82), c + vec2(s * 0.48, s * 0.82)], st);
+            rect(1.2, 0.95, -0.2);
+            line((0.0, 0.28), (0.0, 0.78));
+            line((-0.48, 0.82), (0.48, 0.82));
         }
         "crown" | "master" => {
-            // Coroa
-            let pts = vec![
-                c + vec2(-s * 0.85, s * 0.6),
-                c + vec2(-s * 0.85, -s * 0.45),
-                c + vec2(-s * 0.3, s * 0.1),
-                c + vec2(0.0, -s * 0.65),
-                c + vec2(s * 0.3, s * 0.1),
-                c + vec2(s * 0.85, -s * 0.45),
-                c + vec2(s * 0.85, s * 0.6),
-            ];
-            p.add(egui::Shape::closed_line(pts, st));
+            poly(&[(-0.85, 0.6), (-0.85, -0.45), (-0.3, 0.1), (0.0, -0.65), (0.3, 0.1), (0.85, -0.45), (0.85, 0.6)]);
         }
         "region" | "compass" => {
-            // Bússola / pin de região
-            p.circle_stroke(c, s * 0.82, st);
-            let pts = vec![
-                c + vec2(0.0, -s * 0.55),
-                c + vec2(s * 0.28, 0.0),
-                c + vec2(0.0, s * 0.55),
-                c + vec2(-s * 0.28, 0.0),
-            ];
-            p.add(egui::Shape::convex_polygon(pts, fg, Stroke::NONE));
+            circ(0.0, 0.0, 0.82);
+            p.add(egui::Shape::convex_polygon(
+                vec![c + vec2(0.0, -s * 0.55), c + vec2(s * 0.28, 0.0), c + vec2(0.0, s * 0.55), c + vec2(-s * 0.28, 0.0)],
+                fg,
+                Stroke::NONE,
+            ));
         }
         "streak" | "flame" => {
-            // Raio de sequência rápida
-            let pts = vec![
-                c + vec2(s * 0.15, -s * 0.9),
-                c + vec2(-s * 0.55, s * 0.05),
-                c + vec2(0.0, s * 0.05),
-                c + vec2(-s * 0.15, s * 0.9),
-                c + vec2(s * 0.55, -s * 0.05),
-                c + vec2(0.0, -s * 0.05),
-            ];
-            p.add(egui::Shape::closed_line(pts, st));
+            poly(&[(0.15, -0.9), (-0.55, 0.05), (0.0, 0.05), (-0.15, 0.9), (0.55, -0.05), (0.0, -0.05)]);
         }
         "level" | "sunset" => {
-            // Sol nascendo / horizonte Mixed
-            p.line_segment([c + vec2(-s * 0.9, s * 0.35), c + vec2(s * 0.9, s * 0.35)], st);
-            p.circle_stroke(c + vec2(0.0, s * 0.15), s * 0.48, st);
-            p.line_segment([c + vec2(0.0, -s * 0.65), c + vec2(0.0, -s * 0.9)], st);
-            p.line_segment([c + vec2(-s * 0.55, -s * 0.4), c + vec2(-s * 0.72, -s * 0.58)], st);
-            p.line_segment([c + vec2(s * 0.55, -s * 0.4), c + vec2(s * 0.72, -s * 0.58)], st);
+            line((-0.9, 0.35), (0.9, 0.35));
+            circ(0.0, 0.15, 0.48);
+            line((0.0, -0.65), (0.0, -0.9));
+            line((-0.55, -0.4), (-0.72, -0.58));
+            line((0.55, -0.4), (0.72, -0.58));
         }
         _ => {
-            p.circle_filled(c, s * 0.42, fg);
+            dot(0.0, 0.0, 0.42);
         }
     }
 }

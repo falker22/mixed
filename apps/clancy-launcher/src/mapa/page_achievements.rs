@@ -374,7 +374,7 @@ const CARD_LINE: Color32 = Color32::from_rgb(60, 34, 84);
 
 fn rarity_color(r: Rarity) -> Color32 {
     match r {
-        Rarity::Common => Color32::from_rgb(156, 163, 195),
+        Rarity::Common => Color32::from_rgb(178, 186, 214),
         Rarity::Rare => CYAN,
         Rarity::Epic => Color32::from_rgb(236, 72, 153),
         Rarity::Legendary => GOLD,
@@ -405,7 +405,7 @@ fn level_of(points: u32) -> (&'static str, Option<&'static str>, u32, u32) {
 }
 
 fn stat_frame(ui: &mut egui::Ui, width: f32, warm: bool, add: impl FnOnce(&mut egui::Ui)) {
-    let (fill, line) = if warm { (Color32::from_rgb(40, 16, 46), PINK.gamma_multiply(0.6)) } else { (CARD, CARD_LINE) };
+    let (fill, line) = if warm { (Color32::from_rgb(40, 16, 46), PINK.gamma_multiply(0.78)) } else { (CARD, CARD_LINE) };
     egui::Frame::new().fill(fill).stroke(Stroke::new(1.5, line)).corner_radius(18).inner_margin(20).show(ui, |ui| {
         ui.set_width((width - 43.0).max(60.0));
         ui.set_min_height(110.0);
@@ -418,12 +418,12 @@ fn stat_frame(ui: &mut egui::Ui, width: f32, warm: bool, add: impl FnOnce(&mut e
 
 /// Barra de progresso em degradê rosa → laranja.
 pub(super) fn bar(ui: &mut egui::Ui, width: f32, frac: f32) {
-    let (r, _) = ui.allocate_exact_size(vec2(width.max(20.0), 7.0), egui::Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(width.max(20.0), 9.0), egui::Sense::hover());
     let p = ui.painter();
-    p.rect_filled(r, 3.5, Color32::from_rgb(48, 30, 74));
+    p.rect_filled(r, 4.5, Color32::from_rgb(58, 38, 88));
     let f = frac.clamp(0.0, 1.0);
     if f > 0.0 {
-        let fill = egui::Rect::from_min_size(r.min, vec2((r.width() * f).max(7.0), r.height()));
+        let fill = egui::Rect::from_min_size(r.min, vec2((r.width() * f).max(9.0), r.height()));
         let mut mesh = egui::Mesh::default();
         let right = lerp(PINK, ORANGE, f);
         mesh.colored_vertex(fill.left_top(), PINK);
@@ -433,8 +433,8 @@ pub(super) fn bar(ui: &mut egui::Ui, width: f32, frac: f32) {
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(0, 2, 3);
         p.add(egui::Shape::mesh(mesh));
-        p.circle_filled(pos2(fill.left() + 3.5, fill.center().y), 3.5, PINK);
-        p.circle_filled(pos2(fill.right() - 3.5, fill.center().y), 3.5, right);
+        p.circle_filled(pos2(fill.left() + 4.5, fill.center().y), 4.5, PINK);
+        p.circle_filled(pos2(fill.right() - 4.5, fill.center().y), 4.5, right);
     }
 }
 
@@ -465,7 +465,7 @@ fn achievement_card(ui: &mut egui::Ui, item: &achievements::Ach, day: Option<&st
     let done = day.is_some();
     let accent = rarity_color(item.rarity);
     let fill = if done { Color32::from_rgb(33, 18, 48) } else { CARD };
-    let border = if done { accent.gamma_multiply(0.72) } else { CARD_LINE };
+    let border = if done { accent.gamma_multiply(0.92) } else { CARD_LINE };
 
     egui::Frame::new()
         .fill(fill)

@@ -599,6 +599,10 @@ pub enum Profile {
     Light,
     /// The console's own look at 60 FPS, as the card's memory allows.
     Balanced,
+    /// Mixed: the Series S console's look at 60 FPS (the home card).
+    SeriesS,
+    /// Mixed: the Series X console's look, farther detail, at 60 FPS (the home card).
+    SeriesX,
     /// A sharper picture and farther detail, for a strong PC.
     High,
     /// The look of the console's PS5 Pro version: its graphics options
@@ -691,6 +695,20 @@ pub fn profile(hw: &Hardware, profile: Profile) -> (Choices, Choices) {
             if known && v < 9.0 { "series-s" } else { "series-x" },
             true,
         ),
+        Profile::SeriesS => (
+            "quality",
+            "60",
+            if known && v < 7.0 { "2 levels down" } else if known && v < 9.0 { "1 level down" } else { "full" },
+            "series-s",
+            true,
+        ),
+        Profile::SeriesX => (
+            "quality",
+            "60",
+            if known && v < 9.0 { "1 level down" } else { "full" },
+            "series-x",
+            false,
+        ),
         Profile::High => (
             if hw.screen_h > 0 && hw.screen_h <= 1080 { "native" } else { "quality" },
             "60",
@@ -712,7 +730,8 @@ pub fn profile(hw: &Hardware, profile: Profile) -> (Choices, Choices) {
     }
     let (render, grass, textures, people) = match profile {
         Profile::Light => ("0.75", "0.5", "0.75", "50%"),
-        Profile::Balanced => ("1", "1", "1", "100%"),
+        Profile::Balanced | Profile::SeriesS => ("1", "1", "1", "100%"),
+        Profile::SeriesX => ("1.25", "1", "1", "100%"),
         Profile::High => ("1.5", "1", "1", "100%"),
         Profile::Ps5Pro => ("1", "1", "1", "100%"),
     };

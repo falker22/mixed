@@ -175,6 +175,36 @@ impl App {
     }
 
 
+    /// Mixed: the game's own options whose name or help carries the Configurar PC search
+    /// query, from every F10 tab but Controls; how many were shown. Distances and population
+    /// are included here (the search is the one place that spans everything).
+    pub(super) fn game_options_search(&mut self, ui: &mut egui::Ui, query: &str) -> usize {
+        let Ok((cat, files)) = self.options_ready(ui) else { return 0 };
+        let managed = options::managed(&self.s);
+        let mut found: Vec<options::Opt> = Vec::new();
+        for tab in &cat.tabs {
+            if tab.id == "look.tab.controls" {
+                continue;
+            }
+            for section in &tab.sections {
+                for opt in &section.opts {
+                    if !managed.contains(&opt.key.as_str()) && (opt.name.to_lowercase().contains(query) || opt.help.to_lowercase().contains(query)) {
+                        found.push(opt.clone());
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            return 0;
+        }
+        head(ui, self.t("grp_game_options"), false);
+        let n = found.len();
+        for opt in &found {
+            self.option_row(ui, &files, opt, None, None);
+        }
+        n
+    }
+
     /// Graphics' distance sliders: the game's own options, live while it runs.
     pub(super) fn distances(&mut self, ui: &mut egui::Ui) {
         let Ok((cat, files)) = self.options_ready(ui) else { return };

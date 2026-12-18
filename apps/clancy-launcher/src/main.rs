@@ -52,6 +52,12 @@ fn main() -> eframe::Result<()> {
         std::process::exit(dry_run(&root));
     }
     if args.iter().any(|a| a == "--update") {
+        // Mixed: --update would install the latest Clancy release over
+        // Mixed, erasing the Map and Achievements pages. Refuse.
+        if paths::MIXED {
+            eprintln!("Mixed does not update from Clancy releases; get a new Mixed build instead.");
+            std::process::exit(1);
+        }
         std::process::exit(update_now(&root));
     }
     if args.iter().any(|a| a == "--get-deps") {

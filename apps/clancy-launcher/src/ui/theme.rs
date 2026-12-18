@@ -9,17 +9,17 @@ pub(super) mod ui_colors {
     pub const BASE: Color32 = Color32::from_rgb(14, 8, 31);
     pub const PAGE: Color32 = Color32::from_rgb(18, 10, 37);
     pub const CARD: Color32 = Color32::from_rgb(29, 16, 49);
-    pub const CARD_LINE: Color32 = Color32::from_rgb(58, 32, 84);
+    pub const CARD_LINE: Color32 = Color32::from_rgb(68, 40, 96);
     pub const FIELD: Color32 = Color32::from_rgb(22, 12, 39);
     pub const FIELD_HOVER: Color32 = Color32::from_rgb(49, 26, 69);
     pub const FIELD_DOWN: Color32 = Color32::from_rgb(39, 18, 57);
     pub const FIELD_LINE: Color32 = Color32::from_rgb(62, 35, 87);
     pub const FIELD_OFF: Color32 = Color32::from_rgb(27, 18, 40);
     pub const TEXT: Color32 = Color32::from_rgb(247, 237, 247);
-    pub const SUB: Color32 = Color32::from_rgb(183, 164, 207);
-    pub const DIM: Color32 = Color32::from_rgb(124, 104, 151);
+    pub const SUB: Color32 = Color32::from_rgb(198, 182, 222);
+    pub const DIM: Color32 = Color32::from_rgb(144, 124, 170);
     pub const WHITE: Color32 = Color32::from_rgb(255, 246, 244);
-    pub const LINE: Color32 = Color32::from_rgb(49, 29, 66);
+    pub const LINE: Color32 = Color32::from_rgb(59, 37, 79);
     pub const ACCENT: Color32 = Color32::from_rgb(255, 42, 145);
     pub const ACCENT_HOVER: Color32 = Color32::from_rgb(255, 86, 161);
     pub const ACCENT_DOWN: Color32 = Color32::from_rgb(174, 28, 103);
@@ -29,8 +29,8 @@ pub(super) mod ui_colors {
     pub const WARN: Color32 = Color32::from_rgb(255, 205, 76);
     pub const BAD: Color32 = Color32::from_rgb(237, 61, 103);
     pub const NAV_HOVER: Color32 = Color32::from_rgb(33, 18, 52);
-    pub const NAV_SEL: Color32 = Color32::from_rgb(48, 18, 60);
-    pub const NAV_TEXT: Color32 = Color32::from_rgb(183, 164, 207);
+    pub const NAV_SEL: Color32 = Color32::from_rgb(57, 23, 71);
+    pub const NAV_TEXT: Color32 = Color32::from_rgb(198, 182, 222);
     pub const BANNER_TEXT: Color32 = Color32::from_rgb(220, 207, 236);
 }
 pub(super) use ui_colors as c;
@@ -198,8 +198,8 @@ pub fn style(ctx: &egui::Context) {
         v.widgets.open.weak_bg_fill = c::FIELD;
         v.widgets.open.bg_stroke = Stroke::new(1.0, c::FOCUS);
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, c::CARD_LINE);
-        s.spacing.item_spacing = vec2(8.0, 4.0);
-        s.spacing.button_padding = vec2(12.0, 6.0);
+        s.spacing.item_spacing = vec2(8.0, 6.0);
+        s.spacing.button_padding = vec2(12.0, 7.0);
         s.spacing.interact_size = vec2(40.0, 32.0);
         s.text_styles.insert(egui::TextStyle::Body, body());
         s.text_styles.insert(egui::TextStyle::Button, body());

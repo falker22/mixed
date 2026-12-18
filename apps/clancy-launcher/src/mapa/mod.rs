@@ -15,6 +15,7 @@ macro_rules! trf {
 
 pub mod achievements;
 mod page_achievements;
+pub mod save;
 pub mod atlas;
 pub mod gtavimap;
 pub mod icons;
@@ -37,6 +38,11 @@ pub struct Hub {
     pub(super) recent_pickups: Vec<std::time::Instant>,
     /// Queue of newly unlocked achievements to show as a glowing toast (also over the game).
     pub(super) achievement_toasts: Vec<(achievements::Ach, std::time::Instant)>,
+    /// What the game's own save says was picked up, when it could be read.
+    /// The source of truth beside the proximity progress; `None` until the
+    /// first read lands or when no save/parameters are available.
+    pub save_truth: Option<save::SaveTruth>,
+    save_checked: Option<std::time::Instant>,
 }
 
 impl Hub {
@@ -46,9 +52,28 @@ impl Hub {
         if self.mapv.live.is_none() {
             self.mapv.live = Some(live::Live::start(None, ctx.clone()));
         }
+        self.refresh_save_truth();
         self.live_rises();
         self.live_watch(ctx);
         self.sync_achievements();
+    }
+
+    /// Re-read the autosave at most every few seconds, and only decode it
+    /// again when the file changed. Reading is best-effort: any failure
+    /// keeps the previous truth (or none) and the proximity behaviour.
+    fn refresh_save_truth(&mut self) {
+        if self.save_checked.is_some_and(|t| t.elapsed().as_secs() < 5) {
+            return;
+        }
+        self.save_checked = Some(std::time::Instant::now());
+        if let Ok(Some(truth)) = save::read_latest(&config::data_dir()) {
+            let changed = self.save_truth.as_ref().is_none_or(|old| {
+                old.path != truth.path || old.modified != truth.modified || old.taken != truth.taken
+            });
+            if changed {
+                self.save_truth = Some(truth);
+            }
+        }
     }
 
     /// Records a new pickup in this session (for streak achievements).

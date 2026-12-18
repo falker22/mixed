@@ -196,8 +196,17 @@ pub fn download() -> Result<Atlas> {
         got.push((name, body));
     }
     let mut atlas = parse(&got[0].1, &got[1].1, &got[2].1, &got[3].1).context(tr!("os dados do Open GTA 6 Map vieram num formato que o hub não conhece", "the Open GTA 6 Map data came in a shape the hub does not know"))?;
+    // Mixed: the project publishes no version file for its tiles, so the data files are the
+    // version: when a refresh brings different data, the kept tiles and pins are dropped and
+    // fetched again, instead of showing last month's drawing forever.
+    let changed = got.iter().any(|(name, body)| std::fs::read_to_string(d.join(name)).is_ok_and(|old| old != *body));
     for (name, body) in got {
         std::fs::write(d.join(name), body)?;
+    }
+    if changed {
+        for sub in ["tiles", "tiles-night", "pins"] {
+            let _ = std::fs::remove_dir_all(d.join(sub));
+        }
     }
     // The exact places of the collectibles; without them (site not reached) the map still works.
     if let Some(files) = crate::mapa::gtavimap::download().or_else(crate::mapa::gtavimap::cached) {

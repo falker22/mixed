@@ -12,6 +12,8 @@ impl App {
         ui.label(RichText::new(format!("Mixed · Clancy {} · {}", self.root.version, if pt_br { "os ajustes são salvos sozinhos." } else { "your settings save themselves." })).font(body()).color(c::SUB));
         ui.add_space(24.0);
         self.reco_card(ui);
+        ui.add_space(18.0);
+        self.preset_cards(ui);
         ui.add_space(24.0);
         let mut all = false;
         ui.horizontal(|ui| {
@@ -159,6 +161,65 @@ impl App {
             });
         if apply {
             self.recommend(false, false);
+        }
+    }
+
+    /// Mixed: the quality presets as cards on Home — one click, and the profile's own dialog
+    /// lists every change before anything is applied. The recommended card is calculated from
+    /// this PC's hardware; no card promises a frame rate, only the cap the profile sets.
+    fn preset_cards(&mut self, ui: &mut egui::Ui) {
+        let pt_br = self.lang == Lang::Pt;
+        ui.label(RichText::new(if pt_br { "PRESET DE QUALIDADE" } else { "QUALITY PRESET" }).font(cond(10.5)).extra_letter_spacing(2.0).color(c::SUB));
+        ui.add_space(8.0);
+        // (eyebrow, name, note, profile; None is the recommendation for this PC)
+        let cards: [(&str, String, String, Option<system::Profile>); 6] = [
+            (if pt_br { "LEVE" } else { "LIGHT" }, self.t("prof_light").to_owned(), if pt_br { "Series S · limite de 30 FPS".into() } else { "Series S · 30 FPS cap".into() }, Some(system::Profile::Light)),
+            ("SERIES S", "Series S (XSS)".into(), if pt_br { "Qualidade · limite de 60 FPS".into() } else { "Quality · 60 FPS cap".into() }, Some(system::Profile::SeriesS)),
+            ("SERIES X", "Series X (XSX)".into(), if pt_br { "Detalhe mais longe · limite de 60 FPS".into() } else { "Farther detail · 60 FPS cap".into() }, Some(system::Profile::SeriesX)),
+            ("PS5 PRO", self.t("prof_ps5pro").to_owned(), if pt_br { "Opções do PS5 Pro · limite de 60 FPS".into() } else { "PS5 Pro options · 60 FPS cap".into() }, Some(system::Profile::Ps5Pro)),
+            (
+                if pt_br { "RECOMENDADO" } else { "RECOMMENDED" },
+                if pt_br { "Para este PC".into() } else { "For this PC".into() },
+                self.hw.as_ref().map_or_else(|| self.t("reco_wait").to_owned(), |hw| hw.gpu.clone()),
+                None,
+            ),
+            (if pt_br { "MÁXIMO" } else { "MAXIMUM" }, if pt_br { "Cinemático".into() } else { "Cinematic".into() }, if pt_br { "Detalhe máximo · limite de 60 FPS".into() } else { "Most detail · 60 FPS cap".into() }, Some(system::Profile::High)),
+        ];
+        let gap = 10.0;
+        let w = ((ui.available_width() - gap * 5.0) / 6.0).max(120.0);
+        let mut picked: Option<Option<system::Profile>> = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (eyebrow, name, note, profile) in &cards {
+                // Selected: every launcher choice of the profile already stands as it sets it.
+                let selected = match (profile, &self.hw) {
+                    (Some(which), Some(hw)) => system::profile(hw, *which).0.iter().all(|(k, v)| self.s.get(k) == v),
+                    _ => false,
+                };
+                let recommended = profile.is_none();
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 104.0), Sense::click());
+                let p = ui.painter();
+                p.rect_filled(r, CornerRadius::same(14), if recommended { Color32::from_rgb(15, 43, 51) } else { c::CARD });
+                let line = if selected { c::ACCENT } else if recommended { c::GOOD } else if resp.hovered() { c::FIELD_LINE } else { c::CARD_LINE };
+                p.rect_stroke(r, CornerRadius::same(14), Stroke::new(if selected || recommended { 1.5 } else { 1.0 }, line), StrokeKind::Inside);
+                if selected {
+                    p.circle_filled(pos2(r.right() - 14.0, r.top() + 14.0), 4.0, c::ACCENT);
+                }
+                paint_text(ui, pos2(r.left() + 14.0, r.top() + 20.0), Align2::LEFT_CENTER, eyebrow, cond(9.0), if recommended { c::GOOD } else { c::SUB });
+                paint_text(ui, pos2(r.left() + 14.0, r.top() + 46.0), Align2::LEFT_CENTER, name, head_font(13.0), c::TEXT);
+                // The note, wrapped inside the card.
+                let job = egui::text::LayoutJob::simple(note.clone(), desc(), c::SUB, w - 28.0);
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                p.galley(pos2(r.left() + 14.0, r.top() + 62.0), galley, c::SUB);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && self.hw.is_some() {
+                    picked = Some(*profile);
+                }
+            }
+        });
+        match picked {
+            Some(Some(which)) => self.profile(which),
+            Some(None) => self.recommend(false, false),
+            None => {}
         }
     }
 
@@ -321,7 +382,62 @@ impl App {
         ui.add_space(10.0);
     }
 
+    /// Mixed: Configurar PC — Simple first (profile, console, resolution, upscaler, frame
+    /// generation, frame cap), everything else behind Advanced, and a search (Ctrl+F) that
+    /// filters every setting by name across both, the game's own options included. Advanced
+    /// is exactly the page as it was: nothing was lost in the split.
     pub(super) fn page_graphics(&mut self, ui: &mut egui::Ui) {
+        let pt_br = self.lang == Lang::Pt;
+        ui.horizontal(|ui| {
+            for (advanced, label) in [(false, if pt_br { "Simples" } else { "Simple" }), (true, if pt_br { "Avançado" } else { "Advanced" })] {
+                let sel = self.gfx_advanced == advanced && self.gfx_search.trim().is_empty();
+                let b = egui::Button::new(RichText::new(label).font(strong()).color(if sel { Color32::from_rgb(8, 34, 42) } else { c::SUB }))
+                    .fill(if sel { c::GOOD } else { c::FIELD })
+                    .stroke(Stroke::new(1.0, if sel { c::GOOD } else { c::FIELD_LINE }))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(vec2(110.0, 36.0));
+                if ui.add(b).clicked() {
+                    self.gfx_advanced = advanced;
+                    self.gfx_search.clear();
+                }
+                ui.add_space(4.0);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let hint = if pt_br { "Buscar ajuste…  Ctrl+F" } else { "Search settings…  Ctrl+F" };
+                let field = ui.add_sized(vec2(260.0, 36.0), egui::TextEdit::singleline(&mut self.gfx_search).hint_text(hint).font(body()).margin(vec2(12.0, 8.0)));
+                if std::mem::take(&mut self.gfx_focus) {
+                    field.request_focus();
+                }
+            });
+        });
+        ui.add_space(10.0);
+        let query = self.gfx_search.trim().to_lowercase();
+        if !query.is_empty() {
+            self.graphics_search(ui, &query);
+            return;
+        }
+        if !self.gfx_advanced {
+            self.profile_card(ui);
+            self.picker_card(ui, "console", "console", "console_note", true);
+            self.picker_card(ui, "resolution", "resolution", "resolution_note", true);
+            self.upscaler_row(ui);
+            self.framegen_row(ui);
+            let (values, labels) = self.choices("frame_rate");
+            let mut cur = self.s.get("frame_rate").to_owned();
+            let mut changed = false;
+            card(ui, self.t("rate"), self.t("rate_note"), true, |ui| {
+                changed = picker(ui, "frame_rate", &values, &labels, &mut cur, 250.0);
+            });
+            if changed {
+                self.s.set("frame_rate", cur);
+            }
+            self.picker_card(ui, "language", "game_language", "game_language_note", true);
+            self.picker_card(ui, "prompts", "prompts", "prompts_note", true);
+            self.toggle_card(ui, "skip_intro", "skip_intro", "skip_intro_note", true);
+            ui.add_space(14.0);
+            egui::CollapsingHeader::new(RichText::new(self.t("game_folder")).font(strong()).color(c::SUB)).default_open(self.s.get("game_dir").is_empty()).show(ui, |ui| self.game_folder(ui));
+            return;
+        }
         self.page_game(ui);
         self.profile_card(ui);
         self.page_display(ui);
@@ -329,6 +445,59 @@ impl App {
         self.page_quality(ui);
         self.distances(ui);
         self.game_options(ui, false);
+    }
+
+    /// The search's results: the launcher's settings whose name or note carries the query,
+    /// then the game's own options that do. The same rows as the tabs show, so a setting
+    /// found here is changed here.
+    fn graphics_search(&mut self, ui: &mut egui::Ui, query: &str) {
+        let pt_br = self.lang == Lang::Pt;
+        // (key, title key, note key, toggle?)
+        let entries: [(&str, &str, &str, bool); 19] = [
+            ("console", "console", "console_note", false),
+            ("language", "game_language", "game_language_note", false),
+            ("prompts", "prompts", "prompts_note", false),
+            ("skip_intro", "skip_intro", "skip_intro_note", true),
+            ("window_mode", "window", "window_note", false),
+            ("monitor", "monitor", "monitor_note", false),
+            ("resolution", "resolution", "resolution_note", false),
+            ("screen_size", "screen", "screen_note", true),
+            ("vsync", "vsync", "vsync_note", true),
+            ("even_pacing", "pacing", "pacing_note", true),
+            ("hdr", "hdr", "hdr_note", true),
+            ("fsr_version", "fsr_version", "fsr_version_note", false),
+            ("sharpening", "sharpening", "sharpening_note", false),
+            ("texture_detail", "texture", "texture_note", false),
+            ("stream_budget", "budget", "budget_note", false),
+            ("texture_upgrades", "upgrades", "upgrades_note", false),
+            ("quality_ps5pro", "ps5pro", "ps5pro_note", true),
+            ("quality_ultra", "ultra", "ultra_note", true),
+            ("frame_rate", "rate", "rate_note", false),
+        ];
+        let hits = |title: &str, note: &str| title.to_lowercase().contains(query) || note.to_lowercase().contains(query);
+        let mut found = 0;
+        if hits(self.t("upscaler"), self.t("upscaler_note")) {
+            self.upscaler_row(ui);
+            found += 1;
+        }
+        if hits(self.t("framegen"), self.t("framegen_note")) {
+            self.framegen_row(ui);
+            found += 1;
+        }
+        for (key, title, note, toggle) in entries {
+            if hits(self.t(title), self.t(note)) {
+                found += 1;
+                if toggle {
+                    self.toggle_card(ui, key, title, note, true);
+                } else {
+                    self.picker_card(ui, key, title, note, true);
+                }
+            }
+        }
+        found += self.game_options_search(ui, query);
+        if found == 0 {
+            banner(ui, if pt_br { "Nenhum ajuste com esse nome." } else { "No setting by that name." }, false);
+        }
     }
 
     /// Mods (1.9: the game's options moved to Graphics and Controls).

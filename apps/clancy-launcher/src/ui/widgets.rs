@@ -38,7 +38,7 @@ pub(super) fn page_title(ui: &mut egui::Ui, title: &str, sub: &str) {
 pub(super) fn card(ui: &mut egui::Ui, title: &str, note: &str, enabled: bool, control: impl FnOnce(&mut egui::Ui)) {
     // A row of the page: no box, a hairline under it.
     let r = egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(2, 13))
+        .inner_margin(egui::Margin::symmetric(2, 15))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::Sides::new().shrink_left().spacing(28.0).show(
@@ -192,7 +192,7 @@ pub(super) fn segmented(ui: &mut egui::Ui, id: &str, values: &[String], labels: 
     let widths: Vec<f32> = labels.iter().map(|l| ui.fonts_mut(|f| f.layout_no_wrap(l.clone(), font.clone(), c::TEXT).size().x) + 26.0).collect();
     let total: f32 = widths.iter().sum::<f32>() + 8.0;
     let (rect, _) = ui.allocate_exact_size(vec2(total, 36.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(9), c::FIELD);
+    ui.painter().rect_filled(rect, CornerRadius::same(8), c::FIELD);
     let mut x = rect.left() + 4.0;
     let mut changed = false;
     for (i, (label, w)) in labels.iter().zip(&widths).enumerate() {
@@ -200,9 +200,9 @@ pub(super) fn segmented(ui: &mut egui::Ui, id: &str, values: &[String], labels: 
         let resp = ui.interact(r, ui.scope_id().with(("seg", id, i)), Sense::click());
         let sel = values.get(i) == Some(current);
         if sel {
-            ui.painter().rect_filled(r, CornerRadius::same(7), c::ACCENT);
+            ui.painter().rect_filled(r, CornerRadius::same(8), c::ACCENT);
         } else if resp.hovered() && ui.is_enabled() {
-            ui.painter().rect_filled(r, CornerRadius::same(7), c::FIELD_HOVER);
+            ui.painter().rect_filled(r, CornerRadius::same(8), c::FIELD_HOVER);
         }
         let color = if !ui.is_enabled() { c::DIM } else if sel { c::WHITE } else { c::SUB };
         paint_text(ui, r.center(), Align2::CENTER_CENTER, label, font.clone(), color);
@@ -253,11 +253,11 @@ pub(super) fn keycap(ui: &mut egui::Ui, s: &str, waiting: bool, known: bool) -> 
     let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let p = ui.painter();
     let fill = if resp.hovered() { c::FIELD_HOVER } else { c::FIELD };
-    p.rect_filled(r, CornerRadius::same(7), fill);
+    p.rect_filled(r, CornerRadius::same(8), fill);
     // The key's lower edge, as on a real key.
     p.hline(r.left() + 4.0..=r.right() - 4.0, r.bottom() - 0.5, Stroke::new(1.0, c::FIELD_LINE));
     if waiting {
-        p.rect_stroke(r, CornerRadius::same(7), Stroke::new(1.5, c::ACCENT), StrokeKind::Inside);
+        p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.5, c::ACCENT), StrokeKind::Inside);
     }
     paint_text(ui, r.center(), Align2::CENTER_CENTER, s, font, if known { c::TEXT } else { c::DIM });
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)

@@ -148,6 +148,13 @@ fn worth_logging(n: u64) -> bool {
     n <= 20 || n % 100 == 0
 }
 
+/// Mixed: the events the map and the achievements page feed on. These are never
+/// sampled: after the 20th `AchievementUpdate` of a session, one-in-100 sampling
+/// silently dropped real unlocks before they reached the launcher.
+fn feeds_map(name: &str) -> bool {
+    name == "AchievementUpdate" || name.starts_with("HERO_STAT_")
+}
+
 /// Accepted; nothing is sent anywhere offline. Each event (name, dimensions and measurements, as
 /// the title wrote them) goes to `play.log` as a `game event` line, so what the title reports when
 /// something happens in the game (an item picked up, a mission done) can be read, for a map or
@@ -175,7 +182,7 @@ extern "system" fn write_event(
         *n += 1;
         *n
     };
-    if worth_logging(n) {
+    if feeds_map(&name) || worth_logging(n) {
         let dimensions = read(dimensions);
         let measurements = read(measurements);
         // Where the player was, for the map to tell which item an event is about.
@@ -224,5 +231,14 @@ mod event_tests {
         let logged: Vec<u64> = (1..=250).filter(|n| super::worth_logging(*n)).collect();
         assert_eq!(logged.len(), 22);
         assert_eq!(&logged[20..], &[100, 200]);
+    }
+
+    #[test]
+    fn map_events_are_never_sampled() {
+        assert!(super::feeds_map("AchievementUpdate"));
+        assert!(super::feeds_map("HERO_STAT_2"));
+        assert!(!super::feeds_map("AchievementUpdateX"));
+        assert!(!super::feeds_map("HERO_STAT"));
+        assert!(!super::feeds_map("SessionStart"));
     }
 }

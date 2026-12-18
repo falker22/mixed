@@ -158,13 +158,20 @@ fn rgb(c: [u8; 3]) -> Color32 {
 /// An asset's picture, made small enough to keep many on the card.
 fn decode(asset: &Asset, bytes: &[u8]) -> Option<egui::ColorImage> {
     let img = image::load_from_memory(bytes).ok()?;
+    // Mixed: tiles keep their full 1024 px (they were halved to 512 here, which was the
+    // map's real resolution loss); the texture cache evicts sooner instead. Pins stay small.
     let most = match asset {
-        Asset::Tile(..) => 512,
+        Asset::Tile(..) => 1024,
         Asset::Pin(_) => 128,
     };
     let img = if img.width() > most || img.height() > most { img.resize(most, most, image::imageops::FilterType::Triangle) } else { img };
     // The tiles keep their own colours: a tint over them flattened streets and buildings.
     let mut rgba = img.to_rgba8();
+    if matches!(asset, Asset::Tile(..)) {
+        // A light unsharp mask: the tiles' art is soft by design and the downscale to the
+        // screen softens it further; this gives streets and coast their edge back.
+        rgba = image::imageops::unsharpen(&rgba, 1.2, 2);
+    }
     match asset {
         Asset::Pin(n) if n == "magazine" => magazine_glyph(&mut rgba),
         Asset::Pin(n) if n == "hidden-package" => package_glyph(&mut rgba),
@@ -496,8 +503,8 @@ impl Hub {
             self.mapv.textures.insert(asset, (tex, frame));
         }
         // Tiles not drawn for a while go, so the card's memory stays small.
-        if self.mapv.textures.len() > 500 {
-            self.mapv.textures.retain(|a, (_, used)| !matches!(a, Asset::Tile(..)) || *used + 30 > frame);
+        if self.mapv.textures.len() > 240 {
+            self.mapv.textures.retain(|a, (_, used)| !matches!(a, Asset::Tile(..)) || *used + 10 > frame);
         }
     }
 
@@ -1201,9 +1208,10 @@ impl Hub {
     fn draw_tiles(&mut self, painter: &egui::Painter, rect: Rect) {
         let scale = self.mapv.scale;
         let night = self.mapv.map.night_map;
-        // A tile at zoom z has 2^z of its pixels per map unit: the level whose pixels are at
-        // least the screen's (it was one level short, so the map was always stretched twice).
-        let z = (scale * painter.ctx().pixels_per_point()).log2().ceil().clamp(0.0, atlas::MAX_Z as f32) as u32;
+        // Mixed: a tile is a 1024 px image, so at zoom z it carries 2^(z+2) pixels per map
+        // unit (measured on the project's tiles, 2026-12-18). Pick the coarsest level whose
+        // pixels still cover the screen's: finer only downscales harder and softens detail.
+        let z = ((scale * painter.ctx().pixels_per_point()).log2() - 2.0).ceil().clamp(0.0, atlas::MAX_Z as f32) as u32;
         let n = 4u32 << z;
         let span = 1024.0 / n as f32;
         let lo = self.to_units(rect, rect.min);
@@ -1227,6 +1235,29 @@ impl Hub {
                         painter.image(t.id(), screen, Rect::from_min_size(uv0, vec2(k, k)), Color32::WHITE);
                         break;
                     }
+                }
+            }
+        }
+        self.preload_tiles(rect, night, z);
+    }
+
+    /// Mixed: ask the workers for the neighbouring levels around the view, so zooming in or
+    /// out lands on a sharp tile instead of a stretched fallback. Parents always (few);
+    /// children only when the finer grid over the view stays small.
+    fn preload_tiles(&mut self, rect: Rect, night: bool, z: u32) {
+        let lo = self.to_units(rect, rect.min);
+        let hi = self.to_units(rect, rect.max);
+        for pz in [z.checked_sub(1), Some(z + 1).filter(|&n| n <= atlas::MAX_Z)].into_iter().flatten() {
+            let n = 4u32 << pz;
+            let span = 1024.0 / n as f32;
+            let xs = ((lo.x / span).floor().max(0.0) as u32)..((hi.x / span).ceil().clamp(0.0, n as f32) as u32);
+            let ys = ((lo.y / span).floor().max(0.0) as u32)..((hi.y / span).ceil().clamp(0.0, n as f32) as u32);
+            if xs.len() * ys.len() > 64 {
+                continue;
+            }
+            for y in ys {
+                for x in xs.clone() {
+                    let _ = self.texture(&Asset::Tile(night, pz, x, y));
                 }
             }
         }
@@ -1289,8 +1320,10 @@ impl Hub {
                         let fill = rgb(fallback_rgb);
                         let pin = a.pins.iter().any(|p| p == first.pin()).then(|| Asset::Pin(first.pin().to_owned()));
                         if let Some(t) = pin.and_then(|p| self.texture(&p)) {
-                            let r = Rect::from_center_size(at, vec2(26.0, 26.0));
-                            painter.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 52.0 / 64.0)), Color32::WHITE);
+                            // A bubble whose pins are all taken recedes like a taken pin.
+                            let all_taken = list.iter().all(|i| self.mapv.map.taken.contains(&a.locs[*i].id));
+                            let r = Rect::from_center_size(at, if all_taken { vec2(20.0, 20.0) } else { vec2(26.0, 26.0) });
+                            painter.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 52.0 / 64.0)), if all_taken { Color32::from_white_alpha(82) } else { Color32::WHITE });
                             let badge = at + vec2(13.0, -11.0);
                             let text = list.len().to_string();
                             let bw = 8.0 + 6.5 * text.len() as f32;
@@ -1324,11 +1357,11 @@ impl Hub {
                         if is_selected {
                             painter.circle_stroke(head, if compact { 16.0 } else { 20.0 }, egui::Stroke::new(3.0, Color32::WHITE));
                         }
-                        let tint = if found { Color32::from_white_alpha(110) } else { Color32::WHITE };
+                        let tint = if found { Color32::from_white_alpha(82) } else { Color32::WHITE };
                         if let Some(t) = &tex && compact {
-                            painter.image(t.id(), Rect::from_center_size(tip, vec2(24.0, 22.3)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 52.0 / 64.0)), tint);
+                            painter.image(t.id(), Rect::from_center_size(tip, if found { vec2(18.0, 16.7) } else { vec2(24.0, 22.3) }), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 52.0 / 64.0)), tint);
                         } else if let Some(t) = tex {
-                            painter.image(t.id(), Rect::from_min_max(tip - vec2(16.0, 36.0), tip + vec2(16.0, 0.0)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), tint);
+                            painter.image(t.id(), Rect::from_min_max(tip - if found { vec2(12.0, 27.0) } else { vec2(16.0, 36.0) }, tip + if found { vec2(12.0, 0.0) } else { vec2(16.0, 0.0) }), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), tint);
                         } else {
                             let h = icons::draw_pin(painter, tip, &l.kind, fallback_rgb, found, is_selected, is_pinned, self.mapv.map.balloons);
                             marks.push((h, Mark::Loc(i)));
@@ -1371,7 +1404,7 @@ impl Hub {
                 painter.circle_stroke(at, 14.0 + 5.0 * pulse, egui::Stroke::new(3.0, Color32::from_rgb(255, 150, 40)));
             }
             let chosen = self.mapv.selected == Some(Sel::Point(p.id.clone()));
-            painter.circle(at, 10.0, fill, egui::Stroke::new(if chosen { 3.0 } else { 2.0 }, Color32::WHITE));
+            painter.circle(at, if taken { 8.0 } else { 10.0 }, fill, egui::Stroke::new(if chosen { 3.0 } else { 2.0 }, Color32::WHITE));
             let mark = if taken {
                 "✔".to_owned()
             } else if when == When::Lost {
@@ -1901,6 +1934,25 @@ impl Hub {
                     });
                     ui.add_space(4.0);
                     crate::mapa::page_achievements::bar(ui, ui.available_width(), total_found as f32 / total_all.max(1) as f32);
+                    // The save is the truth; the count above is proximity.
+                    // Say which one is on screen, never blend them.
+                    match &self.save_truth {
+                        Some(save) => {
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new(trf!(
+                                "Pelo save: {} itens pegos · {:.2}% do jogo",
+                                "From the save: {} items taken · {:.2}% of the game",
+                                save.taken.len(), save.completion_pct
+                            )).size(11.0).color(Color32::from_rgb(150, 235, 190)));
+                        }
+                        None => {
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new(tr!(
+                                "Save ainda não lido: progresso por proximidade",
+                                "Save not read yet: progress by proximity"
+                            )).size(11.0).color(Color32::from_rgb(175, 160, 200)));
+                        }
+                    }
                 });
             ui.add_space(6.0);
 

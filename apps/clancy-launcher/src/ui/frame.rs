@@ -54,19 +54,31 @@ impl App {
         }
     }
 
+    /// Mixed: the top bar — the mark and BUILD at the left, the seven pages as pills, the
+    /// version at the right. Pills shrink their padding before they would overflow a narrow
+    /// window (1024 is the minimum), and the labels truncate last.
     pub(super) fn nav(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
-        // The bar's ground: deep purple at the top into night blue.
         super::art::vertical(ui.painter(), rect, Color32::from_rgb(28, 12, 44), Color32::from_rgb(12, 14, 36));
-        ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, c::LINE));
-        super::art::gradient_word(ui.painter(), pos2(rect.left() + 24.0, rect.top() + 54.0), "MIXED", super::theme::logo(40.0));
-        let badge = Rect::from_min_size(pos2(rect.left() + 28.0, rect.top() + 90.0), vec2(76.0, 25.0));
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c::LINE));
+        super::art::gradient_word(ui.painter(), pos2(rect.left() + 24.0, rect.center().y - 2.0), "MIXED", super::theme::logo(26.0));
+        let badge = Rect::from_min_size(pos2(rect.left() + 168.0, rect.center().y - 11.0), vec2(62.0, 22.0));
         ui.painter().rect_stroke(badge, 5, Stroke::new(1.0, c::GOOD), StrokeKind::Inside);
-        paint_text(ui, badge.center(), Align2::CENTER_CENTER, "B U I L D", strong(), c::GOOD);
-        let top = rect.top() + 156.0;
-        const ROW: f32 = 42.0;
+        paint_text(ui, badge.center(), Align2::CENTER_CENTER, "B U I L D", small(), c::GOOD);
+        // Measure every label, then share what is left of the bar between the pills.
+        let font = FontId::new(pt(12.0), eframe::egui::FontFamily::Name("semibold".into()));
+        let labels: Vec<f32> = PAGES.iter().map(|p| ui.fonts_mut(|f| f.layout_no_wrap(self.t(p.1).to_owned(), font.clone(), c::TEXT).size().x)).collect();
+        let version = format!("v{} · Mixed", self.root.version);
+        let version_w = ui.fonts_mut(|f| f.layout_no_wrap(version.clone(), small(), c::SUB).size().x) + 28.0;
+        let left = rect.left() + 248.0;
+        let room = (rect.right() - version_w - left - 8.0 * (PAGES.len() as f32 - 1.0)).max(0.0);
+        let natural: f32 = labels.iter().map(|w| w + 34.0).sum();
+        let squeeze = if natural > room && natural > 0.0 { room / natural } else { 1.0 };
+        let mut x = left;
         for (n, (_, key, glyph)) in PAGES.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(rect.left() + 14.0, top + (ROW + 4.0) * n as f32), vec2(rect.width() - 26.0, ROW));
+            let w = (labels[n] + 34.0) * squeeze;
+            let r = Rect::from_min_size(pos2(x, rect.center().y - 21.0), vec2(w, 42.0));
+            x += w + 8.0;
             let resp = ui.interact(r, ui.scope_id().with(("nav", n)), Sense::click()).on_hover_text(fmt(self.t("nav_tip"), &[&format!("Ctrl+{}", n + 1)]));
             if resp.clicked() {
                 self.page = n;
@@ -74,24 +86,28 @@ impl App {
             let sel = self.page == n;
             let p = ui.painter();
             if sel {
-                p.rect_filled(r, CornerRadius::same(9), c::NAV_SEL);
-                super::theme::gradient(p, r.shrink2(vec2(4.0, 1.0)), Color32::from_rgba_unmultiplied(255, 42, 145, 40), Color32::from_rgba_unmultiplied(255, 42, 145, 0));
-                p.rect_filled(Rect::from_min_size(pos2(r.left(), r.top() + 11.0), vec2(3.0, r.height() - 22.0)), CornerRadius::same(1), c::ACCENT);
+                super::theme::gradient_round(p, r, 10.0, c::ACCENT, Color32::from_rgb(255, 94, 122));
             } else if resp.hovered() {
-                p.rect_filled(r, CornerRadius::same(9), c::NAV_HOVER);
+                p.rect_filled(r, CornerRadius::same(10), c::NAV_HOVER);
+                p.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, c::CARD_LINE), StrokeKind::Inside);
+            } else {
+                p.rect_filled(r, CornerRadius::same(10), c::CARD);
+                p.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, c::CARD_LINE), StrokeKind::Inside);
             }
-            // A new version: a red dot on Support, where the update is.
             if PAGES[n].0 == "support" && matches!(self.check, Check::New(_)) {
-                p.circle_filled(pos2(r.right() - 16.0, r.center().y), 4.0, c::ACCENT);
+                p.circle_filled(pos2(r.right() - 9.0, r.top() + 9.0), 4.0, c::ACCENT);
             }
-            paint_text(ui, pos2(r.left() + 22.0, r.center().y), Align2::CENTER_CENTER, &glyph.to_string(), icon(12.0), if sel { c::ACCENT } else { c::SUB });
-            let font = FontId::new(pt(12.5), eframe::egui::FontFamily::Name(if sel { "semibold" } else { "medium" }.into()));
-            paint_text(ui, pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, self.t(key), font, if sel || resp.hovered() { c::TEXT } else { c::NAV_TEXT });
+            // Glyph and label centred together; the glyph drops out when squeezed hard.
+            let show_glyph = squeeze > 0.72;
+            let total = labels[n] + if show_glyph { 22.0 } else { 0.0 };
+            let start = r.center().x - total / 2.0;
+            if show_glyph {
+                paint_text(ui, pos2(start + 7.0, r.center().y), Align2::CENTER_CENTER, &glyph.to_string(), icon(11.0), if sel { c::WHITE } else { c::SUB });
+            }
+            let label_x = start + if show_glyph { 22.0 } else { 0.0 };
+            paint_text(ui, pos2(label_x, r.center().y), Align2::LEFT_CENTER, self.t(key), font.clone(), if sel { c::WHITE } else if resp.hovered() { c::TEXT } else { c::NAV_TEXT });
         }
-        let version = Rect::from_min_size(pos2(rect.left() + 16.0, rect.bottom() - 70.0), vec2(rect.width() - 32.0, 48.0));
-        ui.painter().rect_filled(version, 10, c::CARD);
-        paint_text(ui, pos2(version.left() + 16.0, version.center().y), Align2::LEFT_CENTER, &format!("v{}", self.root.version), strong(), c::TEXT);
-        paint_text(ui, pos2(version.right() - 14.0, version.center().y), Align2::RIGHT_CENTER, "Mixed", small(), c::SUB);
+        paint_text(ui, pos2(rect.right() - 16.0, rect.center().y), Align2::RIGHT_CENTER, &version, small(), c::SUB);
     }
     pub(super) fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, nav_w: f32) {
         let rect = ui.max_rect();

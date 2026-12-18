@@ -144,41 +144,43 @@ impl App {
                 act = "pix";
             }
         }); }
-        let note = format!(
-            "{}{}",
-            fmt(self.t("upd_current"), &[&self.root.version]),
-            match &self.check {
-                Check::Idle => String::new(),
-                Check::Checking(_) => self.t("upd_checking").to_owned(),
-                Check::Latest => self.t("upd_latest").to_owned(),
-                Check::New(r) => fmt(self.t("upd_new"), &[&r.version_text()]),
-                Check::Failed(e) => fmt(self.t("upd_failed"), &[e]),
-                Check::Dev => self.t("upd_dev").to_owned(),
-            }
-        );
-        let upd_label = match &self.check {
-            Check::New(r) => fmt(self.t("b_update"), &[&r.version_text()]),
-            _ => self.t("b_check").to_owned(),
-        };
-        let can = !matches!(self.check, Check::Dev | Check::Checking(_)) && self.task.is_none();
-        card(ui, self.t("t_update"), &note, true, |ui| {
-            ui.add_enabled_ui(can, |ui| {
-                if button(ui, &upd_label, false, bw, 32.0).clicked() {
-                    act = "update";
+        if !paths::MIXED {
+            let note = format!(
+                "{}{}",
+                fmt(self.t("upd_current"), &[&self.root.version]),
+                match &self.check {
+                    Check::Idle => String::new(),
+                    Check::Checking(_) => self.t("upd_checking").to_owned(),
+                    Check::Latest => self.t("upd_latest").to_owned(),
+                    Check::New(r) => fmt(self.t("upd_new"), &[&r.version_text()]),
+                    Check::Failed(e) => fmt(self.t("upd_failed"), &[e]),
+                    Check::Dev => self.t("upd_dev").to_owned(),
+                }
+            );
+            let upd_label = match &self.check {
+                Check::New(r) => fmt(self.t("b_update"), &[&r.version_text()]),
+                _ => self.t("b_check").to_owned(),
+            };
+            let can = !matches!(self.check, Check::Dev | Check::Checking(_)) && self.task.is_none();
+            card(ui, self.t("t_update"), &note, true, |ui| {
+                ui.add_enabled_ui(can, |ui| {
+                    if button(ui, &upd_label, false, bw, 32.0).clicked() {
+                        act = "update";
+                    }
+                });
+                if let Check::New(r) = &self.check
+                    && button(ui, self.t("b_notes"), false, bw, 32.0).clicked()
+                {
+                    paths::open(&r.notes_url());
                 }
             });
-            if let Check::New(r) = &self.check
-                && button(ui, self.t("b_notes"), false, bw, 32.0).clicked()
-            {
-                paths::open(&r.notes_url());
+            // The test channel: test builds (pre-releases) offered as updates too; a check again
+            // when it changes.
+            let tests_were = self.s.on("update_tests");
+            self.toggle_card(ui, "update_tests", "upd_tests", "upd_tests_note", true);
+            if tests_were != self.s.on("update_tests") && self.task.is_none() && !matches!(self.check, Check::Dev) {
+                self.start_check();
             }
-        });
-        // The test channel: test builds (pre-releases) offered as updates too; a check again
-        // when it changes.
-        let tests_were = self.s.on("update_tests");
-        self.toggle_card(ui, "update_tests", "upd_tests", "upd_tests_note", true);
-        if tests_were != self.s.on("update_tests") && self.task.is_none() && !matches!(self.check, Check::Dev) {
-            self.start_check();
         }
         if let Some(task) = &self.task
             && let Work::Update(_) = task.work

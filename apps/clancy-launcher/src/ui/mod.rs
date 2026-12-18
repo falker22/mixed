@@ -209,6 +209,11 @@ pub struct App {
     key_note: String,
     /// The Map page (Mixed): its view, its points and the game followed live.
     map: crate::mapa::Hub,
+    /// Mixed: Configurar PC's Advanced tab chosen, its search text, and Ctrl+F asking the
+    /// search field for focus on the next frame.
+    gfx_advanced: bool,
+    gfx_search: String,
+    gfx_focus: bool,
 }
 
 /// The Game options page's state: F10's catalogue (asked of `clancy.exe` once a language) and
@@ -286,6 +291,9 @@ impl App {
             key_wait: None,
             key_note: String::new(),
             map: crate::mapa::Hub::default(),
+            gfx_advanced: false,
+            gfx_search: String::new(),
+            gfx_focus: false,
             root,
         };
         crate::mapa::config::set_data_dir(app.root.dir.clone());
@@ -606,6 +614,12 @@ impl App {
     }
 
     fn start_check(&mut self) {
+        // Mixed: never check Clancy's releases; installing one would put
+        // Clancy back over Mixed and erase the Map and Achievements pages.
+        if crate::paths::MIXED {
+            self.check = Check::Dev;
+            return;
+        }
         if !self.root.packaged {
             self.check = Check::Dev;
             return;
@@ -937,6 +951,8 @@ impl App {
         let name = self.t(match which {
             system::Profile::Light => "prof_light",
             system::Profile::Balanced => "prof_balanced",
+            system::Profile::SeriesS => "prof_balanced",
+            system::Profile::SeriesX => "prof_high",
             system::Profile::High => "prof_high",
             system::Profile::Ps5Pro => "prof_ps5pro",
         });
@@ -1532,6 +1548,10 @@ impl App {
     }
 
     fn on_update(&mut self) {
+        // Mixed: see start_check. No Clancy release is ever installed.
+        if crate::paths::MIXED {
+            return;
+        }
         let Check::New(rel) = &self.check else {
             self.start_check();
             return;
@@ -1555,6 +1575,9 @@ impl App {
                 }
                 if i.key_pressed(egui::Key::PageDown) {
                     self.page = (self.page + 1) % PAGES.len();
+                }
+                if i.key_pressed(egui::Key::F) && PAGES[self.page].0 == "graphics" {
+                    self.gfx_focus = true;
                 }
                 if i.key_pressed(egui::Key::PageUp) {
                     self.page = (self.page + PAGES.len() - 1) % PAGES.len();
@@ -1583,16 +1606,12 @@ impl eframe::App for App {
         self.poll(&ctx);
         self.map.update(&ctx, !matches!(self.lang, Lang::Pt));
         let enter = self.keys(&ctx);
-        let nav_w = {
-            let widest = PAGES.iter().map(|p| ctx.fonts_mut(|f| f.layout_no_wrap(self.t(p.1).to_owned(), head_font(12.5), c::TEXT).size().x)).fold(0.0, f32::max);
-            (12.0 + 44.0 + widest + 24.0).max(224.0)
-        };
-        // The side bar the window's full height (the mark at its top, the pages, the supporters),
-        // then the footer (the status and PLAY) under the page.
-        egui::Panel::left("nav").exact_size(nav_w).resizable(false).frame(egui::Frame::new().fill(c::BASE)).show(ui, |ui| self.nav(ui));
+        // Mixed: the pages as pills across the top (the mark at the left), then the footer
+        // (the status, prepare shaders and PLAY) under the page, always in sight.
+        egui::Panel::top("nav").exact_size(68.0).resizable(false).frame(egui::Frame::new().fill(c::BASE)).show(ui, |ui| self.nav(ui));
         egui::Panel::bottom("footer").exact_size(76.0).frame(egui::Frame::new().fill(c::BASE)).show(ui, |ui| self.footer(ui, &ctx, 0.0));
         // The page on a rounded panel of its own, lifted off the window's ground.
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(c::BASE).inner_margin(egui::Margin { left: 0, right: 12, top: 12, bottom: 0 })).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(c::BASE).inner_margin(egui::Margin { left: 12, right: 12, top: 4, bottom: 0 })).show(ui, |ui| {
             egui::Frame::new().fill(c::PAGE).corner_radius(CornerRadius::same(14)).inner_margin(egui::Margin { left: 36, right: 14, top: 26, bottom: 6 }).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             // The map fills the page and scrolls in itself (wheel = zoom), outside the page's scroll.

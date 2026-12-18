@@ -1167,7 +1167,7 @@ impl Hub {
                 egui::CentralPanel::default().frame(frame).show(ctx, |ui| body(ui, &mut answer));
             });
         } else {
-            egui::Area::new(egui::Id::new("mixed-pegou"))
+            egui::Area::new(egui::Id::unique("mixed-pegou"))
                 .anchor(egui::Align2::RIGHT_TOP, [-24.0, 24.0])
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
@@ -1478,7 +1478,7 @@ impl Hub {
     fn floating_top_left(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let live_pos = self.mapv.live.as_ref().and_then(|l| l.snapshot().pos);
         let live_ok = live_pos.is_some_and(|(_, ago)| ago < 15.0);
-        egui::Area::new(egui::Id::new("mapa-topo-esq"))
+        egui::Area::new(egui::Id::unique("mapa-topo-esq"))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.left_top() + vec2(12.0, 12.0))
             .show(ui.ctx(), |ui| {
@@ -1570,7 +1570,7 @@ impl Hub {
             (rect.right() - width - 14.0).max(rect.left() + 12.0),
             rect.top() + 12.0,
         );
-        let area = egui::Area::new(egui::Id::new("cartao-mapa-flutuante"))
+        let area = egui::Area::new(egui::Id::unique("cartao-mapa-flutuante"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .constrain_to(rect.shrink(6.0));

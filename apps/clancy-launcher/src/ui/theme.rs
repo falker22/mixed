@@ -29,22 +29,10 @@ pub(super) mod ui_colors {
     pub const WARN: Color32 = Color32::from_rgb(255, 205, 76);
     pub const BAD: Color32 = Color32::from_rgb(237, 61, 103);
     pub const NAV_HOVER: Color32 = Color32::from_rgb(33, 18, 52);
-    pub const NAV_SEL: Color32 = Color32::from_rgb(57, 23, 71);
     pub const NAV_TEXT: Color32 = Color32::from_rgb(198, 182, 222);
     pub const BANNER_TEXT: Color32 = Color32::from_rgb(220, 207, 236);
 }
 pub(super) use ui_colors as c;
-
-pub(super) fn gradient(painter: &egui::Painter, rect: egui::Rect, left: egui::Color32, right: egui::Color32) {
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), left);
-    mesh.colored_vertex(rect.right_top(), right);
-    mesh.colored_vertex(rect.right_bottom(), right);
-    mesh.colored_vertex(rect.left_bottom(), left);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(egui::Shape::mesh(mesh));
-}
 
 /// A left-to-right gradient in a rectangle with round corners.
 pub(super) fn gradient_round(painter: &egui::Painter, rect: egui::Rect, radius: f32, left: egui::Color32, right: egui::Color32) {

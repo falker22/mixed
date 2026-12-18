@@ -117,7 +117,7 @@ impl Hub {
             );
         } else {
             let y = if self.mapv.asking() { 260.0 } else { 24.0 };
-            egui::Area::new(egui::Id::new("mixed-conquista-toast"))
+            egui::Area::new(egui::Id::unique("mixed-conquista-toast"))
                 .anchor(egui::Align2::RIGHT_TOP, [-24.0, y])
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {

@@ -2,7 +2,7 @@
 //! 100% desenhados com `egui::Painter`: círculo colorido + símbolo branco limpo,
 //! sem emojis, sem assets externos e sem nada da Rockstar.
 
-use eframe::egui::{self, Color32, Painter, Pos2, Rect, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, Painter, Pos2, Rect, Stroke, vec2};
 
 /// Paleta vibrante por categoria do mapa (fallback na cor do atlas).
 pub fn kind_color(key: &str, fallback: [u8; 3]) -> Color32 {

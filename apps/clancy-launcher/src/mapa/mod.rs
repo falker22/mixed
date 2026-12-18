@@ -90,7 +90,7 @@ impl Hub {
         // Below the "did you pick it up?" card when it is open.
         let y = if self.mapv.asking() { 290.0 } else if !self.achievement_toasts.is_empty() { 132.0 } else { 24.0 };
         if let Some((ok, text, _)) = self.messages.last() {
-            eframe::egui::Area::new(eframe::egui::Id::new("mixed-notification"))
+            eframe::egui::Area::new(eframe::egui::Id::unique("mixed-notification"))
                 .anchor(eframe::egui::Align2::RIGHT_TOP, [-30.0, y])
                 .show(ctx, |ui| {
                     eframe::egui::Frame::new().fill(eframe::egui::Color32::from_rgb(28, 16, 46))

@@ -92,7 +92,7 @@ fn cross_build() -> bool {
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging and this switch itself.
-const RUNTIME_ONLY: [&str; 121] = [
+const RUNTIME_ONLY: [&str; 123] = [
     "CLANCY_GEOMETRY_WHOLE",
     // Where the ray-tracing counters lie (`crate::rt`): the buffer's memory,
     // not how a pipeline is made.
@@ -155,6 +155,12 @@ const RUNTIME_ONLY: [&str; 121] = [
     // density getters, no pipeline.
     "CLANCY_CROWD_DENSITY",
     "CLANCY_TRAFFIC_DENSITY",
+    // Mixed: the weather and rain fixes (`clancy_hle::weather`/`rain`):
+    // the title's weather state, no pipeline; the launcher sets either
+    // only when its toggle is on, so in the identity an A/B of one
+    // recompiled everything.
+    "CLANCY_WEATHER_FIX",
+    "CLANCY_RAIN_FIX",
     // The title's watchdog, the frame pacing, which FSR library loads, where
     // card memory is placed (alias sharing), the low-latency mode, the frame
     // generation backend (Streamline or the layer's), the process's priority,

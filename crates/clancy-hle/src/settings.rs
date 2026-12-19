@@ -35,7 +35,7 @@ use clancy_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, s
 
 pub use catalogue::text as catalogue;
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, LEVEL, NEXT_PAGE, NR_TOGGLE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, LEVEL, NEXT_PAGE, NR_SCALE, NR_TOGGLE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
     input_with_state, is_open,
 };
 #[cfg(test)]
@@ -428,7 +428,7 @@ fn env_with(
         // Nits, any number of the variable's range (`clancy_gpu::hdr`).
         Target::HdrPaperWhite => nits_value(&text, 80.0, 500.0),
         Target::HdrPeakNits => nits_value(&text, 200.0, 10_000.0),
-        Target::WeatherFix => match text.trim().to_ascii_lowercase().as_str() {
+        Target::WeatherFix | Target::RainFix => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "off" | "false" | "no" => Some(0.0),
             "1" | "on" | "true" | "yes" => Some(1.0),
             _ => None,
@@ -511,6 +511,9 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NvapiCvv => clancy_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::WeatherFix => crate::weather::set(value.map(|v| v >= 0.5)),
+        // Mixed: live, unlike the weather fix: the shared hook is always
+        // placed and reads this after every weather update.
+        Target::RainFix => crate::rain::set(value.map(|v| v >= 0.5)),
         Target::Vignette => crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0)),
         Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
         Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
@@ -654,8 +657,9 @@ pub(super) fn rayregen_state() -> &'static str {
     }
 }
 
-/// Mixed: Home in game: Neural Rendering on or off live (Shift+Home
-/// cycles its scale 50/75/100), through the same rows the F10 menu
+/// Mixed: the NR shortcut in game (Home by default; its scale chord,
+/// Shift+Home by default, cycles 50/75/100): Neural Rendering on or
+/// off live, through the same rows the settings menu
 /// moves, so the choice is saved and the menu opens on it. The state
 /// is said on screen at the top for a few seconds: on with its scale,
 /// off, or unavailable without the optional `nr\` package.
@@ -717,6 +721,7 @@ fn ours_status_of(target: Target) -> String {
         Target::TextureDetail => clancy_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => clancy_gpu::nvapi::status(),
         Target::WeatherFix => crate::weather::status(),
+        Target::RainFix => crate::rain::status(),
         Target::Language
         | Target::TitleDenoisers
         | Target::FirstPerson
@@ -1130,6 +1135,9 @@ pub fn load(path: PathBuf) {
         };
         println!("resolution     the title's output size this run: {given}");
     }
+    // Mixed: the layer shortcuts (menu, HUD, NR) from mixed-keys.ini
+    // beside this file, re-read live when it changes.
+    clancy_core::mixed_keys::init_beside(&path);
     *state() = Some(State {
         path,
         file,
@@ -1392,6 +1400,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::WeatherFix
+            | Target::RainFix
             | Target::NvapiCvv
             | Target::FirstPerson
             | Target::Vignette
@@ -1460,6 +1469,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::WeatherFix
+            | Target::RainFix
             | Target::NvapiCvv
             | Target::FirstPerson
             | Target::Vignette

@@ -288,7 +288,7 @@ struct Running {
     most_interpolated: u32,
     /// The FG guard on this path too (Mixed): the smoothed time between
     /// tagged frames, the last tag, and whether generation is paused by
-    /// it (base under 30 fps), as `crate::dlssfg`'s guard does for the
+    /// it (base under 20 fps), as `crate::dlssfg`'s guard does for the
     /// other generators. XeSS had no guard at all: it generated at any
     /// base rate, and nothing could say it had paused.
     interval: std::time::Duration,
@@ -508,15 +508,19 @@ pub(crate) fn tag(
         r.interpolated = want_interpolated;
         tracing::info!(multiplier = want_interpolated + 1, "XeSS frame generation: multiplier set live");
     }
-    // The FG guard (Mixed), as on the other generators' path: paused
-    // under a 30 fps base, resumed above 40, said on screen while it
-    // lasts (`crate::dlssfg::guard_notice`).
-    if crate::dlssfg::fg_guard() {
+    // The FG guard (Mixed), as on the other generators' path: off by
+    // default, paused under a 20 fps base and resumed above 25 where
+    // switched on (F10), said on screen while it lasts
+    // (`crate::dlssfg::guard_notice`). The interval is kept either
+    // way, so switching it on live judges the current rate.
+    {
         let now = std::time::Instant::now();
         if let Some(last) = r.last_tag.replace(now) {
             let step = now.duration_since(last).clamp(std::time::Duration::from_millis(4), std::time::Duration::from_millis(160));
             r.interval = (r.interval + step) / 2;
         }
+    }
+    if crate::dlssfg::fg_guard() {
         let paused = crate::dlssfg::guard_step(r.guard_paused, r.interval);
         let changed = paused != r.guard_paused;
         r.guard_paused = paused;
@@ -525,7 +529,7 @@ pub(crate) fn tag(
             tracing::info!(
                 base_fps,
                 paused,
-                "frame generation: guard {} generation (XeSS; CLANCY_FG_GUARD=0 disables)",
+                "frame generation: guard {} generation (XeSS; F10 Frames tab, or CLANCY_FG_GUARD)",
                 if paused { "paused" } else { "resumed" }
             );
         }
@@ -537,6 +541,10 @@ pub(crate) fn tag(
         } else if changed {
             crate::dlssfg::guard_notice(false, base_fps);
         }
+    } else if r.guard_paused {
+        // Switched off live (F10) while paused: generation resumes.
+        r.guard_paused = false;
+        crate::dlssfg::guard_clear();
     }
     let Some(input) = crate::dlssfg::take_for_xefg() else {
         r.meter.untagged += 1;

@@ -2924,6 +2924,36 @@ fn should_hide_pad_cursor(message: u32, lparam: isize, foreground: bool) -> bool
     message == wm::WM_SETCURSOR && foreground && (lparam as u16) == wm::HTCLIENT as u16
 }
 
+/// Whether a key message is the menu shortcut (`clancy_core::mixed_keys`,
+/// F10 by default): its main key, with the modifiers held now making it
+/// the winning chord on that key. The capture is let go for it before
+/// the menu opens, as F10 always was.
+#[cfg(windows)]
+fn menu_shortcut_message(wparam: usize, lparam: isize) -> bool {
+    use clancy_core::mixed_keys::{Action, active, chords};
+    let chords = chords();
+    let menu = chords[Action::Menu.index()];
+    if wparam != usize::from(menu.vk) {
+        return false;
+    }
+    // SAFETY: GetAsyncKeyState takes any virtual-key code and only reads.
+    let down = |vk: i32| unsafe {
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) as u16 & 0x8000 != 0
+    };
+    let mut vks = vec![menu.vk];
+    // Generic Shift/Ctrl/Alt; Alt also from the message's own flag.
+    if down(0x10) {
+        vks.push(0x10);
+    }
+    if down(0x11) {
+        vks.push(0x11);
+    }
+    if down(0x12) || lparam & (1 << 29) != 0 {
+        vks.push(0x12);
+    }
+    active(chords, &vks)[Action::Menu.index()]
+}
+
 #[cfg(windows)]
 pub fn handle_window_message(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -3194,20 +3224,21 @@ pub fn handle_window_message(
             false
         }
         wm::WM_SYSKEYDOWN => {
-            // On Windows, F10 delivers WM_SYSKEYDOWN rather than WM_KEYDOWN.
-            // Release capture when opening the menu and mark it to re-capture on close.
-            if wparam == 0x79 /* VK_F10 */ && owns_capture(target) && !menu_open {
+            // On Windows, F10 (and any Alt chord) delivers WM_SYSKEYDOWN
+            // rather than WM_KEYDOWN. Release capture when opening the
+            // menu and mark it to re-capture on close.
+            if menu_shortcut_message(wparam, lparam) && owns_capture(target) && !menu_open {
                 set_capture(hwnd, false);
                 MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);
             }
             false
         }
         wm::WM_KEYDOWN => {
-            // F10 releases mouse capture cleanly (and re-captures on close); F5 toggles force on-foot mode,
-            // F6 toggles cursor capture, F8 cycles vehicle camera auto-center when hooked,
-            // and '[' / ']' adjust look sensitivity live.
+            // The menu shortcut releases mouse capture cleanly (and re-captures on close);
+            // F5 toggles force on-foot mode, F6 toggles cursor capture, F8 cycles vehicle
+            // camera auto-center when hooked, and '[' / ']' adjust look sensitivity live.
             let is_repeat = (lparam & (1 << 30)) != 0;
-            if wparam == 0x79 /* VK_F10 */ {
+            if menu_shortcut_message(wparam, lparam) {
                 if owns_capture(target) && !menu_open {
                     set_capture(hwnd, false);
                     MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);

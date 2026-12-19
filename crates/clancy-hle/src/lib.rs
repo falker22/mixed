@@ -64,6 +64,7 @@ pub mod inputnames;
 mod registry;
 pub mod playtime;
 pub mod population;
+pub mod rain;
 pub mod rainrange;
 pub mod namehash;
 pub mod runtime;

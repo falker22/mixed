@@ -533,14 +533,20 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// The performance panel's key, F9 (`clancy_gpu::overlay::perf`): each
-/// press shows the next size or hides the panel.
-/// The title is not given the key.
+/// The performance panel's shortcut, F9 by default
+/// (`clancy_gpu::overlay::perf`, `clancy_core::mixed_keys`): each press
+/// shows the next size or hides the panel. The title is not given the
+/// key while the chord is held.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
-    const F9: u8 = 0x78;
+    let chords = clancy_core::mixed_keys::chords();
+    let chord = chords[clancy_core::mixed_keys::Action::Hud.index()];
+    let vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
+    let held = clancy_core::mixed_keys::active(chords, &vks)[clancy_core::mixed_keys::Action::Hud.index()];
     // (The panel also reads the key itself now and then, for when the title does not poll.)
-    clancy_gpu::overlay::perf::key(keys.iter().any(|k| k.virtual_key == F9));
-    keys.retain(|k| k.virtual_key != F9);
+    clancy_gpu::overlay::perf::key(held);
+    if held {
+        keys.retain(|k| k.virtual_key != chord.vk);
+    }
     keys
 }
 
@@ -575,15 +581,13 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// a single poll.
 fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, u32, Vec<u8>) {
     use crate::settings as menu;
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
+    // Virtual keys: F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // Q and E (the tabs of the new look), Space and F (back to the default:
-    // the row, the tab).
-    const KEYS: [(u8, u32); 17] = [
-        (0x79, menu::TOGGLE),
+    // the row, the tab). Mixed: the menu and NR shortcuts come from the
+    // registry (`clancy_core::mixed_keys`), F6 is Simple/Advanced.
+    const KEYS: [(u8, u32); 15] = [
         (0x76, menu::FIRST_PERSON),
-        // Mixed: F6 Simple/Advanced, Home NR on/off live.
         (0x75, menu::LEVEL),
-        (0x24, menu::NR_TOGGLE),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
         (0x25, menu::LEFT),
@@ -614,6 +618,17 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
+    // Mixed: the layer shortcuts, chords and all, from the one registry.
+    {
+        use clancy_core::mixed_keys::{Action, active, chords};
+        let vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
+        let active = active(chords(), &vks);
+        for (action, bit) in [(Action::Menu, menu::TOGGLE), (Action::Nr, menu::NR_TOGGLE), (Action::NrScale, menu::NR_SCALE)] {
+            if active[action.index()] {
+                held |= bit;
+            }
+        }
+    }
     for pad in pads.iter().flatten() {
         // Controller toggle for the F10 settings menu (Issue #32):
         // View + Menu (Back+Start / Create+Options) or LB + RB + View.

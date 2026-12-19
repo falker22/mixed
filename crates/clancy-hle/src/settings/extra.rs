@@ -125,6 +125,9 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("CLANCY_HAPTICS_GAIN_DB"),
     },
     Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("CLANCY_MFG_UNLOCKER") },
+    // Mixed: the FG guard, off by default (it paused generation at
+    // this title's usual base rate and never resumed); live, kept.
+    Start { key: "fg_guard", store: Store::Menu, values: OFF_ON, first: Some("CLANCY_FG_GUARD") },
     Start {
         key: "fg_backend",
         store: Store::Menu,
@@ -220,7 +223,7 @@ pub(super) fn live_now(o: &Start) -> bool {
         Store::Sensitivity | Store::InvertY | Store::WheelInvert => true,
         Store::Menu => matches!(
             o.key,
-            "display_mode" | "graphics_preset" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain"
+            "display_mode" | "graphics_preset" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain" | "fg_guard"
         ) || o.key.starts_with("panel_")
             || (o.key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live()),
     }
@@ -467,6 +470,12 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
             crate::modules::gameinput::set_dualsense_haptics_gain_db(db);
         }
         println!("settings       menu: haptics_gain -> {}", name(o.values[to].1));
+        return;
+    }
+    if o.key == "fg_guard" {
+        // At once: off resumes a guard-paused generator next present.
+        clancy_gpu::dlssfg::set_fg_guard(value == "1");
+        println!("settings       menu: fg_guard -> {}", name(o.values[to].1));
         return;
     }
     println!("settings       menu: {} at the next start -> {}", o.key, name(o.values[to].1));

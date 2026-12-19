@@ -8,7 +8,44 @@ a picture of each game event; the launcher has a Map page (map data from Open GT
 https://github.com/fbritoferreira/gta6, CC BY 4.0, and collectible places from GTAVIMap,
 https://jeanropke.github.io/GTAVIMap/, reused as its author allows), and leaves out
 Clancy's donation, Discord and update parts. Its launcher has its own look and an
-Achievements page of its own (not the game's), worked out from what the Map page found. Everything else is Clancy's, credited below.
+Achievements page: the game's own achievements first, by number with the percentage the
+game itself reports (the catalog of ids, gamerscore and secret flags is PengVIn 0.3.0's
+built-in one — lobomfz/PengVIn, GPL-3.0-or-later, commit 9293224 — which has no official
+names to give, so none are shown), then Mixed's own achievements, worked out from what
+the Map page found. Everything else is Clancy's, credited below. The ray-traced passes' counters
+in the card's memory (CLANCY_RT_COUNTS) are Clancy 1.9.4's, commit 74c44eef,
+following Darner (https://git.gtahub.st/TrustNo1/Darner, commit aff4765 by
+trustno1-coder, GPL-3.0-or-later); the same idea is in larp's pull request
+#2335 (by SteamEngineAmur, merged as 4bb32aac, GPL-3.0), no code taken from it.
+
+Motor round (18/12/2026): pieces ported from later Clancy releases, each
+behind its own switch, credited where they land below.
+
+- Lifetime (motor 2): a dropped ray-traced dispatch's texture outputs cleared
+  in its place (CLANCY_RT_DROP_CLEAR, on by default) and placed textures,
+  host copies and ray tracing structures let go waiting for every live list
+  (CLANCY_RETIRE_HOLD_HEAPS, on by default on AMD) are ka1qux's, from
+  ka1qux/clancy-larp commits 4c187ff2, afe5de69 and 58d6dbfd
+  (GPL-3.0-or-later), adapted to this base, which has no hold of the first
+  frames and no owned-slab/alias-pool retire sites of its own to classify.
+- AMD shader/shadow (motor 3), ka1qux/clancy-larp by ka1qux,
+  GPL-3.0-or-later: a texture's size query taking a handle of its own on
+  AMD (commit 94818596, after funk-larp
+  https://github.com/funkyraptorzz/funk-larp commit 3589d1c by finn, after
+  larp #1723 and VODKA 6afd6b4); a gather at a named level reading the
+  border and keeping within the levels (commit 4bf997a0); a branch on a
+  negated condition written plain on AMD (CLANCY_AMD_PLAIN_BRANCHES, on by
+  default on AMD, commit 323ac519); and a wave32 pixel or vertex program
+  run in a wave of 64 reading ballots and lanes in its own half (commit
+  7e3c49ad, after Revive https://github.com/VictoryX-dev/Revive commit
+  2c0e142 by VictoryX-dev with Szabolcs05, GPL-3.0-or-later).
+- DRED off (motor 4): device-removed data off unless CLANCY_D3D12_DRED=1,
+  also after a run the card ended, is ka1qux's, ka1qux/clancy-larp commit
+  ffbf0bb2 (GPL-3.0-or-later).
+- DirectStorage priority (motor 5): the workers at normal priority on
+  processors of 12 threads or fewer, below normal on larger ones
+  (CLANCY_DSTORAGE_PRIORITY chooses), is ka1qux's, ka1qux/clancy-larp
+  commits d76f20bb and 9b2a620e (GPL-3.0-or-later).
 
 Clancy: origin of the code and notices
 ======================================
@@ -134,7 +171,12 @@ The Mixed Map page is adapted from Build Hub (https://github.com/falker22/build-
 GPL-3.0-or-later). It fetches map data and tiles from Open GTA 6 Map by
 fbritoferreira (https://github.com/fbritoferreira/gta6, CC BY 4.0,
 https://creativecommons.org/licenses/by/4.0/) and collectible locations from
-GTAVIMap by jeanropke (https://jeanropke.github.io/GTAVIMap/).
+GTAVIMap by jeanropke (https://jeanropke.github.io/GTAVIMap/). It also reads
+the game's own save (read-only) to tick collectibles pin by pin, using an
+embedded hash-to-pin table (apps/clancy-launcher/src/mapa/savepins.tsv)
+derived from the save names and hashes in NotHGM/gta6-hash-database (MIT)
+matched against the pin keys and positions of GTAVIMap and Open GTA 6 Map
+above.
 
 This repository contains no game files, code or assets, and it is not
 affiliated with or endorsed by any game's developer or publisher.

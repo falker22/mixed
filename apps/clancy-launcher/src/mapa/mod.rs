@@ -14,8 +14,10 @@ macro_rules! trf {
 }
 
 pub mod achievements;
+pub mod gameach;
 mod page_achievements;
 pub mod save;
+pub mod savepins;
 pub mod atlas;
 pub mod gtavimap;
 pub mod icons;
@@ -34,6 +36,14 @@ pub struct Hub {
     achievement_group: String,
     unlocked: std::collections::BTreeMap<String, String>,
     achievements_loaded: bool,
+    /// The game's own achievements: best percentage seen per id (see [`gameach`]).
+    game_ach: gameach::State,
+    game_ach_loaded: bool,
+    /// The game session the values below belong to; a new one is a fresh initial sync.
+    game_ach_session: Option<u64>,
+    /// What this session has reported per id, so its first word on an id (the initial
+    /// sync) is told apart from an unlock happening live.
+    game_ach_seen: std::collections::BTreeMap<u32, u32>,
     /// Timestamps of pickups made in this session (for streak achievements).
     pub(super) recent_pickups: Vec<std::time::Instant>,
     /// Queue of newly unlocked achievements to show as a glowing toast (also over the game).
@@ -43,6 +53,15 @@ pub struct Hub {
     /// first read lands or when no save/parameters are available.
     pub save_truth: Option<save::SaveTruth>,
     save_checked: Option<std::time::Instant>,
+    /// The save's taken hashes matched to map pins, precomputed whenever
+    /// the atlas or the save changes (see [`savepins`]). A pin is taken
+    /// when the save says so or it was ticked by hand (`map.taken`):
+    /// manual marks are a correction on top, never an override — unticking
+    /// a manual mark does not erase what the save says.
+    pub save_pins: savepins::Matched,
+    /// What `save_pins` was computed from: the atlas identity and the
+    /// save's taken hashes, so an unchanged pair is not rematched.
+    save_pins_for: Option<(usize, std::collections::HashSet<u32>)>,
 }
 
 impl Hub {
@@ -53,14 +72,21 @@ impl Hub {
             self.mapv.live = Some(live::Live::start(None, ctx.clone()));
         }
         self.refresh_save_truth();
+        self.sync_save_pins();
         self.live_rises();
         self.live_watch(ctx);
+        self.sync_game_achievements();
         self.sync_achievements();
     }
 
     /// Re-read the autosave at most every few seconds, and only decode it
     /// again when the file changed. Reading is best-effort: any failure
     /// keeps the previous truth (or none) and the proximity behaviour.
+    ///
+    /// Hashes newly taken since the previous read of the same save are
+    /// announced one by one ("✔ Marcado: …"). The first read announces
+    /// nothing — everything in it was picked up before the launcher was
+    /// watching — and neither does a different save file appearing.
     fn refresh_save_truth(&mut self) {
         if self.save_checked.is_some_and(|t| t.elapsed().as_secs() < 5) {
             return;
@@ -71,9 +97,52 @@ impl Hub {
                 old.path != truth.path || old.modified != truth.modified || old.taken != truth.taken
             });
             if changed {
+                let fresh = match &self.save_truth {
+                    Some(old) if old.path == truth.path => savepins::new_hashes(&old.taken, &truth.taken),
+                    _ => Vec::new(),
+                };
                 self.save_truth = Some(truth);
+                // A handful of new pickups between reads is playing; a jump
+                // of dozens is another save state, not a streak.
+                if fresh.len() <= 5 {
+                    for _ in &fresh {
+                        self.record_pickup();
+                    }
+                }
+                let atlas = self.mapv.atlas.clone();
+                for hash in fresh {
+                    let name = savepins::name_for(hash, atlas.as_deref());
+                    self.say(true, trf!("✔ Marcado: {name}", "✔ Marked: {name}"));
+                }
             }
         }
+    }
+
+    /// Rematch the save's hashes to pins when the atlas or the save changed
+    /// since the last match; a no-op otherwise, so callers may ask freely.
+    pub(super) fn sync_save_pins(&mut self) {
+        let atlas_at = self.mapv.atlas.as_ref().map_or(0, |a| std::sync::Arc::as_ptr(a) as usize);
+        let taken = self.save_truth.as_ref().map(|s| s.taken.clone()).unwrap_or_default();
+        if self.save_pins_for.as_ref().is_some_and(|(at, was)| *at == atlas_at && *was == taken) {
+            return;
+        }
+        self.save_pins = match &self.mapv.atlas {
+            Some(atlas) => savepins::match_pins(atlas, &taken),
+            None => savepins::Matched::default(),
+        };
+        self.save_pins_for = Some((atlas_at, taken));
+    }
+
+    /// Whether a pin counts as taken: the save says so, or it was ticked
+    /// by hand. (The person's own points have no save side; they keep
+    /// reading `map.taken` directly.)
+    pub(super) fn is_taken(&self, id: &str) -> bool {
+        self.save_pins.contains(id) || self.mapv.map.taken.contains(id)
+    }
+
+    /// Manual ∪ save, as the achievements count it.
+    pub(super) fn effective_taken(&self) -> std::collections::BTreeSet<String> {
+        self.mapv.map.taken.iter().cloned().chain(self.save_pins.ids.iter().cloned()).collect()
     }
 
     /// Records a new pickup in this session (for streak achievements).

@@ -167,6 +167,9 @@ fn decode(asset: &Asset, bytes: &[u8]) -> Option<egui::ColorImage> {
     let img = if img.width() > most || img.height() > most { img.resize(most, most, image::imageops::FilterType::Triangle) } else { img };
     // The tiles keep their own colours: a tint over them flattened streets and buildings.
     let mut rgba = img.to_rgba8();
+    if let Asset::Tile(night, ..) = asset {
+        grade_tile(&mut rgba, *night);
+    }
     if matches!(asset, Asset::Tile(..)) {
         // A light unsharp mask: the tiles' art is soft by design and the downscale to the
         // screen softens it further; this gives streets and coast their edge back.
@@ -182,6 +185,41 @@ fn decode(asset: &Asset, bytes: &[u8]) -> Option<egui::ColorImage> {
         _ => {}
     }
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+}
+
+/// Mixed phase 3: the project's tiles are washed out — flat sea, pale land. One
+/// per-pixel pass at decode (worker thread, once per tile, then cached as a
+/// texture): sea pixels deepen toward a richer blue, land gains saturation and
+/// a mild contrast curve so coast and streets separate. Night tiles get the
+/// same treatment at half strength. ~1M pixels of plain arithmetic per tile.
+fn grade_tile(img: &mut image::RgbaImage, night: bool) {
+    let k = if night { 0.5 } else { 1.0 };
+    for px in img.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        if a == 0 {
+            continue;
+        }
+        let (r, g, b) = (f32::from(r), f32::from(g), f32::from(b));
+        // Sea: blue clearly dominant (the day sea is rgb(1,90,144) and kin).
+        let sea = b > g + 18.0 && g > r + 18.0;
+        let (mut r, mut g, mut b) = if sea {
+            // Deepen and enrich: darker, a touch more cyan near the coast tones.
+            (r * (1.0 - 0.25 * k), g * (1.0 - 0.10 * k), b * (1.0 - 0.04 * k) + 6.0 * k)
+        } else {
+            // Land: saturation around the mean, then a gentle S-curve.
+            let mean = (r + g + b) / 3.0;
+            let sat = 1.0 + 0.22 * k;
+            let curve = |v: f32| {
+                let x = (mean + (v - mean) * sat) / 255.0;
+                (x + (x - 0.5) * 0.14 * k * (1.0 - (2.0 * x - 1.0).abs())) * 255.0
+            };
+            (curve(r), curve(g), curve(b))
+        };
+        r = r.clamp(0.0, 255.0);
+        g = g.clamp(0.0, 255.0);
+        b = b.clamp(0.0, 255.0);
+        px.0 = [r as u8, g as u8, b as u8, a];
+    }
 }
 
 /// A pin's own colour (the most common opaque one that is not the black of its edge) and which
@@ -393,7 +431,8 @@ impl Hub {
             self.mapv.map = map::load();
             self.mapv.loaded = true;
         }
-        let want = want || !self.mapv.map.taken.is_empty();
+        let want = want || !self.mapv.map.taken.is_empty()
+            || self.save_truth.as_ref().is_some_and(|s| !s.taken.is_empty());
         if want && self.mapv.atlas.is_none() && self.mapv.data.is_none() && self.mapv.data_error.is_none() {
             self.fetch_data(ctx, false);
         }
@@ -433,6 +472,9 @@ impl Hub {
                 Err(e) => self.mapv.data_error = Some(e),
             }
         }
+        // The atlas may have just landed (or been replaced): the save's
+        // pins are rematched against it, once, not per frame.
+        self.sync_save_pins();
     }
 
     pub(crate) fn map_atlas(&self) -> Option<Arc<Atlas>> {
@@ -534,7 +576,7 @@ impl Hub {
     fn loc_shown(&self, a: &Atlas, l: &Loc) -> bool {
         let m = &self.mapv.map;
         !m.hidden.contains(&l.kind)
-            && !(m.hide_taken && m.taken.contains(&l.id))
+            && !(m.hide_taken && self.is_taken(&l.id))
             && !(m.standard && l.ultimate)
             && !m.wrong.contains(&l.id)
             && !(m.only_checked && l.community)
@@ -653,6 +695,7 @@ impl Hub {
         let water = if self.mapv.map.night_map { WATER_NIGHT } else { WATER };
         painter.rect_filled(rect, 0.0, water);
         self.draw_tiles(&painter, rect);
+        draw_depth(&painter, rect, self.mapv.map.night_map);
         self.draw_pinned_route(&painter, rect);
         let marks = self.draw_marks(ui, &painter, rect);
         self.draw_player(ui, &painter, rect, resp.dragged());
@@ -660,7 +703,7 @@ impl Hub {
         // Clicks and the tooltip: the nearest thing drawn under the pointer.
         let near = |p: Option<Pos2>| -> Option<Mark> {
             let p = p?;
-            marks.iter().filter(|(at, _)| at.distance(p) < 18.0).min_by(|a, b| a.0.distance(p).total_cmp(&b.0.distance(p))).map(|(_, m)| m.clone())
+            marks.iter().filter(|(at, _)| at.distance(p) < 22.0).min_by(|a, b| a.0.distance(p).total_cmp(&b.0.distance(p))).map(|(_, m)| m.clone())
         };
         let hover = near(resp.hover_pos());
         let clicked = resp.clicked() && !resp.double_clicked();
@@ -736,7 +779,13 @@ impl Hub {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_max_width(380.0);
-                ui.label(egui::RichText::new(trf!("Isso vai remover todos os {} itens já coletados do mapa.", "This removes all {} items already found from the map.", n)).strong());
+                ui.label(egui::RichText::new(trf!("Isso vai remover os {} itens marcados à mão no mapa.", "This removes the {} items ticked by hand on the map.", n)).strong());
+                if self.save_truth.is_some() {
+                    ui.label(tr!(
+                        "O que o save do jogo diz que você pegou continua marcado pin a pin (e as conquistas de coleção voltam pelo save) — zerar aqui não apaga o save.",
+                        "What the game's save says you picked up stays ticked pin by pin (and collection achievements come back from the save) — resetting here does not erase the save."
+                    ));
+                }
                 ui.label(tr!(
                     "As conquistas da Mixed também voltam a zero. Uma cópia da lista fica guardada na pasta do mapa (pegos-copia-…txt).",
                     "The Mixed achievements go back to zero too. A copy of the list is kept in the map folder (pegos-copia-…txt)."
@@ -816,7 +865,7 @@ impl Hub {
         });
         // What the game counts and the map has not ticked: found before the map was following.
         let Some(a) = self.mapv.atlas.clone() else { return };
-        let ticked = |kind: &str| a.locs.iter().filter(|l| l.kind == kind && self.mapv.map.taken.contains(&l.id)).count() as u32;
+        let ticked = |kind: &str| a.locs.iter().filter(|l| l.kind == kind && self.is_taken(&l.id)).count() as u32;
         let mut missing = Vec::new();
         if let Some((_, pct)) = snap.achievements.iter().find(|(id, _)| id == "30") {
             let game = (f64::from(*pct) * 0.89).round() as u32;
@@ -826,7 +875,7 @@ impl Hub {
         }
         if let Some((_, v)) = snap.stats.iter().find(|(n, _)| n == "HERO_STAT_4") {
             let game = (v * 0.8).round() as u32;
-            let cars = a.locs.iter().filter(|l| l.kind == "vehicle" && l.what == "Standout vehicle" && self.mapv.map.taken.contains(&l.id)).count() as u32;
+            let cars = a.locs.iter().filter(|l| l.kind == "vehicle" && l.what == "Standout vehicle" && self.is_taken(&l.id)).count() as u32;
             if game > cars {
                 missing.push(("vehicle", game - cars, tr!("carros de coleção", "collection cars")));
             }
@@ -852,10 +901,17 @@ impl Hub {
         let mut open = true;
         let mut changed = false;
         egui::Window::new(tr!("Marcar o que já peguei", "Tick what I found")).open(&mut open).default_size(vec2(460.0, 560.0)).show(ctx, |ui| {
-            ui.weak(tr!(
-                "Abra no jogo Pausa → Progresso → Coleções e marque aqui o que aparece como encontrado. Daqui para frente o mapa marca sozinho o que você pegar.",
-                "In the game open Pause → Progress → Collections and tick here what shows as found. From now on the map ticks what you pick up."
-            ));
+            ui.weak(if self.save_truth.is_some() {
+                tr!(
+                    "O save do jogo já marca pin a pin o que você pegou. Esta lista é só correção manual por cima — desmarcar aqui não apaga o que o save diz.",
+                    "The game's save already ticks pin by pin what you picked up. This list is only a manual correction on top — unticking here does not erase what the save says."
+                )
+            } else {
+                tr!(
+                    "Abra no jogo Pausa → Progresso → Coleções e marque aqui o que aparece como encontrado. Sem save legível, o mapa marca por proximidade enquanto você joga.",
+                    "In the game open Pause → Progress → Collections and tick here what shows as found. With no readable save, the map ticks by proximity while you play."
+                )
+            });
             let kinds: Vec<_> = a.kinds.iter().filter(|k| k.found && a.locs.iter().any(|l| l.kind == k.key)).collect();
             egui::ComboBox::from_id_salt("lista-tipo")
                 .selected_text(kinds.iter().find(|k| k.key == self.mapv.check_kind).map(|k| format!("{} {}", k.icon, crate::mapa::achievements::kind_name(&k.key, &k.name))).unwrap_or_default())
@@ -890,7 +946,7 @@ impl Hub {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (g, mut items) in groups {
                     items.sort_by(|x, y| x.name.cmp(&y.name));
-                    let found = items.iter().filter(|l| self.mapv.map.taken.contains(&l.id)).count();
+                    let found = items.iter().filter(|l| self.is_taken(&l.id)).count();
                     egui::CollapsingHeader::new(format!("{g}   {found}/{}", items.len())).id_salt(&g).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             if ui.small_button(tr!("Marcar todos", "Tick all")).clicked() {
@@ -905,9 +961,13 @@ impl Hub {
                             }
                         });
                         for l in items {
-                            let mut on = self.mapv.map.taken.contains(&l.id);
+                            let by_save = self.save_pins.contains(&l.id);
+                            let mut on = by_save || self.mapv.map.taken.contains(&l.id);
                             let label = if l.area.is_empty() { crate::mapa::tradu::name(&l.name) } else { format!("{}  ·  {}", crate::mapa::tradu::name(&l.name), l.area) };
-                            if ui.checkbox(&mut on, label).changed() {
+                            let label = if by_save { format!("{label}  ·  {}", tr!("pelo save", "from the save")) } else { label };
+                            // Locked: unticking the manual mark would not
+                            // un-take what the save says, so it is not offered.
+                            if ui.add_enabled(!by_save, egui::Checkbox::new(&mut on, label)).changed() {
                                 changed = true;
                                 if on {
                                     self.mapv.map.taken.insert(l.id.clone());
@@ -927,13 +987,18 @@ impl Hub {
     }
 
     /// The counters that went up: the nearest item of their kind on the path just walked, ticked.
+    ///
+    /// Proximity fallback only: with a readable save the save is the truth
+    /// (pin by pin, see [`super::savepins`]) and counters tick nothing —
+    /// the rises are still drained, so they cannot apply stale if the save
+    /// later becomes unreadable.
     pub(super) fn live_rises(&mut self) {
-        let Some(a) = self.mapv.atlas.clone() else { return };
         let Some(live) = &self.mapv.live else { return };
         let (rises, trail) = live.take_rises();
-        if rises.is_empty() {
+        if rises.is_empty() || self.save_truth.is_some() {
             return;
         }
+        let Some(a) = self.mapv.atlas.clone() else { return };
         for r in rises {
             let kind = match &r {
                 // (HERO_STAT_2 is not the cards: in the 15 December test two cards and two
@@ -945,7 +1010,7 @@ impl Hub {
             let best = a
                 .locs
                 .iter()
-                .filter(|l| l.kind == kind && !self.mapv.map.taken.contains(&l.id) && !self.mapv.map.wrong.contains(&l.id))
+                .filter(|l| l.kind == kind && !self.is_taken(&l.id) && !self.mapv.map.wrong.contains(&l.id))
                 .filter_map(|l| {
                     let p = pos2(l.x, l.y);
                     let d = trail.iter().map(|t| t.distance(p)).fold(f32::INFINITY, f32::min);
@@ -1032,6 +1097,15 @@ impl Hub {
     /// The game's position, each frame on any page: an item stood on is ticked, one stood near
     /// for a few seconds is asked about.
     pub(super) fn live_watch(&mut self, ctx: &egui::Context) {
+        // With a readable save, standing on a pin marks nothing and asks
+        // nothing: the next save read marks exactly what was picked up.
+        // Without one, the proximity behaviour below is the declared
+        // fallback (the progress card says so).
+        if self.save_truth.is_some() {
+            self.mapv.ask_found = None;
+            self.mapv.near = None;
+            return;
+        }
         let Some(live) = &self.mapv.live else { return };
         let snap = live.snapshot();
         let Some((pos, ago)) = snap.pos else { return };
@@ -1051,7 +1125,7 @@ impl Hub {
         let on = a
             .locs
             .iter()
-            .filter(|l| PICKED.contains(&l.kind.as_str()) && !self.mapv.map.taken.contains(&l.id) && !self.mapv.map.wrong.contains(&l.id))
+            .filter(|l| PICKED.contains(&l.kind.as_str()) && !self.is_taken(&l.id) && !self.mapv.map.wrong.contains(&l.id))
             .find(|l| pos2(l.x, l.y).distance(p) < 2.0 / 32.0)
             .map(|l| (l.id.clone(), l.name.clone()));
         if let Some((id, name)) = on {
@@ -1066,7 +1140,7 @@ impl Hub {
         let near = a
             .locs
             .iter()
-            .filter(|l| a.kind(&l.kind).is_some_and(|k| k.found) && !self.mapv.map.taken.contains(&l.id) && self.loc_shown(&a, l))
+            .filter(|l| a.kind(&l.kind).is_some_and(|k| k.found) && !self.is_taken(&l.id) && self.loc_shown(&a, l))
             .map(|l| (pos2(l.x, l.y).distance(p), l))
             .filter(|(d, _)| *d < 0.8)
             .min_by(|x, y| x.0.total_cmp(&y.0))
@@ -1087,10 +1161,15 @@ impl Hub {
     /// "Did you pick it up?": at the top right of the launcher, or (the launcher in the
     /// background) in a small window over the game. Ten seconds unanswered: picked up.
     pub(super) fn ask_popup(&mut self, ctx: &egui::Context) {
+        if self.save_truth.is_some() {
+            // The save is readable now: it, not this countdown, decides.
+            self.mapv.ask_found = None;
+            return;
+        }
         let Some(id) = self.mapv.ask_found.clone() else { return };
         let Some(a) = self.mapv.atlas.clone() else { return };
         // Gone, or already ticked (by the game's own counter, say): nothing left to ask.
-        let Some(l) = a.locs.iter().find(|l| l.id == id && !self.mapv.map.taken.contains(&l.id)) else {
+        let Some(l) = a.locs.iter().find(|l| l.id == id && !self.is_taken(&l.id)) else {
             self.mapv.ask_found = None;
             return;
         };
@@ -1269,10 +1348,23 @@ impl Hub {
         let inside = rect.expand(30.0);
         let atlas = self.mapv.atlas.clone();
         if let Some(a) = &atlas {
+            // Mixed phase 3: region labels with hierarchy — large and spaced far
+            // out, quiet at street zoom where pins own the screen.
+            let (label_size, label_alpha) = if self.mapv.scale < 2.5 {
+                (21.0, 235)
+            } else if self.mapv.scale < 6.0 {
+                (17.0, 225)
+            } else if self.mapv.scale < 14.0 {
+                (14.0, 205)
+            } else {
+                (12.0, 170)
+            };
             for l in &a.labels {
                 let at = self.to_screen(rect, pos2(l.x, l.y));
                 if inside.contains(at) {
-                    outlined(painter, at, &crate::mapa::tradu::name(&l.name).to_uppercase(), 16.0, Color32::WHITE);
+                    let name = crate::mapa::tradu::name(&l.name).to_uppercase();
+                    let spaced: String = name.chars().flat_map(|c| [c, '\u{2009}']).collect();
+                    outlined(painter, at, spaced.trim_end(), label_size, Color32::from_white_alpha(label_alpha));
                 }
             }
             // Bubbles while zoomed out: the pins in a cell of the screen counted as one.
@@ -1280,7 +1372,10 @@ impl Hub {
             // regroups the pins (which made them flicker); only zooming does.
             // Each kind is grouped apart (as IGN's map shows each collection with its own icon):
             // a card never hides a flamingo in a bubble of cards.
-            let px = if self.mapv.scale < 14.0 { 40.0 } else if self.mapv.scale < 28.0 { 26.0 } else { 0.0 };
+            // Mixed phase 3: cluster at every zoom. Street zoom used to stop
+            // clustering, so dense collections (doubloons) drew as an overlapping
+            // mass of pins; a ~40 px cell keeps one circle per collection cell.
+            let px = if self.mapv.scale < 5.0 { 52.0 } else if self.mapv.scale < 14.0 { 46.0 } else { 40.0 };
             let cell = if px > 0.0 { 2f32.powf((px / self.mapv.scale).log2().round()) } else { 0.0 };
             let wide = rect.expand(160.0);
             let mut cells: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
@@ -1316,60 +1411,49 @@ impl Hub {
                     }
                     let first = &a.locs[list[0]];
                     let fallback_rgb = a.kind(&first.kind).map_or([180, 180, 180], |k| k.colour);
-                    if self.mapv.map.use_atlas_pins {
-                        let fill = rgb(fallback_rgb);
-                        let pin = a.pins.iter().any(|p| p == first.pin()).then(|| Asset::Pin(first.pin().to_owned()));
-                        if let Some(t) = pin.and_then(|p| self.texture(&p)) {
-                            // A bubble whose pins are all taken recedes like a taken pin.
-                            let all_taken = list.iter().all(|i| self.mapv.map.taken.contains(&a.locs[*i].id));
-                            let r = Rect::from_center_size(at, if all_taken { vec2(20.0, 20.0) } else { vec2(26.0, 26.0) });
-                            painter.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 52.0 / 64.0)), if all_taken { Color32::from_white_alpha(82) } else { Color32::WHITE });
-                            let badge = at + vec2(13.0, -11.0);
-                            let text = list.len().to_string();
-                            let bw = 8.0 + 6.5 * text.len() as f32;
-                            painter.rect_filled(Rect::from_center_size(badge, vec2(bw.max(16.0), 15.0)), 7.5, Color32::from_rgb(28, 32, 40));
-                            painter.rect_stroke(Rect::from_center_size(badge, vec2(bw.max(16.0), 15.0)), 7.5, egui::Stroke::new(1.5, fill), egui::StrokeKind::Inside);
-                            painter.text(badge, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(10.5), Color32::WHITE);
-                        } else {
-                            icons::draw_cluster(painter, at, list.len(), &first.kind, fallback_rgb);
-                        }
-                    } else {
-                        icons::draw_cluster(painter, at, list.len(), &first.kind, fallback_rgb);
-                    }
+                    let all_taken = list.iter().all(|i| self.is_taken(&a.locs[*i].id));
+                    icons::draw_cluster(painter, at, list.len(), &first.kind, fallback_rgb, all_taken);
                     marks.push((at, Mark::Bubble(at, list.len())));
                 } else {
                     let i = list[0];
                     let l = &a.locs[i];
                     let tip = self.to_screen(rect, pos2(l.x, l.y));
-                    let found = self.mapv.map.taken.contains(&l.id);
+                    let found = self.is_taken(&l.id);
                     let kind = a.kind(&l.kind);
                     let fallback_rgb = kind.map_or([180, 180, 180], |k| k.colour);
                     let is_selected = selected.as_deref() == Some(l.id.as_str());
                     let is_pinned = self.mapv.pinned_route.as_ref() == Some(&Sel::Loc(l.id.clone()));
                     if !self.mapv.map.use_atlas_pins {
-                        let head = icons::draw_pin(painter, tip, &l.kind, fallback_rgb, found, is_selected, is_pinned, self.mapv.map.balloons);
+                        let head = icons::draw_pin(painter, tip, &l.kind, fallback_rgb, found, is_selected, is_pinned, self.mapv.map.balloons, self.mapv.scale);
                         marks.push((head, Mark::Loc(i)));
                     } else {
                         let pin = a.pins.iter().any(|p| p == l.pin()).then(|| Asset::Pin(l.pin().to_owned()));
                         let tex = pin.and_then(|p| self.texture(&p));
                         let compact = !self.mapv.map.balloons;
-                        let head = if compact { tip } else { tip - vec2(0.0, 18.0) };
+                        // Mixed phase 3: atlas pins at the vector pins' size (~30 px
+                        // at street zoom), taken smaller.
+                        let d = (if self.mapv.scale >= 14.0 { 30.0 } else if self.mapv.scale >= 5.0 { 26.0 } else { 22.0 })
+                            * if found { 0.74 } else { 1.0 };
+                        let head = if compact { tip } else { tip - vec2(0.0, d * 0.72) };
+                        painter.circle_filled(head + vec2(0.0, 3.0), d * 0.5, Color32::from_black_alpha(90));
                         if is_selected {
-                            painter.circle_stroke(head, if compact { 16.0 } else { 20.0 }, egui::Stroke::new(3.0, Color32::WHITE));
+                            painter.circle_stroke(head, d * 0.5 + 4.0, egui::Stroke::new(3.0, Color32::WHITE));
                         }
                         let tint = if found { Color32::from_white_alpha(82) } else { Color32::WHITE };
                         if let Some(t) = &tex && compact {
-                            painter.image(t.id(), Rect::from_center_size(tip, if found { vec2(18.0, 16.7) } else { vec2(24.0, 22.3) }), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 52.0 / 64.0)), tint);
+                            painter.image(t.id(), Rect::from_center_size(tip, vec2(d, d * 52.0 / 56.0)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 52.0 / 64.0)), tint);
+                            painter.circle_stroke(tip, d * 0.5, egui::Stroke::new(2.6, if found { Color32::from_white_alpha(150) } else { Color32::WHITE }));
                         } else if let Some(t) = tex {
-                            painter.image(t.id(), Rect::from_min_max(tip - if found { vec2(12.0, 27.0) } else { vec2(16.0, 36.0) }, tip + if found { vec2(12.0, 0.0) } else { vec2(16.0, 0.0) }), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), tint);
+                            let w = d * 0.56;
+                            painter.image(t.id(), Rect::from_min_max(tip - vec2(w, d * 1.28), tip + vec2(w, 0.0)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), tint);
                         } else {
-                            let h = icons::draw_pin(painter, tip, &l.kind, fallback_rgb, found, is_selected, is_pinned, self.mapv.map.balloons);
+                            let h = icons::draw_pin(painter, tip, &l.kind, fallback_rgb, found, is_selected, is_pinned, self.mapv.map.balloons, self.mapv.scale);
                             marks.push((h, Mark::Loc(i)));
                             continue;
                         }
                         if found {
-                            let b = if compact { head + vec2(10.0, -9.0) } else { head + vec2(11.0, -11.0) };
-                            painter.circle(b, 6.0, Color32::from_rgb(60, 180, 90), egui::Stroke::new(1.5, Color32::WHITE));
+                            let b = head + vec2(d * 0.36, -d * 0.36);
+                            painter.circle(b, 6.5, Color32::from_rgb(60, 180, 90), egui::Stroke::new(1.5, Color32::WHITE));
                             painter.text(b, egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(9.5), Color32::WHITE);
                         }
                         marks.push((head, Mark::Loc(i)));
@@ -1404,7 +1488,8 @@ impl Hub {
                 painter.circle_stroke(at, 14.0 + 5.0 * pulse, egui::Stroke::new(3.0, Color32::from_rgb(255, 150, 40)));
             }
             let chosen = self.mapv.selected == Some(Sel::Point(p.id.clone()));
-            painter.circle(at, if taken { 8.0 } else { 10.0 }, fill, egui::Stroke::new(if chosen { 3.0 } else { 2.0 }, Color32::WHITE));
+            painter.circle_filled(at + vec2(0.0, 3.0), if taken { 9.0 } else { 12.5 }, Color32::from_black_alpha(90));
+            painter.circle(at, if taken { 9.0 } else { 12.5 }, fill, egui::Stroke::new(if chosen { 3.0 } else { 2.6 }, Color32::WHITE));
             let mark = if taken {
                 "✔".to_owned()
             } else if when == When::Lost {
@@ -1502,8 +1587,10 @@ impl Hub {
                         .inner_margin(egui::Margin { left: 12, right: 12, top: 6, bottom: 6 })
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                let (dot_col, label) = if live_ok {
-                                    (Color32::from_rgb(56, 232, 245), tr!("Marcando sozinho enquanto você joga", "Auto-ticking while you play"))
+                                let (dot_col, label) = if self.save_truth.is_some() {
+                                    (Color32::from_rgb(120, 235, 170), tr!("Marcando pelo save do jogo, pin a pin", "Ticking from the game's save, pin by pin"))
+                                } else if live_ok {
+                                    (Color32::from_rgb(56, 232, 245), tr!("Sem save legível: marcando por proximidade", "No readable save: ticking by proximity"))
                                 } else {
                                     (Color32::from_rgb(130, 115, 160), tr!("Esperando o jogo (play.log)", "Waiting for the game (play.log)"))
                                 };
@@ -1608,9 +1695,18 @@ impl Hub {
         }
     }
 
+    /// "✓ Já peguei": toggles the manual mark. Taken is manual ∪ save, so
+    /// a pin the save already marks says so and is locked — there is no
+    /// manual mark to add, and unticking one would not un-take the save's
+    /// truth. With both marks, clicking removes only the manual one.
     fn found_box(&mut self, ui: &mut egui::Ui, id: &str) -> bool {
-        let mut found = self.mapv.map.taken.contains(id);
-        let (text, fill) = if found {
+        let manual = self.mapv.map.taken.contains(id);
+        let by_save = self.save_pins.contains(id);
+        let (text, fill) = if by_save && manual {
+            (tr!("✓ Já peguei (save + manual)", "✓ Found (save + manual)"), Color32::from_rgb(44, 148, 86))
+        } else if by_save {
+            (tr!("✓ Já peguei (pelo save)", "✓ Found (from the save)"), Color32::from_rgb(44, 148, 86))
+        } else if manual {
             (tr!("✓ Já peguei", "✓ Found"), Color32::from_rgb(44, 148, 86))
         } else {
             (tr!("✓ Já peguei", "✓ Mark found"), Color32::from_rgb(232, 62, 134))
@@ -1619,14 +1715,20 @@ impl Hub {
             .fill(fill)
             .corner_radius(10)
             .min_size(vec2(ui.available_width(), 34.0));
-        if ui.add(b).clicked() {
-            found = !found;
-            if found {
-                if self.mapv.map.taken.insert(id.to_owned()) {
-                    self.record_pickup();
-                }
-            } else {
+        let resp = ui.add_enabled(!(by_save && !manual), b);
+        let resp = if by_save {
+            resp.on_hover_text(tr!(
+                "Marcado pelo save do jogo. Desmarcar o manual não apaga isso.",
+                "Ticked by the game's save. Unticking the manual mark does not erase it."
+            ))
+        } else {
+            resp
+        };
+        if resp.clicked() {
+            if manual {
                 self.mapv.map.taken.remove(id);
+            } else if self.mapv.map.taken.insert(id.to_owned()) {
+                self.record_pickup();
             }
             return true;
         }
@@ -1858,7 +1960,7 @@ impl Hub {
                     {
                         shown += 1;
                         let hidden_cat = self.mapv.map.hidden.contains(&l.kind);
-                        let found = self.mapv.map.taken.contains(&l.id);
+                        let found = self.is_taken(&l.id);
                         let label = if hidden_cat {
                             format!("{pt_name} {}", tr!("(oculto)", "(hidden)"))
                         } else {
@@ -1906,7 +2008,7 @@ impl Hub {
             for l in a.locs.iter().filter(|l| !(self.mapv.map.standard && l.ultimate) && !self.mapv.map.wrong.contains(&l.id)) {
                 let e = counts.entry(l.kind.as_str()).or_default();
                 e.1 += 1;
-                let is_taken = self.mapv.map.taken.contains(&l.id);
+                let is_taken = self.is_taken(&l.id);
                 if is_taken {
                     e.0 += 1;
                 }
@@ -1934,22 +2036,38 @@ impl Hub {
                     });
                     ui.add_space(4.0);
                     crate::mapa::page_achievements::bar(ui, ui.available_width(), total_found as f32 / total_all.max(1) as f32);
-                    // The save is the truth; the count above is proximity.
-                    // Say which one is on screen, never blend them.
+                    // The save is the truth, pin by pin; the count above is
+                    // manual ∪ save. Say how many of the save's items found
+                    // their pin and how many are still unmatched — the
+                    // unmatched are declared, never guessed onto a pin.
                     match &self.save_truth {
+                        Some(save) if self.save_pins.ready => {
+                            let matched = self.save_pins.matched_hashes;
+                            let unmatched = save.taken.len().saturating_sub(matched);
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new(trf!(
+                                "Pelo save: {} pegos · {} com pino no mapa · {} ainda sem casamento · {:.2}% do jogo",
+                                "From the save: {} taken · {} with a pin on the map · {} still unmatched · {:.2}% of the game",
+                                save.taken.len(), matched, unmatched, save.completion_pct
+                            )).size(11.0).color(Color32::from_rgb(150, 235, 190)));
+                            ui.label(egui::RichText::new(tr!(
+                                "Contagem acima: manual + save.",
+                                "Count above: manual + save."
+                            )).size(11.0).color(Color32::from_rgb(175, 160, 200)));
+                        }
                         Some(save) => {
                             ui.add_space(4.0);
                             ui.label(egui::RichText::new(trf!(
-                                "Pelo save: {} itens pegos · {:.2}% do jogo",
-                                "From the save: {} items taken · {:.2}% of the game",
+                                "Pelo save: {} pegos · pinos ainda carregando · {:.2}% do jogo",
+                                "From the save: {} taken · pins still loading · {:.2}% of the game",
                                 save.taken.len(), save.completion_pct
                             )).size(11.0).color(Color32::from_rgb(150, 235, 190)));
                         }
                         None => {
                             ui.add_space(4.0);
                             ui.label(egui::RichText::new(tr!(
-                                "Save ainda não lido: progresso por proximidade",
-                                "Save not read yet: progress by proximity"
+                                "Save ainda não lido: marcando por proximidade (fallback)",
+                                "Save not read yet: ticking by proximity (fallback)"
                             )).size(11.0).color(Color32::from_rgb(175, 160, 200)));
                         }
                     }
@@ -2055,6 +2173,30 @@ impl Hub {
 }
 
 /// White words with a dark edge, centred on `at`.
+/// Mixed phase 3: depth over the flat sea — the view's centre stays lit, the
+/// edges sink a little, like the mockup's radial sea. Four gradient strips;
+/// cheap, no texture, drawn under the pins.
+fn draw_depth(painter: &egui::Painter, rect: Rect, night: bool) {
+    let edge = Color32::from_black_alpha(if night { 46 } else { 64 });
+    let clear = Color32::TRANSPARENT;
+    let strip = |r: Rect, corners: [Color32; 4]| {
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(r.left_top(), corners[0]);
+        mesh.colored_vertex(r.right_top(), corners[1]);
+        mesh.colored_vertex(r.right_bottom(), corners[2]);
+        mesh.colored_vertex(r.left_bottom(), corners[3]);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(mesh));
+    };
+    let w = rect.width() * 0.22;
+    let h = rect.height() * 0.22;
+    strip(Rect::from_min_size(rect.min, vec2(rect.width(), h)), [edge, edge, clear, clear]);
+    strip(Rect::from_min_size(pos2(rect.min.x, rect.max.y - h), vec2(rect.width(), h)), [clear, clear, edge, edge]);
+    strip(Rect::from_min_size(rect.min, vec2(w, rect.height())), [edge, clear, clear, edge]);
+    strip(Rect::from_min_size(pos2(rect.max.x - w, rect.min.y), vec2(w, rect.height())), [clear, edge, edge, clear]);
+}
+
 fn outlined(painter: &egui::Painter, at: Pos2, text: &str, size: f32, colour: Color32) {
     let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), Color32::PLACEHOLDER);
     let pos = (at - galley.size() / 2.0).round();

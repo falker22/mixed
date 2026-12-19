@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Stroke, pos2, vec2};
 
-use super::{Hub, achievements::{self, Rarity}, icons};
+use super::{Hub, achievements::{self, Rarity}, gameach, icons};
 
 const TOAST_SECONDS: f32 = 6.0;
 
@@ -11,9 +11,11 @@ impl Hub {
             self.unlocked = achievements::load().unwrap_or_default();
             self.achievements_loaded = true;
         }
+        // Manual ∪ save: what the save marks pin by pin counts here too.
+        let taken = self.effective_taken();
         let list = achievements::list_full(
             &atlas,
-            &self.mapv.map.taken,
+            &taken,
             self.mapv.map.standard,
             &self.recent_pickups,
             &self.unlocked,
@@ -32,6 +34,109 @@ impl Hub {
         if self.achievement_toasts.len() > 6 {
             let drop_n = self.achievement_toasts.len() - 6;
             self.achievement_toasts.drain(..drop_n);
+        }
+    }
+
+    /// The game's own achievements, merged from what the log has reported this session
+    /// into the kept best-per-id state (see [`gameach`]). Runs on every page, so progress
+    /// and unlocks land live wherever the person is; an unlock crossed live (not in the
+    /// session's initial sync) gets a discreet toast.
+    pub(super) fn sync_game_achievements(&mut self) {
+        if !self.game_ach_loaded {
+            self.game_ach = gameach::load();
+            self.game_ach_loaded = true;
+        }
+        let Some(live) = &self.mapv.live else { return };
+        let snap = live.snapshot();
+        if self.game_ach_session != Some(snap.session) {
+            self.game_ach_session = Some(snap.session);
+            self.game_ach_seen.clear();
+        }
+        let day = achievements::today();
+        let mut changed = false;
+        let mut toasts = Vec::new();
+        for (id, pct) in &snap.achievements {
+            let Ok(id) = id.parse::<u32>() else { continue };
+            let prev = self.game_ach_seen.get(&id).copied();
+            let applied = gameach::apply(&mut self.game_ach, id, *pct, prev, &day);
+            changed |= applied.changed;
+            if applied.toast {
+                toasts.push(id);
+            }
+            let seen = self.game_ach_seen.entry(id).or_default();
+            *seen = (*seen).max(*pct);
+        }
+        if changed && let Err(error) = gameach::save(&self.game_ach) {
+            self.say(false, error.to_string());
+        }
+        for id in toasts {
+            self.say(true, trf!("🏆 Conquista do jogo #{} desbloqueada", "🏆 Game achievement #{} unlocked", id));
+        }
+    }
+
+    /// The main list: the game's own achievements, by id, with the percentage the game
+    /// itself reports. It has no names to show (see [`gameach`]), and says so.
+    fn game_section(&mut self, ui: &mut egui::Ui) {
+        let rows = gameach::rows(&self.game_ach);
+        let done = rows.iter().filter(|r| r.unlocked()).count();
+        let score: u32 = rows.iter().filter(|r| r.unlocked()).filter_map(|r| r.gamerscore).sum();
+        let score_total: u32 = rows.iter().filter_map(|r| r.gamerscore).sum();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(tr!("Do jogo", "From the game")).font(font("head", 22.0)).color(WHITE));
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(trf!(
+                    "{} de {} desbloqueadas · {} de {} G",
+                    "{} of {} unlocked · {} of {} G",
+                    done,
+                    rows.len(),
+                    score,
+                    score_total
+                ))
+                .font(font("semibold", 14.5))
+                .color(GOLD),
+            );
+            if let Some(save) = &self.save_truth {
+                ui.separator();
+                let pct = format!("{:.2}", save.completion_pct);
+                ui.label(
+                    RichText::new(trf!("conclusão do jogo: {}% (pelo save)", "game completion: {}% (from the save)", pct))
+                        .font(font("", 13.5))
+                        .color(SUB),
+                );
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(tr!(
+                "Progresso emitido pelo próprio jogo. Ele manda só o número e o % — os nomes oficiais não estão nos dados locais, então cada conquista aparece pelo número, sem nome inventado.",
+                "Progress reported by the game itself. It sends only the number and the % — the official names are not in the local data, so each achievement shows by number, with no invented name."
+            ))
+            .font(font("", 13.0))
+            .color(SUB),
+        );
+        if self.game_ach.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(tr!(
+                    "Ainda sem progresso do jogo por aqui: jogue com o launcher aberto e as porcentagens aparecem sozinhas.",
+                    "No game progress here yet: play with the launcher open and the percentages show up by themselves."
+                ))
+                .font(font("", 13.0))
+                .color(CYAN),
+            );
+        }
+        ui.add_space(12.0);
+        bar(ui, ui.available_width(), done as f32 / rows.len().max(1) as f32);
+        ui.add_space(14.0);
+        let columns = ((ui.available_width() / 360.0) as usize).clamp(1, 3);
+        for row in rows.chunks(columns) {
+            ui.columns(columns, |uis| {
+                for (ui, item) in uis.iter_mut().zip(row) {
+                    game_card(ui, item);
+                }
+            });
+            ui.add_space(12.0);
         }
     }
 
@@ -135,16 +240,35 @@ impl Hub {
         self.ensure_map_data(ui.ctx(), true);
         self.take_loaded(ui.ctx());
         self.live_rises();
+        self.sync_game_achievements();
         self.reset_window(ui.ctx());
+        // Título da página; a lista principal é a do jogo, a da Mixed vem depois.
+        ui.label(RichText::new(tr!("Conquistas", "Achievements")).font(font("head", 32.0)).color(WHITE));
+        ui.label(
+            RichText::new(tr!(
+                "As conquistas do jogo, com o progresso que ele mesmo emite · e as próprias da Mixed, abaixo",
+                "The game's achievements, with the progress it reports itself · and Mixed's own, below"
+            ))
+            .font(font("", 14.0))
+            .color(SUB),
+        );
+        ui.add_space(18.0);
         let Some(atlas) = self.mapv.atlas.clone() else {
-            ui.spinner();
-            ui.label(tr!("Carregando as coleções do mapa…", "Loading map collections…"));
+            // The game's list needs no map data; only the Mixed section waits for it.
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                self.game_section(ui);
+                ui.add_space(18.0);
+                ui.spinner();
+                ui.label(tr!("Carregando as coleções do mapa…", "Loading map collections…"));
+            });
             return;
         };
         self.sync_achievements();
+        // Manual ∪ save: what the save marks pin by pin counts here too.
+        let taken = self.effective_taken();
         let list = achievements::list_full(
             &atlas,
-            &self.mapv.map.taken,
+            &taken,
             self.mapv.map.standard,
             &self.recent_pickups,
             &self.unlocked,
@@ -160,163 +284,168 @@ impl Hub {
             .max_by(|x, y| x.0.cmp(&y.0).then(x.1.cmp(&y.1)))
             .map(|(_, _, a)| a.clone());
 
-        // Cabeçalho com título e destaque da última conquista
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new(tr!("Conquistas", "Achievements")).font(font("head", 32.0)).color(WHITE));
-                ui.label(
-                    RichText::new(tr!(
-                        "Conquistas próprias da Mixed · coleções, regiões, combinações e sequências",
-                        "Mixed's own achievements · collections, regions, combos and streaks"
-                    ))
-                    .font(font("", 14.0))
-                    .color(SUB),
-                );
-            });
-            if let Some(a) = &last {
-                let accent = rarity_color(a.rarity);
-                // A fixed height, or the card fills the whole page and the list goes off it.
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), 76.0), egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    egui::Frame::new()
-                        .fill(Color32::from_rgb(24, 13, 38))
-                        .stroke(Stroke::new(1.5, accent.gamma_multiply(0.85)))
-                        .corner_radius(16)
-                        .inner_margin(egui::Margin { left: 14, right: 18, top: 10, bottom: 10 })
-                        .show(ui, |ui| {
-                            ui.scope_builder(egui::UiBuilder::new().layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-                                let (mr, _) = ui.allocate_exact_size(vec2(48.0, 48.0), egui::Sense::hover());
-                                icons::draw_medal(ui.painter(), mr, &a.icon_key, accent, true);
-                                ui.add_space(10.0);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 1.0;
-                                    ui.label(
-                                        RichText::new(format!("{} · +{}", tr!("ÚLTIMA CONQUISTA", "LATEST UNLOCK"), a.points))
-                                            .font(font("bold", 10.5))
-                                            .extra_letter_spacing(2.2)
-                                            .color(accent),
-                                    );
-                                    ui.label(RichText::new(&a.title).font(font("head", 17.0)).color(WHITE));
-                                    ui.label(RichText::new(&a.what).font(font("", 12.5)).color(SUB));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            self.game_section(ui);
+            ui.add_space(22.0);
+            ui.separator();
+            ui.add_space(18.0);
+
+            // Da Mixed: as próprias, com pontos, nível e a última desbloqueada.
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(tr!("Da Mixed", "Mixed's own")).font(font("head", 22.0)).color(WHITE));
+                    ui.label(
+                        RichText::new(tr!(
+                            "Conquistas próprias da Mixed · coleções, regiões, combinações e sequências",
+                            "Mixed's own achievements · collections, regions, combos and streaks"
+                        ))
+                        .font(font("", 13.5))
+                        .color(SUB),
+                    );
+                });
+                if let Some(a) = &last {
+                    let accent = rarity_color(a.rarity);
+                    // A fixed height, or the card fills the whole page and the list goes off it.
+                    ui.allocate_ui_with_layout(vec2(ui.available_width(), 76.0), egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(24, 13, 38))
+                            .stroke(Stroke::new(1.5, accent.gamma_multiply(0.85)))
+                            .corner_radius(16)
+                            .inner_margin(egui::Margin { left: 14, right: 18, top: 10, bottom: 10 })
+                            .show(ui, |ui| {
+                                ui.scope_builder(egui::UiBuilder::new().layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                                    let (mr, _) = ui.allocate_exact_size(vec2(48.0, 48.0), egui::Sense::hover());
+                                    icons::draw_medal(ui.painter(), mr, &a.icon_key, accent, true);
+                                    ui.add_space(10.0);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.label(
+                                            RichText::new(format!("{} · +{}", tr!("ÚLTIMA CONQUISTA", "LATEST UNLOCK"), a.points))
+                                                .font(font("bold", 10.5))
+                                                .extra_letter_spacing(2.2)
+                                                .color(accent),
+                                        );
+                                        ui.label(RichText::new(&a.title).font(font("head", 17.0)).color(WHITE));
+                                        ui.label(RichText::new(&a.what).font(font("", 12.5)).color(SUB));
+                                    });
                                 });
                             });
+                    });
+                }
+            });
+            ui.add_space(18.0);
+
+            // Cartões de resumo: Nível, Desbloqueadas, Pontos
+            let (level, next, next_at, from) = level_of(points);
+            let w = ui.available_width();
+            let gap = 16.0;
+            let level_w = (w - 2.0 * gap - 8.0) * 0.42;
+            let small_w = (w - 2.0 * gap - 8.0 - level_w) / 2.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                stat_frame(ui, level_w, true, |ui| {
+                    ui.horizontal(|ui| {
+                        let (mr, _) = ui.allocate_exact_size(vec2(72.0, 72.0), egui::Sense::hover());
+                        icons::draw_medal(ui.painter(), mr, "level", ORANGE, true);
+                        ui.add_space(12.0);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(tr!("NÍVEL", "LEVEL")).font(font("bold", 11.0)).extra_letter_spacing(2.8).color(LABEL));
+                            ui.label(RichText::new(level).font(font("head", 24.0)).color(WHITE));
+                            ui.add_space(4.0);
+                            let frac = if next_at > from { (points - from) as f32 / (next_at - from) as f32 } else { 1.0 };
+                            bar(ui, ui.available_width(), frac);
+                            ui.add_space(3.0);
+                            let text = match next {
+                                Some(n) => trf!("{} / {} pts para \"{}\"", "{} / {} pts to \"{}\"", points, next_at, n),
+                                None => tr!("Nível máximo alcançado", "Highest level reached").to_string(),
+                            };
+                            ui.label(RichText::new(text).font(font("", 12.5)).color(SUB));
+                        });
+                    });
+                });
+                stat_frame(ui, small_w, false, |ui| {
+                    ui.label(RichText::new(tr!("DESBLOQUEADAS", "UNLOCKED")).font(font("bold", 11.0)).extra_letter_spacing(2.8).color(LABEL));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(count.to_string()).font(font("head", 32.0)).color(WHITE));
+                        ui.label(RichText::new(trf!("de {}", "of {}", list.len())).font(font("", 16.0)).color(SUB));
+                    });
+                    bar(ui, ui.available_width(), count as f32 / list.len().max(1) as f32);
+                });
+                stat_frame(ui, small_w, false, |ui| {
+                    ui.label(RichText::new(tr!("PONTOS", "POINTS")).font(font("bold", 11.0)).extra_letter_spacing(2.8).color(LABEL));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(points.to_string()).font(font("head", 32.0)).color(WHITE));
+                        ui.label(RichText::new(trf!("de {}", "of {}", total)).font(font("", 16.0)).color(SUB));
+                    });
+                    let mut line = String::new();
+                    if today_pts > 0 {
+                        line = trf!("+{} hoje", "+{} today", today_pts);
+                    }
+                    if let Some(a) = &last {
+                        if !line.is_empty() {
+                            line.push_str(" · ");
+                        }
+                        line.push_str(&trf!("última: {}", "last: {}", a.title));
+                    }
+                    if !line.is_empty() {
+                        ui.label(RichText::new(line).font(font("", 13.0)).color(CYAN));
+                    }
+                });
+            });
+            ui.add_space(18.0);
+
+            // Filtros em pílula + grupo + zerar
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (index, text) in [
+                    tr!("Todas", "All"),
+                    tr!("Desbloqueadas", "Unlocked"),
+                    tr!("Faltando", "Locked"),
+                    tr!("Quase lá", "Almost there"),
+                    tr!("Especiais", "Special"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    if pill(ui, text, self.achievement_filter == index) {
+                        self.achievement_filter = index;
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let clear = egui::Button::new(RichText::new(tr!("Zerar conquistas da Mixed", "Reset Mixed achievements")).font(font("semibold", 13.5)).color(Color32::from_rgb(240, 110, 130)))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::new(1.0, Color32::from_rgb(120, 50, 80)))
+                        .corner_radius(16)
+                        .min_size(vec2(0.0, 32.0));
+                    if ui
+                        .add_enabled(!self.mapv.map.taken.is_empty() || !self.unlocked.is_empty(), clear)
+                        .on_hover_text(tr!("Volta as conquistas da Mixed a zero (os itens marcados no mapa também). As do jogo ficam. Pede confirmação antes.", "Sets the Mixed achievements back to zero (the items ticked on the map too). The game's stay. Asks first."))
+                        .clicked()
+                    {
+                        self.mapv.confirm_reset = true;
+                    }
+                    ui.add_space(6.0);
+                    let mut groups: Vec<String> = list.iter().map(|a| a.group.clone()).filter(|g| !g.is_empty()).collect();
+                    groups.sort();
+                    groups.dedup();
+                    let shown = if self.achievement_group.is_empty() {
+                        tr!("Todos os grupos", "All groups").to_string()
+                    } else {
+                        achievements::group_name(&self.achievement_group).to_string()
+                    };
+                    egui::ComboBox::from_id_salt("grupo-conquistas")
+                        .selected_text(RichText::new(shown).font(font("semibold", 14.0)))
+                        .width(185.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.achievement_group, String::new(), tr!("Todos os grupos", "All groups"));
+                            for g in &groups {
+                                ui.selectable_value(&mut self.achievement_group, g.clone(), achievements::group_name(g));
+                            }
                         });
                 });
-            }
-        });
-        ui.add_space(18.0);
+            });
+            ui.add_space(14.0);
 
-        // Cartões de resumo: Nível, Desbloqueadas, Pontos
-        let (level, next, next_at, from) = level_of(points);
-        let w = ui.available_width();
-        let gap = 16.0;
-        let level_w = (w - 2.0 * gap - 8.0) * 0.42;
-        let small_w = (w - 2.0 * gap - 8.0 - level_w) / 2.0;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            stat_frame(ui, level_w, true, |ui| {
-                ui.horizontal(|ui| {
-                    let (mr, _) = ui.allocate_exact_size(vec2(72.0, 72.0), egui::Sense::hover());
-                    icons::draw_medal(ui.painter(), mr, "level", ORANGE, true);
-                    ui.add_space(12.0);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(tr!("NÍVEL", "LEVEL")).font(font("bold", 11.0)).extra_letter_spacing(2.8).color(LABEL));
-                        ui.label(RichText::new(level).font(font("head", 24.0)).color(WHITE));
-                        ui.add_space(4.0);
-                        let frac = if next_at > from { (points - from) as f32 / (next_at - from) as f32 } else { 1.0 };
-                        bar(ui, ui.available_width(), frac);
-                        ui.add_space(3.0);
-                        let text = match next {
-                            Some(n) => trf!("{} / {} pts para \"{}\"", "{} / {} pts to \"{}\"", points, next_at, n),
-                            None => tr!("Nível máximo alcançado", "Highest level reached").to_string(),
-                        };
-                        ui.label(RichText::new(text).font(font("", 12.5)).color(SUB));
-                    });
-                });
-            });
-            stat_frame(ui, small_w, false, |ui| {
-                ui.label(RichText::new(tr!("DESBLOQUEADAS", "UNLOCKED")).font(font("bold", 11.0)).extra_letter_spacing(2.8).color(LABEL));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(count.to_string()).font(font("head", 32.0)).color(WHITE));
-                    ui.label(RichText::new(trf!("de {}", "of {}", list.len())).font(font("", 16.0)).color(SUB));
-                });
-                bar(ui, ui.available_width(), count as f32 / list.len().max(1) as f32);
-            });
-            stat_frame(ui, small_w, false, |ui| {
-                ui.label(RichText::new(tr!("PONTOS", "POINTS")).font(font("bold", 11.0)).extra_letter_spacing(2.8).color(LABEL));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(points.to_string()).font(font("head", 32.0)).color(WHITE));
-                    ui.label(RichText::new(trf!("de {}", "of {}", total)).font(font("", 16.0)).color(SUB));
-                });
-                let mut line = String::new();
-                if today_pts > 0 {
-                    line = trf!("+{} hoje", "+{} today", today_pts);
-                }
-                if let Some(a) = &last {
-                    if !line.is_empty() {
-                        line.push_str(" · ");
-                    }
-                    line.push_str(&trf!("última: {}", "last: {}", a.title));
-                }
-                if !line.is_empty() {
-                    ui.label(RichText::new(line).font(font("", 13.0)).color(CYAN));
-                }
-            });
-        });
-        ui.add_space(18.0);
-
-        // Filtros em pílula + grupo + zerar
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            for (index, text) in [
-                tr!("Todas", "All"),
-                tr!("Desbloqueadas", "Unlocked"),
-                tr!("Faltando", "Locked"),
-                tr!("Quase lá", "Almost there"),
-                tr!("Especiais", "Special"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                if pill(ui, text, self.achievement_filter == index) {
-                    self.achievement_filter = index;
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let clear = egui::Button::new(RichText::new(tr!("Zerar conquistas", "Reset achievements")).font(font("semibold", 13.5)).color(Color32::from_rgb(240, 110, 130)))
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(120, 50, 80)))
-                    .corner_radius(16)
-                    .min_size(vec2(0.0, 32.0));
-                if ui
-                    .add_enabled(!self.mapv.map.taken.is_empty() || !self.unlocked.is_empty(), clear)
-                    .on_hover_text(tr!("Volta as conquistas a zero (os itens marcados no mapa também). Pede confirmação antes.", "Sets achievements back to zero (the items ticked on the map too). Asks first."))
-                    .clicked()
-                {
-                    self.mapv.confirm_reset = true;
-                }
-                ui.add_space(6.0);
-                let mut groups: Vec<String> = list.iter().map(|a| a.group.clone()).filter(|g| !g.is_empty()).collect();
-                groups.sort();
-                groups.dedup();
-                let shown = if self.achievement_group.is_empty() {
-                    tr!("Todos os grupos", "All groups").to_string()
-                } else {
-                    achievements::group_name(&self.achievement_group).to_string()
-                };
-                egui::ComboBox::from_id_salt("grupo-conquistas")
-                    .selected_text(RichText::new(shown).font(font("semibold", 14.0)))
-                    .width(185.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.achievement_group, String::new(), tr!("Todos os grupos", "All groups"));
-                        for g in &groups {
-                            ui.selectable_value(&mut self.achievement_group, g.clone(), achievements::group_name(g));
-                        }
-                    });
-            });
-        });
-        ui.add_space(14.0);
-
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let columns = ((ui.available_width() / 360.0) as usize).clamp(1, 3);
             let mut visible: Vec<_> = list
                 .iter()
@@ -459,6 +588,97 @@ fn pill(ui: &mut egui::Ui, text: &str, on: bool) -> bool {
     }
     p.text(r.center(), egui::Align2::CENTER_CENTER, text, f, if on { WHITE } else { SUB });
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// One of the game's achievements: unlocked in gold, locked dimmed with its progress bar.
+/// No official name exists locally (see [`gameach`]), so the title is its number.
+fn game_card(ui: &mut egui::Ui, item: &gameach::Row) {
+    let done = item.unlocked();
+    let accent = if done { GOLD } else { CYAN };
+    egui::Frame::new()
+        .fill(if done { Color32::from_rgb(38, 26, 30) } else { CARD })
+        .stroke(Stroke::new(if done { 1.6 } else { 1.1 }, if done { GOLD.gamma_multiply(0.92) } else { CARD_LINE }))
+        .corner_radius(16)
+        .inner_margin(egui::Margin { left: 16, right: 16, top: 14, bottom: 14 })
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width() - 2.0).max(60.0));
+            ui.set_min_height(106.0);
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.add_space(4.0);
+                    let (mr, _) = ui.allocate_exact_size(vec2(58.0, 58.0), egui::Sense::hover());
+                    icons::draw_medal(ui.painter(), mr, "trophy", accent, done);
+                });
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    egui::Sides::new().shrink_left().spacing(8.0).show(
+                        ui,
+                        |ui| {
+                            let label = if done {
+                                tr!("DESBLOQUEADA", "UNLOCKED")
+                            } else if item.hidden {
+                                tr!("SECRETA", "SECRET")
+                            } else {
+                                tr!("DO JOGO", "FROM THE GAME")
+                            };
+                            ui.label(
+                                RichText::new(label)
+                                    .font(font("bold", 10.0))
+                                    .extra_letter_spacing(1.8)
+                                    .color(if done { GOLD } else { LABEL }),
+                            );
+                        },
+                        |ui| {
+                            if let Some(g) = item.gamerscore {
+                                ui.label(
+                                    RichText::new(format!("{g} G"))
+                                        .font(font("bold", 12.0))
+                                        .color(if done { GOLD } else { Color32::from_rgb(200, 168, 105) }),
+                                );
+                            }
+                        },
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(trf!("Conquista do jogo #{}", "Game achievement #{}", item.id))
+                                .font(font("head", 16.5))
+                                .color(if done { WHITE } else { SUB }),
+                        )
+                        .wrap(),
+                    );
+                    let what = match gameach::hint(item.id) {
+                        Some(hint) => hint.to_owned(),
+                        None if item.gamerscore.is_none() => tr!(
+                            "Id fora do catálogo conhecido; progresso guardado do mesmo jeito.",
+                            "Id outside the known catalog; its progress is kept all the same."
+                        )
+                        .to_owned(),
+                        None if item.hidden && !done => {
+                            tr!("Conquista secreta do jogo.", "A secret achievement of the game.").to_owned()
+                        }
+                        None => tr!("Progresso emitido pelo próprio jogo.", "Progress reported by the game itself.").to_owned(),
+                    };
+                    ui.add(egui::Label::new(RichText::new(what).font(font("", 13.0)).color(SUB)).wrap());
+                    ui.add_space(3.0);
+                    if done {
+                        let text = if item.day.is_empty() {
+                            tr!("✓ Desbloqueada · 100%", "✓ Unlocked · 100%").to_owned()
+                        } else {
+                            trf!("✓ Desbloqueada em {} · 100%", "✓ Unlocked on {} · 100%", short_day(&item.day))
+                        };
+                        ui.label(RichText::new(text).font(font("bold", 12.5)).color(GOLD));
+                    } else {
+                        ui.horizontal(|ui| {
+                            let count = format!("{}%", item.pct);
+                            let cw = ui.fonts_mut(|x| x.layout_no_wrap(count.clone(), font("", 12.5), SUB).size().x);
+                            bar(ui, ui.available_width() - cw - 10.0, item.pct as f32 / 100.0);
+                            ui.label(RichText::new(count).font(font("", 12.5)).color(SUB));
+                        });
+                    }
+                });
+            });
+        });
 }
 
 fn achievement_card(ui: &mut egui::Ui, item: &achievements::Ach, day: Option<&str>) {

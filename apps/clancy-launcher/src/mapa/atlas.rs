@@ -32,6 +32,11 @@ pub struct Kind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Loc {
     pub id: String,
+    /// The marker key of the dataset the point came from (GTAVIMap's, e.g.
+    /// `flamingo_101`): how the save's hashes find this pin (see
+    /// [`super::savepins`]). Empty for Open GTA 6 Map points, which carry no
+    /// such key; those match the save by place. The `id` is unchanged.
+    pub key: String,
     pub kind: String,
     pub x: f32,
     pub y: f32,
@@ -124,6 +129,7 @@ pub fn parse(categories: &str, locations: &str, labels: &str, pins: &str) -> Opt
         .filter_map(|l| {
             Some(Loc {
                 id: l.get("id")?.str()?.to_owned(),
+                key: String::new(),
                 kind: text(l, "kind"),
                 x: num(l, "x")?,
                 y: num(l, "y")?,

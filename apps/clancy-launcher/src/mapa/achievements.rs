@@ -651,6 +651,7 @@ mod tests {
         let kind = |key: &str, group: &str, found: bool| Kind { key: key.into(), name: key.into(), colour: [0; 3], icon: "x".into(), group: group.into(), found };
         let loc = |id: &str, kind: &str, ultimate: bool| Loc {
             id: id.into(),
+            key: String::new(),
             kind: kind.into(),
             x: 0.0,
             y: 0.0,

@@ -41,14 +41,19 @@ pub fn draw_pin(
     selected: bool,
     pinned_route: bool,
     balloon: bool,
+    scale: f32,
 ) -> Pos2 {
     let base = kind_color(key, fallback_rgb);
     let fill = if found { base.gamma_multiply(0.45) } else { base };
-    let r = if selected { 13.5 } else { 11.5 };
+    // Mixed phase 3: ~30 px across at street zoom, smaller far out so the whole
+    // island stays readable, never ballooning at the closest zoom. Taken recedes.
+    let r = (if scale >= 14.0 { 15.0 } else if scale >= 5.0 { 13.0 } else { 11.0 })
+        * if found { 0.74 } else { 1.0 }
+        + if selected { 2.0 } else { 0.0 };
     let center = if balloon { tip - vec2(0.0, r + 6.0) } else { tip };
 
-    // Sombra suave
-    painter.circle_filled(center + vec2(0.0, 2.0), r + 1.0, Color32::from_black_alpha(115));
+    // Sombra suave, deslocada como no mockup
+    painter.circle_filled(center + vec2(0.0, 3.0), r + 0.5, Color32::from_black_alpha(90));
 
     // Destaque de rota fixada ou seleção
     if pinned_route {
@@ -70,11 +75,11 @@ pub fn draw_pin(
 
     // Círculo principal + borda branca limpa
     let border = if found { Color32::from_white_alpha(145) } else { Color32::WHITE };
-    painter.circle(center, r, fill, Stroke::new(1.8, border));
+    painter.circle(center, r, fill, Stroke::new(2.6, border));
 
     // Símbolo vetorial branco no centro
     let fg = if found { Color32::from_white_alpha(185) } else { Color32::WHITE };
-    draw_glyph(painter, center, r * 0.58, key, fg);
+    draw_glyph(painter, center, r * 0.60, key, fg);
 
     // Selo verde de "já peguei"
     if found {
@@ -88,25 +93,29 @@ pub fn draw_pin(
     center
 }
 
-/// Bolha de cluster no estilo do mockup Mixed (centro escuro + anel brilhante + glow).
-pub fn draw_cluster(painter: &Painter, at: Pos2, count: usize, key: &str, fallback_rgb: [u8; 3]) {
+/// Bolha de cluster (Mixed fase 3): um círculo só, cheio na cor da categoria,
+/// borda branca grossa e sombra, glifo sobre a contagem — nunca pinos sobrepostos.
+pub fn draw_cluster(painter: &Painter, at: Pos2, count: usize, key: &str, fallback_rgb: [u8; 3], all_taken: bool) {
     let accent = kind_color(key, fallback_rgb);
-    let r = (13.0 + (count as f32).log2() * 2.2).clamp(14.0, 22.0);
-    // Glow externo em duas camadas
-    painter.circle_filled(at, r + 6.5, accent.gamma_multiply(0.16));
-    painter.circle_filled(at, r + 3.2, accent.gamma_multiply(0.34));
-    // Núcleo escuro + anel colorido
-    painter.circle(at, r, Color32::from_rgb(22, 16, 36), Stroke::new(2.6, accent));
-    // Mixed: the category's glyph beside the count, so a cluster reads as its collection
-    // at a glance, not just a number.
-    draw_glyph(painter, at + vec2(-r * 0.48, 0.0), r * 0.34, key, accent);
+    let fill = if all_taken { accent.gamma_multiply(0.4) } else { accent };
+    let r = (17.0 + (count as f32).log2() * 2.4).clamp(19.0, 27.0) * if all_taken { 0.8 } else { 1.0 };
+    painter.circle_filled(at + vec2(0.0, 3.0), r + 0.5, Color32::from_black_alpha(90));
+    let border = if all_taken { Color32::from_white_alpha(150) } else { Color32::WHITE };
+    painter.circle(at, r, fill, Stroke::new(2.8, border));
+    let fg = if all_taken { Color32::from_white_alpha(190) } else { Color32::WHITE };
+    draw_glyph(painter, at - vec2(0.0, r * 0.34), r * 0.34, key, fg);
     painter.text(
-        at + vec2(r * 0.30, 0.0),
+        at + vec2(0.0, r * 0.42),
         egui::Align2::CENTER_CENTER,
         count.to_string(),
-        egui::FontId::proportional(if count >= 100 { 11.0 } else { 12.5 }),
-        Color32::WHITE,
+        egui::FontId::proportional(if count >= 100 { 12.0 } else { 13.5 }),
+        fg,
     );
+    if all_taken {
+        let badge = at + vec2(r * 0.74, -r * 0.74);
+        painter.circle(badge, 6.5, Color32::from_rgb(34, 197, 94), Stroke::new(1.6, Color32::WHITE));
+        painter.text(badge, egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(9.0), Color32::WHITE);
+    }
 }
 
 /// Mini ícone circular para a barra lateral do mapa (lista de categorias).

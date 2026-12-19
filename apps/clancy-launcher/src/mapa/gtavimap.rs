@@ -175,6 +175,9 @@ fn locs(file: &str) -> Vec<Loc> {
             let (mx, my) = to_map(x, y);
             out.push(Loc {
                 id: id_of(collection, key),
+                // Retained (it used to be discarded after hashing it into the
+                // id): the save's hashes match pins by this key.
+                key: key.to_owned(),
                 kind: kind.to_owned(),
                 x: mx,
                 y: my,

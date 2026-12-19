@@ -92,7 +92,7 @@ fn cross_build() -> bool {
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging and this switch itself.
-const RUNTIME_ONLY: [&str; 128] = [
+const RUNTIME_ONLY: [&str; 129] = [
     "CLANCY_GEOMETRY_WHOLE",
     // Where the ray-tracing counters lie (`crate::rt`): the buffer's memory,
     // not how a pipeline is made.

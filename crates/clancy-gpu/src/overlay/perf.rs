@@ -155,7 +155,7 @@ fn session(t: u32) -> u32 {
 /// Frame generation now: frames shown for each of the title's (0: off), its name, whether it is
 /// AMD's (one added to each), and whether Streamline presents the generated frames (our presents
 /// then count only the title's).
-pub(super) fn generation() -> (u32, &'static str, bool, bool) {
+pub(crate) fn generation() -> (u32, &'static str, bool, bool) {
     // Intel's swap chain (`crate::xefg`) shows this many pictures for each the layer presents.
     if let Some((_, shown)) = crate::xefg::status() {
         return (shown, "XeSS", false, true);

@@ -25,6 +25,9 @@ pub mod json;
 pub mod live;
 pub mod map;
 pub mod mapview;
+pub mod missable;
+pub mod radar;
+pub mod route;
 pub mod tradu;
 
 #[derive(Default)]
@@ -64,10 +67,18 @@ pub struct Hub {
     /// What `save_pins` was computed from: the atlas identity and the
     /// save's taken hashes, so an unchanged pair is not rematched.
     save_pins_for: Option<(usize, std::collections::HashSet<u32>)>,
+    /// Mixed: the in-game radar's list as last written, and when it was
+    /// last looked at (every two seconds).
+    radar_written: Option<String>,
+    radar_checked: Option<std::time::Instant>,
+    /// Whether the in-game radar toggle (`mx_radar`) is on, as last told
+    /// to [`Hub::update`]; the map panel only reports it, the toggle
+    /// itself stays in Configurar PC.
+    pub(super) radar_on: bool,
 }
 
 impl Hub {
-    pub fn update(&mut self, ctx: &eframe::egui::Context, english: bool) {
+    pub fn update(&mut self, ctx: &eframe::egui::Context, english: bool, radar_on: bool) {
         util::set_en(english);
         self.ensure_map_data(ctx, false);
         if self.mapv.live.is_none() {
@@ -75,6 +86,12 @@ impl Hub {
         }
         self.refresh_save_truth();
         self.sync_save_pins();
+        self.radar_on = radar_on;
+        // Mixed: the radar's list is written only while its toggle is on:
+        // off means no file is touched at all.
+        if radar_on {
+            self.write_radar();
+        }
         self.live_rises();
         self.live_watch(ctx);
         self.sync_game_achievements();
@@ -133,6 +150,41 @@ impl Hub {
             None => savepins::Matched::default(),
         };
         self.save_pins_for = Some((atlas_at, taken));
+    }
+
+    /// Mixed: writes the in-game radar's list (`radar`) when it changed,
+    /// at most every two seconds.
+    fn write_radar(&mut self) {
+        if self.radar_checked.is_some_and(|t| t.elapsed().as_secs() < 2) {
+            return;
+        }
+        self.radar_checked = Some(std::time::Instant::now());
+        let Some(atlas) = self.mapv.atlas.clone() else {
+            return;
+        };
+        // Religado ao mapa novo: the radar follows the map's layers and
+        // hiding (wrong/Ultimate/unconfirmed), and taken pins are out.
+        // The panel's momentary filters (hide collected, only what can be
+        // lost, search) do not narrow the radar: checking the map must not
+        // silently empty the in-game list.
+        let m = &self.mapv.map;
+        let text = radar::text(
+            &atlas,
+            |l| {
+                !m.hidden.contains(&l.kind)
+                    && !m.wrong.contains(&l.id)
+                    && !(m.standard && l.ultimate)
+                    && !(m.only_checked && l.community)
+            },
+            |id| self.is_taken(id),
+        );
+        if self.radar_written.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        // A failed write is tried again at the next look.
+        if crate::atomic::write_atomic(&radar::path(), &text).is_ok() {
+            self.radar_written = Some(text);
+        }
     }
 
     /// Whether a pin counts as taken: the save says so, or it was ticked

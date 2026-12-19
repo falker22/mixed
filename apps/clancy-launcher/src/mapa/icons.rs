@@ -631,7 +631,8 @@ pub fn draw_pin(
         draw_corners(painter, center, s + 7.0, Color32::from_rgb(8, 145, 178));
     }
     if selected {
-        draw_corners(painter, center, s + 4.5, Color32::WHITE);
+        // Rosa do mockup: branco sumia no mapa claro novo.
+        draw_corners(painter, center, s + 4.5, Color32::from_rgb(255, 42, 145));
     }
 
     let color = if found {
@@ -648,28 +649,25 @@ pub fn draw_pin(
     center
 }
 
-/// Cluster discreto do mapa limpo: círculo pequeno escuro, anel fino na cor
-/// da categoria dominante e só o número — sem glifo dentro, sem competir com
-/// o item. É a única forma redonda do mapa. Tudo pego: esmaecido com ✔
+/// Cluster do mockup (mapa-novo): disco rosa #ff2a91, borda branca, só o
+/// número — a única forma redonda do mapa; o que tem dentro está no tooltip
+/// e o clique aproxima ou abre em leque. Tudo pego: rosa esmaecido com ✔
 /// verde solto, sem selo redondo.
-pub fn draw_cluster(painter: &Painter, at: Pos2, count: usize, key: &str, fallback_rgb: [u8; 3], all_taken: bool) {
-    let accent = kind_color(key, fallback_rgb);
+pub fn draw_cluster(painter: &Painter, at: Pos2, count: usize, _key: &str, _fallback_rgb: [u8; 3], all_taken: bool) {
     let r = (11.0 + (count as f32).log2() * 1.7).clamp(11.5, 17.0) * if all_taken { 0.88 } else { 1.0 };
     painter.circle(at + vec2(0.0, 2.0), r, Color32::from_black_alpha(70), Stroke::NONE);
-    let ring = if all_taken {
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 130)
+    let fill = if all_taken {
+        Color32::from_rgba_unmultiplied(196, 120, 155, 215)
     } else {
-        accent
+        Color32::from_rgb(255, 42, 145)
     };
-    let fill = Color32::from_rgba_unmultiplied(28, 16, 48, if all_taken { 200 } else { 242 });
-    painter.circle(at, r, fill, Stroke::new(2.0, ring));
-    let fg = if all_taken { Color32::from_white_alpha(175) } else { Color32::WHITE };
+    painter.circle(at, r, fill, Stroke::new(2.6, Color32::WHITE));
     painter.text(
         at,
         egui::Align2::CENTER_CENTER,
         count.to_string(),
         egui::FontId::proportional(if count >= 100 { 10.5 } else { 12.5 }),
-        fg,
+        Color32::WHITE,
     );
     if all_taken {
         draw_check(painter, at + vec2(r * 0.78, -r * 0.78), 4.2);

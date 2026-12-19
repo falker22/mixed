@@ -115,6 +115,66 @@ pub fn set_on(m: &Mod, on: bool) -> std::io::Result<()> {
     std::fs::rename(&from, &to)
 }
 
+/// What a Homestead installation looks like where Mixed can see it,
+/// detected — never downloaded, installed or run by Mixed.
+///
+/// Homestead (13 purchasable homes, LibertyCity file 250348) is not a
+/// plain `.asi` drop-in: it ships its own unsigned setup app
+/// (`Homestead.exe`, WebView2) that detects stock LarpCity 1.3.1 NVIDIA,
+/// larp-more-better 0.6.2 Universal and Vodka 0.7.6 by their folders,
+/// starts with the game, and is a release candidate whose own note says
+/// to back up the save folder and test on a copy first. Mixed is not in
+/// that supported list and its layout is none of the three the setup
+/// looks for, so the setup is expected not to recognise it. What can be
+/// toggled safely here is only a Homestead mod file (`.asi`/`.dll`)
+/// already in the mods folders, through the same rename as any mod,
+/// with the saves backed up first; a lone `Homestead.exe` gets a
+/// declared state and no switch, and Mixed never runs it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Homestead {
+    /// `Homestead.exe` setup apps found (in the mods folders, the
+    /// launcher's folder, `bin`, or a `Homestead` folder in any of
+    /// them): reported, never run.
+    pub setups: Vec<PathBuf>,
+    /// A Homestead mod file in the mods folders, on or off, where one
+    /// is there: the only part with a safe switch.
+    pub mod_file: Option<Mod>,
+}
+
+impl Homestead {
+    /// Anything of Homestead's found at all.
+    pub fn found(&self) -> bool {
+        !self.setups.is_empty() || self.mod_file.is_some()
+    }
+    /// A switch is safe only for a mod file in the mods folders.
+    pub fn toggleable(&self) -> bool {
+        self.mod_file.is_some()
+    }
+}
+
+/// Homestead as found: `mods` is the mods folders' list ([`list`]),
+/// `roots` the folders a setup app might sit in (the launcher's, `bin`,
+/// the mods folders themselves). Read-only: nothing is moved, run or
+/// fetched.
+pub fn homestead(mods: &[Mod], roots: &[PathBuf]) -> Homestead {
+    let mod_file = mods
+        .iter()
+        .find(|m| m.name.to_ascii_lowercase().starts_with("homestead"))
+        .cloned();
+    let mut setups = Vec::new();
+    for root in roots {
+        for candidate in [
+            root.join("Homestead.exe"),
+            root.join("Homestead").join("Homestead.exe"),
+        ] {
+            if candidate.is_file() && !setups.contains(&candidate) {
+                setups.push(candidate);
+            }
+        }
+    }
+    Homestead { setups, mod_file }
+}
+
 /// A mod that did not load in a game, as `play.log` says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -291,6 +351,31 @@ mod tests {
         assert!(set_on(on, false).is_err());
         assert_eq!(std::fs::read(d.join("x.asi")).unwrap(), b"mod");
         assert_eq!(std::fs::read(d.join("x.asi.off")).unwrap(), b"other");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn homestead_is_detected_and_only_a_mod_file_is_toggleable() {
+        let d = scratch("homestead");
+        let (root, bin, mods_dir) = (d.join("root"), d.join("bin"), d.join("mods"));
+        for dir in [&root, &bin, &mods_dir] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let roots = vec![root.clone(), bin.clone(), mods_dir.clone()];
+        // Nothing there: not found, no switch.
+        let none = homestead(&list(std::slice::from_ref(&mods_dir)), &roots);
+        assert!(!none.found() && !none.toggleable());
+        // The setup app alone: found, declared, still no switch.
+        std::fs::write(root.join("Homestead.exe"), b"setup").unwrap();
+        let setup_only = homestead(&list(std::slice::from_ref(&mods_dir)), &roots);
+        assert!(setup_only.found() && !setup_only.toggleable());
+        assert_eq!(setup_only.setups, vec![root.join("Homestead.exe")]);
+        // A mod file in the mods folder: the toggleable part.
+        std::fs::write(mods_dir.join("Homestead.asi.off"), b"mod").unwrap();
+        let with_mod = homestead(&list(std::slice::from_ref(&mods_dir)), &roots);
+        assert!(with_mod.toggleable());
+        let m = with_mod.mod_file.unwrap();
+        assert_eq!((m.name.as_str(), m.on), ("Homestead.asi", false));
         let _ = std::fs::remove_dir_all(&d);
     }
 

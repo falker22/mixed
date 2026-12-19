@@ -90,6 +90,21 @@ Build 23 round (19/12/2026):
   carried in the logs zip, as in Clancy 1.10 (ka1qux/clancy-larp,
   GPL-3.0-or-later); the file itself and the one-second card-loss
   report were already here.
+- Sun shadows: the game's side of the enlarged directional shadows
+  (MIXED_SUN_SHADOWS, off by default; mixed/ultra, optionally +long)
+  is ported from PengVIn 0.3.0 (lobomfz/PengVIn, GPL-3.0-or-later,
+  commit 9293224), adapted to this tree's hook pattern; the GPU half
+  (the private 8192 C2 depth target in ultra, published back into
+  the atlas tile, and the mask/caster/resolve program recognition)
+  reimplements PengVIn 0.3.0's directional-shadow GPU side
+  (lobomfz/PengVIn, GPL-3.0-or-later, commit 9293224) for host
+  D3D12.
+- Sun shadows toggle: the F10 Quality row and the launcher's Advanced
+  picker for the enlarged sun shadow maps (MIXED_SUN_SHADOWS, native
+  by default; Mixed 4096 / Ultra 8192, applying at the next start)
+  follow PengVIn's Mixed/Ultra sun maps (lobomfz/PengVIn,
+  GPL-3.0-or-later, commits bd66bed and 9293224); the launcher's VRAM
+  estimator counts the larger maps' cost.
 
 Clancy: origin of the code and notices
 ======================================

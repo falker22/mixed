@@ -16,8 +16,9 @@ use crate::mapa::icons;
 use crate::mapa::map::{self, Map, Point, When};
 use crate::mapa::Hub;
 
-/// The sea of the project's day tiles.
-const WATER: Color32 = Color32::from_rgb(1, 90, 144);
+/// Turquoise, the guide palette's water (mockup mapa-novo): the sea the
+/// tiles are remapped to, so open water and tile water meet without a seam.
+const WATER: Color32 = Color32::from_rgb(21, 152, 184);
 const WATER_NIGHT: Color32 = Color32::from_rgb(14, 19, 34);
 /// The land's bounds in map units, for the first view.
 const LAND: Rect = Rect { min: pos2(170.0, 210.0), max: pos2(640.0, 780.0) };
@@ -94,6 +95,17 @@ pub struct State {
     expanded_cluster: Vec<String>,
     /// The question "erase every pickup?" is open.
     pub(super) confirm_reset: bool,
+    /// Mixed: draw the route through the nearest missing collectibles.
+    show_route: bool,
+    /// Mixed: which collectibles are lost after which chapter
+    /// (`missable`), read once from the map's folder.
+    missable: Option<super::missable::Chapters>,
+    /// The route as last planned (map units, in walk order), and when.
+    route: Option<(std::time::Instant, Vec<Pos2>)>,
+    /// The chapter warning as last computed: (chapter, atlas identity,
+    /// taken count, names at their last chance, no list at all), so a
+    /// UI frame does not clone the chapters or walk every pin again.
+    chapter_cache: Option<(u32, usize, usize, Vec<String>, bool, Option<(Sel, Pos2)>)>,
 }
 
 impl State {
@@ -146,6 +158,10 @@ impl Default for State {
             panel_hidden: false,
             expanded_cluster: Vec::new(),
             confirm_reset: false,
+            show_route: false,
+            route: None,
+            missable: None,
+            chapter_cache: None,
         }
     }
 }
@@ -164,12 +180,12 @@ fn decode(asset: &Asset, bytes: &[u8]) -> Option<egui::ColorImage> {
     let img = image::load_from_memory(bytes).ok()?;
     // Mixed: tiles keep their full 1024 px (they were halved to 512 here, which was the
     // map's real resolution loss); the texture cache evicts sooner instead.
-    let Asset::Tile(night, ..) = asset;
+    let Asset::Tile(night, z, ..) = asset;
     let most = 1024;
     let img = if img.width() > most || img.height() > most { img.resize(most, most, image::imageops::FilterType::Triangle) } else { img };
     // The tiles keep their own colours: a tint over them flattened streets and buildings.
     let mut rgba = img.to_rgba8();
-    grade_tile(&mut rgba, *night);
+    grade_tile(&mut rgba, *night, *z);
     // A light unsharp mask: the tiles' art is soft by design and the downscale to the
     // screen softens it further; this gives streets and coast their edge back.
     // Sigma menor: borda fina de prédio/rua, não halo largo (2026-12-19).
@@ -177,31 +193,219 @@ fn decode(asset: &Asset, bytes: &[u8]) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
-/// Mixed phase 3: the project's tiles are washed out — flat sea, pale land. One
-/// per-pixel pass at decode (worker thread, once per tile, then cached as a
-/// texture): sea pixels deepen toward a richer blue, land gains saturation and
-/// a mild contrast curve so coast and streets separate. Night tiles get the
-/// same treatment at half strength. ~1M pixels of plain arithmetic per tile.
-fn grade_tile(img: &mut image::RgbaImage, night: bool) {
-    let k = if night { 0.5 } else { 1.0 };
+/// Mixed build 26 (mockup mapa-novo): the guide palette over the project's
+/// tiles, by colour class — turquoise water, sand, blue-grey blocks,
+/// blue-grey buildings with volume, cream highways, light streets. The
+/// drawing is the project's own (fbritoferreira, CC BY 4.0, credited on
+/// screen); only the colours are remapped, at decode, once per tile, and
+/// the source's own light variation is kept inside each class so streets,
+/// coast and roofs keep their texture. Nothing is copied from any other
+/// map. Night tiles keep the older, gentler grade: the mockup is a day
+/// guide and night stays night.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TileClass {
+    Sea,
+    Sand,
+    Park,
+    Block,
+    Building,
+    Highway,
+    Street,
+    Other,
+}
+
+/// The class of one day-tile pixel, from the source palette as measured in
+/// the tree (sea rgb(1,90,144) and kin; buildings dark lavender, blocks
+/// light lavender, streets the lightest; highways and beach warm).
+fn tile_class(r: f32, g: f32, b: f32) -> TileClass {
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let mx = r.max(g).max(b);
+    let mn = r.min(g).min(b);
+    let sat = if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
+    if b > g + 14.0 && g > r + 10.0 {
+        TileClass::Sea
+    } else if g > r + 8.0 && g >= b - 6.0 && sat > 0.08 {
+        TileClass::Park
+    } else if r > g + 6.0 && g > b + 10.0 {
+        // Warm: pale is the cream highway, deeper is sand and dirt.
+        if lum > 185.0 && sat < 0.34 { TileClass::Highway } else { TileClass::Sand }
+    } else if b >= g && r >= g - 6.0 && sat > 0.04 {
+        // Lavender land, by lightness: building, block, street.
+        if lum < 150.0 {
+            TileClass::Building
+        } else if lum <= 208.0 {
+            TileClass::Block
+        } else {
+            TileClass::Street
+        }
+    } else if sat < 0.07 {
+        if lum > 202.0 {
+            TileClass::Street
+        } else if lum > 140.0 {
+            TileClass::Block
+        } else {
+            TileClass::Other
+        }
+    } else {
+        TileClass::Other
+    }
+}
+
+fn mix3(a: (f32, f32, f32), b: (f32, f32, f32), t: f32) -> (f32, f32, f32) {
+    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
+}
+
+/// The mockup colour of a class at this pixel's lightness, how much of it
+/// replaces the source colour, and the class's typical source lightness.
+/// Audited against mapa-novo.html (2026-12-19): every target below is a
+/// hex taken from the mockup, and the lighting in `grade_tile` is centred
+/// on the typical lightness, so a typical pixel lands on the mockup
+/// colour instead of being pushed past it (streets/highways went near
+/// white with absolute lighting).
+fn guide_colour(class: TileClass, lum: f32) -> ((f32, f32, f32), f32, f32) {
+    let t = ((lum - 40.0) / 180.0).clamp(0.0, 1.0);
+    match class {
+        // Turquoise: deep #0f87a8 to shallow #1fa8c4.
+        TileClass::Sea => (mix3((15.0, 135.0, 168.0), (31.0, 168.0, 196.0), t), 0.92, 75.0),
+        TileClass::Sand => ((222.0, 196.0, 143.0), 0.62, 190.0), // areia #dec48f
+        TileClass::Park => ((168.0, 189.0, 166.0), 0.60, 165.0), // parque #a8bda6
+        // Quarteirão cinza-azulado: #929da6 to #a7b0b8 (mockup land).
+        TileClass::Block => (mix3((146.0, 157.0, 166.0), (167.0, 176.0, 184.0), t), 0.80, 178.0),
+        // Roof blue-grey: #9fb2c4 to #c6d3de.
+        TileClass::Building => (mix3((159.0, 178.0, 196.0), (198.0, 211.0, 222.0), t), 0.88, 115.0),
+        TileClass::Highway => ((242.0, 231.0, 201.0), 0.80, 225.0), // rodovia creme #f2e7c9
+        TileClass::Street => ((238.0, 241.0, 242.0), 0.74, 232.0),  // rua clara #eef1f2
+        TileClass::Other => ((0.0, 0.0, 0.0), 0.0, 0.0),
+    }
+}
+
+fn grade_tile(img: &mut image::RgbaImage, night: bool, z: u32) {
+    if night {
+        grade_tile_night(img);
+        return;
+    }
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let mut classes = vec![TileClass::Other; (w * h).max(0) as usize];
+    for (i, px) in img.pixels_mut().enumerate() {
+        let [r, g, b, a] = px.0;
+        if a == 0 {
+            continue;
+        }
+        let (r, g, b) = (f32::from(r), f32::from(g), f32::from(b));
+        let class = tile_class(r, g, b);
+        classes[i] = class;
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let (target, weight, centre) = guide_colour(class, lum);
+        // Keep the source's variation inside the class, centred: a pixel
+        // at the class's typical lightness keeps the mockup colour, a
+        // lighter/darker one moves a little either way.
+        let lit = (1.0 + (lum - centre) * 0.0012).clamp(0.90, 1.10);
+        let (r, g, b) = if weight > 0.0 {
+            mix3((r, g, b), (target.0 * lit, target.1 * lit, target.2 * lit), weight)
+        } else {
+            // Unclassed (labels, odd detail): the older saturation grade.
+            let mean = (r + g + b) / 3.0;
+            let sat = |v: f32| mean + (v - mean) * 1.30;
+            (sat(r), sat(g), sat(b))
+        };
+        px.0 = [r.clamp(0.0, 255.0) as u8, g.clamp(0.0, 255.0) as u8, b.clamp(0.0, 255.0) as u8, a];
+    }
+    building_volume(img, &classes, z);
+}
+
+/// Volume for the buildings (mockup: roof, walls, projected shadow). The
+/// tiles are flat and carry no height, so the extrusion is uniform and
+/// declared as such: the south wall shades to 0.80 and the east to 0.62
+/// (the mockup's own factors), the north/west rim catches the light, and a
+/// soft shadow falls to the south-east over land and streets, never over
+/// water. The offset follows the tile level (4<<z px a map unit) and is
+/// capped, so far out it vanishes and street zoom keeps it a few pixels.
+fn building_volume(img: &mut image::RgbaImage, classes: &[TileClass], z: u32) {
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    if w < 3 || h < 3 {
+        return;
+    }
+    let px_per_unit = (4u32 << z.min(5)) as f32;
+    let dx = (0.10 * px_per_unit).round().clamp(1.0, 7.0) as i32;
+    let dy = ((dx as f32) * 0.55).round().max(1.0) as i32;
+    let class_at = |x: i32, y: i32| -> TileClass {
+        if x < 0 || y < 0 || x >= w || y >= h {
+            TileClass::Other
+        } else {
+            classes[(y * w + x) as usize]
+        }
+    };
+    let src: Vec<[u8; 4]> = img.pixels().map(|p| p.0).collect();
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) as usize;
+            let [r, g, b, a] = src[i];
+            if a == 0 {
+                continue;
+            }
+            let (mut r, mut g, mut b) = (f32::from(r), f32::from(g), f32::from(b));
+            match classes[i] {
+                TileClass::Building => {
+                    let south = class_at(x, y + 1) != TileClass::Building;
+                    let east = class_at(x + 1, y) != TileClass::Building;
+                    let rim = class_at(x, y - 1) != TileClass::Building || class_at(x - 1, y) != TileClass::Building;
+                    let f = if south && east {
+                        0.70
+                    } else if east {
+                        0.62
+                    } else if south {
+                        0.80
+                    } else if rim {
+                        1.07
+                    } else {
+                        1.0
+                    };
+                    r *= f;
+                    g *= f;
+                    b *= f;
+                }
+                TileClass::Sea => {}
+                _ => {
+                    // Projected shadow: a building to the north-west, in
+                    // two taps so the edge is soft, not a hard copy.
+                    let far = class_at(x - dx, y - dy) == TileClass::Building;
+                    let near = class_at(x - dx / 2, y - dy / 2) == TileClass::Building;
+                    let alpha = if far && near {
+                        0.30
+                    } else if far || near {
+                        0.16
+                    } else {
+                        0.0
+                    };
+                    if alpha > 0.0 {
+                        let (r2, g2, b2) = mix3((r, g, b), (61.0, 74.0, 85.0), alpha);
+                        r = r2;
+                        g = g2;
+                        b = b2;
+                    }
+                }
+            }
+            img.get_pixel_mut(x as u32, y as u32).0 =
+                [r.clamp(0.0, 255.0) as u8, g.clamp(0.0, 255.0) as u8, b.clamp(0.0, 255.0) as u8, a];
+        }
+    }
+}
+
+/// Night tiles: the older grade at half strength (sea deepened, land a
+/// little more saturated). The guide palette is a day style.
+fn grade_tile_night(img: &mut image::RgbaImage) {
+    let k = 0.5;
     for px in img.pixels_mut() {
         let [r, g, b, a] = px.0;
         if a == 0 {
             continue;
         }
         let (r, g, b) = (f32::from(r), f32::from(g), f32::from(b));
-        // Sea: blue clearly dominant (the day sea is rgb(1,90,144) and kin).
         let sea = b > g + 18.0 && g > r + 18.0;
-        let (mut r, mut g, mut b) = if sea {
-            // Deepen and enrich: darker, a touch more cyan near the coast tones.
+        let (r, g, b) = if sea {
             (r * (1.0 - 0.25 * k), g * (1.0 - 0.10 * k), b * (1.0 - 0.04 * k) + 6.0 * k)
         } else {
-            // Land: saturation around the mean, then a gentle S-curve.
             let mean = (r + g + b) / 3.0;
-            // Prédios lavados (queixa 2026-12-19): saturação e curva mais
-            // fortes e terra um tico mais escura — prédio (lavanda escuro)
-            // separa do quarteirão (lavanda claro) e a rua segue a mais
-            // clara. Só contraste/nitidez, paleta e desenho intactos.
             let sat = 1.0 + 0.38 * k;
             let curve = |v: f32| {
                 let x = (mean + (v - mean) * sat) / 255.0;
@@ -209,10 +413,7 @@ fn grade_tile(img: &mut image::RgbaImage, night: bool) {
             };
             (curve(r), curve(g), curve(b))
         };
-        r = r.clamp(0.0, 255.0);
-        g = g.clamp(0.0, 255.0);
-        b = b.clamp(0.0, 255.0);
-        px.0 = [r as u8, g as u8, b as u8, a];
+        px.0 = [r.clamp(0.0, 255.0) as u8, g.clamp(0.0, 255.0) as u8, b.clamp(0.0, 255.0) as u8, a];
     }
 }
 
@@ -472,6 +673,18 @@ impl Hub {
 
     fn loc_shown(&self, a: &Atlas, l: &Loc) -> bool {
         let m = &self.mapv.map;
+        // "Só o que dá pra perder": with missable data, only pins at their
+        // last chance in the current chapter; without data the filter is
+        // inert and hides nothing (the switch is disabled in the panel).
+        if self.mapv.only_last_chance
+            && let Some(missable) = &self.mapv.missable
+            && !missable.is_empty()
+        {
+            let c = missable.get(&l.id).or_else(|| missable.get(&l.key)).copied();
+            if c.is_none_or(|c| super::missable::when(c, m.chapter) != When::LastChance) {
+                return false;
+            }
+        }
         !m.hidden.contains(&l.kind)
             && !(m.hide_taken && self.is_taken(&l.id))
             && !(m.standard && l.ultimate)
@@ -497,6 +710,11 @@ impl Hub {
             self.start_workers(&ctx);
         }
         self.mapv.frame += 1;
+        // Missable data read once up front, so the filter and the radar
+        // agree even with the panel folded; the card can reload it.
+        if self.mapv.missable.is_none() {
+            self.mapv.missable = Some(super::missable::load());
+        }
         self.take_loaded(&ctx);
         if self.mapv.live.is_none() {
             self.mapv.live = Some(crate::mapa::live::Live::start(None, ctx.clone()));
@@ -594,6 +812,7 @@ impl Hub {
         self.draw_tiles(&painter, rect);
         draw_depth(&painter, rect, self.mapv.map.night_map);
         self.draw_pinned_route(&painter, rect);
+        self.draw_collect_route(&painter, rect);
         let marks = self.draw_marks(ui, &painter, rect);
         self.draw_player(ui, &painter, rect, resp.dragged());
 
@@ -762,51 +981,32 @@ impl Hub {
         }
     }
 
-    /// The line above the map: whether the game is being followed, and its counters.
-    fn live_bar(&mut self, ui: &mut egui::Ui) {
+    /// Mixed build 26: the game's own counters and what they count that the
+    /// map has not ticked (found before the map was following). This lived
+    /// in a bar above the map that nothing called any more — the route and
+    /// chapter warning landed there too and were unreachable; all of it is
+    /// in the side panel now, as the mockup has it.
+    fn live_counters(&mut self, ui: &mut egui::Ui) {
         let Some(live) = &self.mapv.live else { return };
         let snap = live.snapshot();
-        ui.horizontal_wrapped(|ui| {
-            match snap.pos {
-                Some((_, ago)) if ago < 15.0 => {
-                    ui.colored_label(Color32::from_rgb(60, 220, 200), tr!("● Ao vivo: seguindo o jogo", "● Live: following the game"));
-                }
-                _ => {
-                    let text = match &snap.file {
-                        Some(_) => tr!("○ Esperando o jogo (clique em JOGAR e entre no mundo)", "○ Waiting for the game (click PLAY and get into the world)"),
-                        None => tr!("○ O jogo ainda não foi aberto por aqui (play.log)", "○ The game was not started from here yet (play.log)"),
-                    };
-                    ui.weak(text);
-                }
+        let mut lines: Vec<String> = Vec::new();
+        for (name, v) in &snap.stats {
+            let total = match name.as_str() {
+                "HERO_STAT_2" => Some((628.0, tr!("colecionáveis", "collectibles"))),
+                "HERO_STAT_4" => Some((80.0, tr!("carros de coleção", "collection cars"))),
+                _ => None,
+            };
+            if let Some((t, what)) = total {
+                lines.push(format!("{} {}/{}", what, (v * t / 100.0).round() as u32, t as u32));
             }
-            if let Some(f) = &snap.file {
-                ui.weak("ⓘ").on_hover_text(f.display().to_string());
-            }
-            if ui.checkbox(&mut self.mapv.follow, tr!("Seguir o jogador", "Follow the player")).changed() {
-                self.mapv.paused_at = None;
-            }
-            if snap.pos.is_some() && ui.small_button(tr!("📍 Ir até mim", "📍 Go to me")).clicked() {
-                self.mapv.follow = true;
-                self.mapv.near_player = false;
-            }
-            ui.checkbox(&mut self.mapv.show_trail, tr!("Mostrar o caminho", "Show the path"));
-            for (name, v) in &snap.stats {
-                let total = match name.as_str() {
-                    "HERO_STAT_2" => Some((628.0, tr!("colecionáveis", "collectibles"))),
-                    "HERO_STAT_4" => Some((80.0, tr!("carros de coleção", "collection cars"))),
-                    _ => None,
-                };
-                if let Some((t, what)) = total {
-                    ui.separator();
-                    ui.label(format!("{} {}/{}", what, (v * t / 100.0).round() as u32, t as u32)).on_hover_text(tr!("Contador do próprio jogo", "The game's own counter"));
-                }
-            }
-            if let Some((_, pct)) = snap.achievements.iter().find(|(id, _)| id == "30") {
-                ui.separator();
-                ui.label(trf!("escaneamentos WAiNK {}/89", "WAiNK scans {}/89", (f64::from(*pct) * 0.89).round() as u32)).on_hover_text(tr!("Da conquista do jogo (aproximado)", "From the game's achievement (approximate)"));
-            }
-        });
-        // What the game counts and the map has not ticked: found before the map was following.
+        }
+        if let Some((_, pct)) = snap.achievements.iter().find(|(id, _)| id == "30") {
+            lines.push(trf!("escaneamentos WAiNK {}/89", "WAiNK scans {}/89", (f64::from(*pct) * 0.89).round() as u32));
+        }
+        if !lines.is_empty() {
+            ui.label(egui::RichText::new(lines.join(" · ")).size(11.5).color(Color32::from_rgb(175, 160, 200)))
+                .on_hover_text(tr!("Contadores do próprio jogo", "The game's own counters"));
+        }
         let Some(a) = self.mapv.atlas.clone() else { return };
         let ticked = |kind: &str| a.kind_locs(kind).iter().filter(|l| self.is_taken(&l.id)).count() as u32;
         let mut missing = Vec::new();
@@ -824,13 +1024,11 @@ impl Hub {
             }
         }
         for (kind, n, what) in missing {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(Color32::from_rgb(240, 180, 60), trf!("⚠ O jogo conta {} {} que o mapa não tem marcados (pegos antes de usar o mapa).", "⚠ The game counts {} {} the map has not ticked (found before using the map).", n, what));
-                if ui.small_button(tr!("Marcar pela lista", "Tick from the list")).clicked() {
-                    self.mapv.check_kind = kind.into();
-                    self.mapv.checklist = true;
-                }
-            });
+            ui.colored_label(Color32::from_rgb(240, 180, 60), trf!("⚠ O jogo conta {} {} que o mapa não tem marcados (pegos antes de usar o mapa).", "⚠ The game counts {} {} the map has not ticked (found before using the map).", n, what));
+            if ui.small_button(tr!("Marcar pela lista", "Tick from the list")).clicked() {
+                self.mapv.check_kind = kind.into();
+                self.mapv.checklist = true;
+            }
         }
     }
 
@@ -1307,7 +1505,9 @@ impl Hub {
                 if inside.contains(at) {
                     let name = crate::mapa::tradu::name(&l.name).to_uppercase();
                     let spaced: String = name.chars().flat_map(|c| [c, '\u{2009}']).collect();
-                    outlined(painter, at, spaced.trim_end(), label_size, Color32::from_white_alpha(label_alpha));
+                    // Guide labels: slate words with a white halo, quiet
+                    // over blocks and water alike (mockup mapa-novo).
+                    outlined(painter, at, spaced.trim_end(), label_size, Color32::from_rgba_unmultiplied(93, 104, 114, label_alpha));
                 }
             }
             // Despoluição por zoom (mockup do mapa limpo, 2026-12-19). Três
@@ -1455,8 +1655,18 @@ impl Hub {
                                 let l = &a.locs[i];
                                 let ang = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / n as f32;
                                 let tip = at + vec2(ang.cos(), ang.sin()) * radius;
-                                painter.line_segment([at, tip], egui::Stroke::new(2.6, Color32::from_white_alpha(210)));
-                                painter.line_segment([at, tip], egui::Stroke::new(1.2, Color32::from_black_alpha(120)));
+                                // Leque do mockup: fio rosa tracejado do
+                                // centro ao glifo, com respiro branco atrás.
+                                let dir = tip - at;
+                                let len = dir.length().max(1.0);
+                                let mut d = 4.0;
+                                while d < len - 6.0 {
+                                    let a = at + dir * (d / len);
+                                    let b = at + dir * ((d + 5.0).min(len - 4.0) / len);
+                                    painter.line_segment([a, b], egui::Stroke::new(3.4, Color32::from_white_alpha(200)));
+                                    painter.line_segment([a, b], egui::Stroke::new(1.8, Color32::from_rgb(255, 42, 145)));
+                                    d += 9.0;
+                                }
                                 let found = self.is_taken(&l.id);
                                 let fallback_rgb = a.kind(&l.kind).map_or([180, 180, 180], |kk| kk.colour);
                                 let is_selected = selected.as_deref() == Some(l.id.as_str());
@@ -1598,6 +1808,208 @@ impl Hub {
             painter.rect_filled(pill, 10.0, Color32::from_rgba_unmultiplied(18, 12, 32, 225));
             painter.rect_stroke(pill, 10.0, egui::Stroke::new(1.2, cyan), egui::StrokeKind::Inside);
             painter.text(mid, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.5), Color32::WHITE);
+        }
+    }
+
+    /// Mixed: what is at its last chance in the current chapter, whether
+    /// there is no missable data at all, and where the first one is.
+    /// Recomputed only when the chapter, the atlas or what is taken
+    /// changed; a UI frame otherwise reuses the cache.
+    fn missable_state(&mut self) -> (Vec<String>, bool, Option<(Sel, Pos2)>) {
+        let chapter = self.mapv.map.chapter;
+        let atlas_at = self.mapv.atlas.as_ref().map_or(0, |a| std::sync::Arc::as_ptr(a) as usize);
+        let taken = self.mapv.map.taken.len() + self.save_pins.ids.len();
+        let fresh = self
+            .mapv
+            .chapter_cache
+            .as_ref()
+            .is_some_and(|(c, at, n, _, _, _)| *c == chapter && *at == atlas_at && *n == taken);
+        if !fresh {
+            let missable = self.mapv.missable.get_or_insert_with(super::missable::load).clone();
+            let mut last: Vec<String> = Vec::new();
+            let mut first: Option<(Sel, Pos2)> = None;
+            if let Some(atlas) = self.mapv.atlas.clone() {
+                for l in &atlas.locs {
+                    let c = missable.get(&l.id).or_else(|| missable.get(&l.key)).copied();
+                    if let Some(c) = c
+                        && super::missable::when(c, chapter) == When::LastChance
+                        && !self.is_taken(&l.id)
+                    {
+                        last.push(if l.name.is_empty() { l.kind.clone() } else { l.name.clone() });
+                        first.get_or_insert_with(|| (Sel::Loc(l.id.clone()), pos2(l.x, l.y)));
+                    }
+                }
+            }
+            for p in &self.mapv.map.points {
+                if p.when(chapter) == When::LastChance && !self.mapv.map.taken.contains(&p.id) {
+                    last.push(p.name.clone());
+                    first.get_or_insert_with(|| (Sel::Point(p.id.clone()), pos2(p.x * 1024.0, p.y * 1024.0)));
+                }
+            }
+            // Inerte sem dados: no perdiveis.tsv entries and no own point
+            // with a last chapter — nothing is warned about, nothing is
+            // filtered, and the card says so instead of inventing a list.
+            let no_list = missable.is_empty() && self.mapv.map.points.iter().all(|p| p.until == 0);
+            self.mapv.chapter_cache = Some((chapter, atlas_at, taken, last, no_list, first));
+        }
+        let (_, _, _, last, no_list, first) = self.mapv.chapter_cache.as_ref().expect("just computed");
+        (last.clone(), *no_list, first.clone())
+    }
+
+    /// Whether any missable data exists (the "só o que dá pra perder"
+    /// switch and filter stay inert without it).
+    fn missable_has_data(&mut self) -> bool {
+        !self.missable_state().1
+    }
+
+    /// EXIBIR + NÃO PERCA (mockup mapa-novo): switches for hiding what was
+    /// collected, only-what-can-be-lost, the route through what is missing
+    /// (preserved from build 26's route piece, now reachable), following
+    /// and the trail; then the chapter card. Returns whether the saved map
+    /// changed.
+    fn exibir_e_nao_perca(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        section_title(ui, tr!("EXIBIR", "SHOW"));
+        if switch_row(ui, tr!("Esconder coletados", "Hide collected"), self.mapv.map.hide_taken, true) {
+            self.mapv.map.hide_taken = !self.mapv.map.hide_taken;
+            changed = true;
+        }
+        let has_data = self.missable_has_data();
+        if switch_row(ui, tr!("Só o que dá pra perder", "Only what can be lost"), self.mapv.only_last_chance && has_data, has_data) {
+            self.mapv.only_last_chance = !self.mapv.only_last_chance;
+        }
+        if !has_data {
+            self.mapv.only_last_chance = false;
+        }
+        if switch_row(ui, tr!("Rota dos que faltam", "Route to what is missing"), self.mapv.show_route, true) {
+            self.mapv.show_route = !self.mapv.show_route;
+            self.mapv.route = None;
+        }
+        ui.weak(tr!(
+            "Rota: os que faltam mais perto de você, na ordem mais curta (linha reta, não segue ruas).",
+            "Route: the nearest missing ones, in the shortest order (straight lines, not roads)."
+        ))
+        .on_hover_text(tr!("Precisa do jogo aberto pelo launcher (posição ao vivo)", "Needs the game started from the launcher (live position)"));
+        // Radar no jogo (mx_radar): the toggle lives in Configurar PC;
+        // here it is only reported, so the map never flips a setting it
+        // does not own. Its list follows the CAMADAS below.
+        ui.label(egui::RichText::new(if self.radar_on {
+            tr!("Radar no jogo: ligado — segue as camadas ligadas, sem os já pegos.", "In-game radar: on — follows the layers that are on, without what was collected.")
+        } else {
+            tr!("Radar no jogo: desligado (liga em Configurar PC).", "In-game radar: off (turn it on in Configure PC).")
+        }).size(11.5).color(Color32::from_rgb(175, 160, 200)));
+        if switch_row(ui, tr!("Seguir o jogador", "Follow the player"), self.mapv.follow, true) {
+            self.mapv.follow = !self.mapv.follow;
+            self.mapv.paused_at = None;
+        }
+        if switch_row(ui, tr!("Mostrar o caminho", "Show the path"), self.mapv.show_trail, true) {
+            self.mapv.show_trail = !self.mapv.show_trail;
+        }
+        let live_pos = self.mapv.live.as_ref().and_then(|l| l.snapshot().pos);
+        if live_pos.is_some() && ui.small_button(tr!("📍 Ir até mim", "📍 Go to me")).clicked() {
+            self.mapv.follow = true;
+            self.mapv.near_player = false;
+        }
+        self.live_counters(ui);
+
+        section_title(ui, tr!("NÃO PERCA", "DON'T MISS"));
+        let mut chapter = self.mapv.map.chapter;
+        if ui
+            .add(egui::DragValue::new(&mut chapter).range(1..=40).prefix(tr!("Capítulo ", "Chapter ")))
+            .on_hover_text(tr!("O capítulo da história em que você está", "The story chapter you are in"))
+            .changed()
+        {
+            self.mapv.map.chapter = chapter;
+            changed = true;
+        }
+        let (last, no_list, first) = self.missable_state();
+        let chapter = self.mapv.map.chapter;
+        if no_list {
+            // Inerte sem dados: declared, grey, no invented warning.
+            egui::Frame::new()
+                .fill(Color32::from_rgb(30, 22, 48))
+                .stroke(egui::Stroke::new(1.0, Color32::from_rgb(70, 54, 102)))
+                .corner_radius(12)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(tr!(
+                        "Sem lista de itens perdíveis (perdiveis.tsv na pasta do mapa): nada a avisar por capítulo.",
+                        "No list of missable items (perdiveis.tsv in the map folder): nothing to warn about by chapter."
+                    )).size(12.5).color(Color32::from_rgb(155, 138, 185)));
+                    if ui.small_button(tr!("Recarregar a lista", "Reload the list")).clicked() {
+                        self.mapv.missable = None;
+                        self.mapv.chapter_cache = None;
+                    }
+                });
+        } else if last.is_empty() {
+            egui::Frame::new()
+                .fill(Color32::from_rgb(24, 34, 40))
+                .stroke(egui::Stroke::new(1.0, Color32::from_rgb(42, 130, 152)))
+                .corner_radius(12)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(trf!(
+                        "Nada sai do mapa depois do capítulo {chapter}.",
+                        "Nothing leaves the map after chapter {chapter}."
+                    )).size(12.5).color(Color32::from_rgb(170, 225, 215)));
+                });
+        } else {
+            let n = last.len();
+            let resp = egui::Frame::new()
+                .fill(Color32::from_rgb(46, 20, 40))
+                .stroke(egui::Stroke::new(1.2, Color32::from_rgb(255, 42, 145).gamma_multiply(0.7)))
+                .corner_radius(12)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(trf!(
+                        "Antes do capítulo {}: {} item(ns) saem do mapa e ainda faltam. Toque pra ver onde.",
+                        "Before chapter {}: {} item(s) leave the map and are still missing. Tap to see where.",
+                        chapter + 1, n
+                    )).size(12.5).color(Color32::from_rgb(255, 205, 225)));
+                })
+                .response
+                .interact(egui::Sense::click());
+            let resp = resp.on_hover_text(last.join("\n"));
+            if resp.clicked()
+                && let Some((sel, at)) = first
+            {
+                self.mapv.selected = Some(sel);
+                self.go_to(at);
+            }
+        }
+        changed
+    }
+
+    /// Mixed: the route through the nearest missing collectibles of the
+    /// kinds shown (`route`), replanned every three seconds from where the
+    /// player is.
+    fn draw_collect_route(&mut self, painter: &egui::Painter, rect: Rect) {
+        if !self.mapv.show_route {
+            return;
+        }
+        let player = self.mapv.live.as_ref().and_then(|l| l.snapshot().pos).filter(|(_, ago)| *ago < 120.0).map(|(p, _)| p);
+        let Some(pu) = player else { return };
+        if self.mapv.route.as_ref().is_none_or(|(t, _)| t.elapsed().as_secs() >= 3) {
+            let Some(atlas) = self.mapv.atlas.clone() else { return };
+            let missing: Vec<(f32, f32)> = atlas
+                .locs
+                .iter()
+                .filter(|l| atlas.kind(&l.kind).is_some_and(|k| k.found) && self.loc_shown(&atlas, l) && !self.is_taken(&l.id))
+                .map(|l| (l.x, l.y))
+                .collect();
+            let order = super::route::plan((pu.x, pu.y), &missing);
+            self.mapv.route = Some((std::time::Instant::now(), order.into_iter().map(|i| pos2(missing[i].0, missing[i].1)).collect()));
+        }
+        let Some((_, stops)) = &self.mapv.route else { return };
+        let colour = Color32::from_rgb(255, 150, 60);
+        let mut at = self.to_screen(rect, pu);
+        for (n, stop) in stops.iter().enumerate() {
+            let s = self.to_screen(rect, *stop);
+            painter.line_segment([at, s], egui::Stroke::new(2.0, colour.gamma_multiply(0.8)));
+            painter.circle_filled(s, 8.0, Color32::from_rgba_unmultiplied(18, 12, 32, 230));
+            painter.circle_stroke(s, 8.0, egui::Stroke::new(1.5, colour));
+            painter.text(s, egui::Align2::CENTER_CENTER, (n + 1).to_string(), egui::FontId::proportional(10.0), Color32::WHITE);
+            at = s;
         }
     }
 
@@ -2077,7 +2489,27 @@ impl Hub {
                         });
                     });
                     ui.add_space(4.0);
-                    crate::mapa::page_achievements::bar(ui, ui.available_width(), total_found as f32 / total_all.max(1) as f32);
+                    // Anéis de progresso (mockup): o total e as maiores
+                    // camadas colecionáveis, cada uma na cor do seu glifo.
+                    // Contagem manual + save, como o número acima.
+                    let mut ring_kinds: Vec<(&atlas::Kind, usize, usize)> = a
+                        .kinds
+                        .iter()
+                        .filter(|k| k.found)
+                        .filter_map(|k| counts.get(k.key.as_str()).map(|&(f, t)| (k, f, t)))
+                        .filter(|(_, _, t)| *t > 0)
+                        .collect();
+                    ring_kinds.sort_by(|x, y| y.2.cmp(&x.2).then(x.0.key.cmp(&y.0.key)));
+                    ring_kinds.truncate(5);
+                    let cell = (ui.available_width() / 3.0).max(64.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        progress_ring(ui, cell, total_found as f32 / total_all.max(1) as f32, Color32::from_rgb(255, 42, 145), tr!("Total", "Total"));
+                        for (k, f, t) in &ring_kinds {
+                            let name = crate::mapa::achievements::kind_name(&k.key, &k.name);
+                            progress_ring(ui, cell, *f as f32 / (*t).max(1) as f32, icons::kind_color(&k.key, k.colour), &name);
+                        }
+                    });
                     // The save is the truth, pin by pin; the count above is
                     // manual ∪ save. Say how many of the save's items found
                     // their pin and how many are still unmatched — the
@@ -2132,13 +2564,13 @@ impl Hub {
                     changed = true;
                 }
             });
-            if ui.checkbox(&mut self.mapv.map.hide_taken, tr!("Esconder já pegos", "Hide found")).changed() {
-                changed = true;
-            }
             if ui.small_button(tr!("☑ Marcar em lote (Progresso)…", "☑ Batch tick (Progress)…")).clicked() {
                 self.mapv.checklist = true;
             }
-            ui.add_space(6.0);
+            // EXIBIR + NÃO PERCA antes das camadas: a lista de camadas é
+            // longa e os switches do mockup não podem ficar enterrados.
+            changed |= self.exibir_e_nao_perca(ui);
+            section_title(ui, tr!("CAMADAS", "LAYERS"));
 
             // Grupos e categorias com ícones vetoriais próprios
             for g in &a.groups {
@@ -2165,9 +2597,14 @@ impl Hub {
                             icons::draw_sidebar_dot(ui.painter(), pos2(row_r.left() + 12.0, row_r.center().y), &k.key, k.colour, shown);
                             let name = crate::mapa::achievements::kind_name(&k.key, &k.name);
                             let name_col = if shown { Color32::WHITE } else { Color32::from_rgb(115, 102, 140) };
-                            ui.painter().text(pos2(row_r.left() + 28.0, row_r.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), name_col);
+                            // Nome cortado antes da contagem e do switch.
+                            let name_clip = Rect::from_min_max(pos2(row_r.left() + 28.0, row_r.top()), pos2(row_r.right() - 92.0, row_r.bottom()));
+                            ui.painter().with_clip_rect(name_clip).text(pos2(row_r.left() + 28.0, row_r.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), name_col);
                             let count_txt = if k.found { format!("{f}/{t}") } else { t.to_string() };
-                            ui.painter().text(pos2(row_r.right() - 4.0, row_r.center().y), egui::Align2::RIGHT_CENTER, count_txt, egui::FontId::proportional(12.0), Color32::from_rgb(145, 130, 172));
+                            ui.painter().text(pos2(row_r.right() - 46.0, row_r.center().y), egui::Align2::RIGHT_CENTER, count_txt, egui::FontId::proportional(12.0), Color32::from_rgb(145, 130, 172));
+                            // Camada ligável (mockup): switch rosa/cinza.
+                            let pill = Rect::from_min_size(pos2(row_r.right() - 38.0, row_r.center().y - 9.5), vec2(34.0, 19.0));
+                            switch_pill(ui.painter(), pill, shown, true);
                             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 if shown {
                                     self.mapv.map.hidden.insert(k.key.clone());
@@ -2208,18 +2645,89 @@ impl Hub {
                     }
                 }
             });
+        section_title(ui, tr!("LEGENDA", "LEGEND"));
+        ui.label(egui::RichText::new(tr!(
+            "Ícone é glifo solto, fora de qualquer círculo, na cor do item · ✔ verde = já coletado (save ou manual) · número rosa = cluster, clique aproxima ou abre em leque · fio rosa tracejado = leque aberto.",
+            "Icons are loose glyphs, outside any circle, in the item's colour · green ✔ = already collected (save or manual) · pink number = cluster, click to zoom in or fan out · pink dashed line = open fan."
+        )).size(11.5).color(Color32::from_rgb(175, 160, 200)));
         if changed {
             self.save_map();
         }
     }
 }
 
-/// White words with a dark edge, centred on `at`.
+/// A section title in the side panel (mockup: cyan, spaced, small).
+fn section_title(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(10.0);
+    ui.label(egui::RichText::new(text).size(11.0).strong().color(Color32::from_rgb(38, 221, 225)).extra_letter_spacing(1.6));
+    ui.add_space(2.0);
+}
+
+/// The mockup's switch: pink pill with a white knob when on, dark when
+/// off, greyed and unclickable when disabled (inert without data).
+fn switch_pill(painter: &egui::Painter, rect: Rect, on: bool, enabled: bool) {
+    let fill = if !enabled {
+        Color32::from_rgb(52, 40, 74)
+    } else if on {
+        Color32::from_rgb(255, 42, 145)
+    } else {
+        Color32::from_rgb(70, 51, 95)
+    };
+    painter.rect_filled(rect, rect.height() / 2.0, fill);
+    let knob_r = rect.height() / 2.0 - 3.0;
+    let knob_x = if on { rect.right() - knob_r - 3.0 } else { rect.left() + knob_r + 3.0 };
+    let knob = if enabled { Color32::WHITE } else { Color32::from_white_alpha(110) };
+    painter.circle_filled(pos2(knob_x, rect.center().y), knob_r, knob);
+}
+
+/// One EXIBIR row: label left, switch right; true when clicked (never
+/// when disabled).
+fn switch_row(ui: &mut egui::Ui, label: &str, on: bool, enabled: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), egui::Sense::click());
+    if enabled && resp.hovered() {
+        ui.painter().rect_filled(rect, 8.0, Color32::from_rgba_unmultiplied(255, 255, 255, 10));
+    }
+    let colour = if enabled { Color32::WHITE } else { Color32::from_rgb(115, 102, 140) };
+    ui.painter().text(pos2(rect.left() + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), colour);
+    let pill = Rect::from_min_size(pos2(rect.right() - 42.0, rect.center().y - 11.0), vec2(38.0, 22.0));
+    switch_pill(ui.painter(), pill, on, enabled);
+    enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// A progress ring (mockup PROGRESSO): dark track, coloured arc from the
+/// top, percentage in the middle, name under it. `frac` is found/total.
+fn progress_ring(ui: &mut egui::Ui, width: f32, frac: f32, colour: Color32, name: &str) {
+    ui.allocate_ui(vec2(width, 86.0), |ui| {
+        ui.vertical_centered(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(58.0, 58.0), egui::Sense::hover());
+            let centre = rect.center();
+            let radius = 24.0;
+            let painter = ui.painter();
+            painter.circle_stroke(centre, radius, egui::Stroke::new(6.0, Color32::from_rgb(51, 32, 79)));
+            let frac = frac.clamp(0.0, 1.0);
+            if frac > 0.0 {
+                let steps = ((frac * 64.0) as usize).max(2);
+                let pts: Vec<Pos2> = (0..=steps)
+                    .map(|i| {
+                        let ang = -std::f32::consts::FRAC_PI_2 + frac * std::f32::consts::TAU * i as f32 / steps as f32;
+                        centre + vec2(ang.cos(), ang.sin()) * radius
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(pts, egui::Stroke::new(6.0, colour)));
+            }
+            painter.text(centre, egui::Align2::CENTER_CENTER, format!("{}%", (frac * 100.0).round() as u32), egui::FontId::proportional(13.0), Color32::WHITE);
+            let short: String = name.chars().take(13).collect();
+            ui.label(egui::RichText::new(short).size(10.5).color(Color32::from_rgb(203, 184, 230)));
+        });
+    });
+}
+
+/// Slate words with a white halo, centred on `at`.
 /// Mixed phase 3: depth over the flat sea — the view's centre stays lit, the
 /// edges sink a little, like the mockup's radial sea. Four gradient strips;
 /// cheap, no texture, drawn under the pins.
 fn draw_depth(painter: &egui::Painter, rect: Rect, night: bool) {
-    let edge = Color32::from_black_alpha(if night { 46 } else { 64 });
+    let edge = Color32::from_black_alpha(if night { 46 } else { 34 }); // mockup vignette ~10%
     let clear = Color32::TRANSPARENT;
     let strip = |r: Rect, corners: [Color32; 4]| {
         let mut mesh = egui::Mesh::default();
@@ -2243,7 +2751,7 @@ fn outlined(painter: &egui::Painter, at: Pos2, text: &str, size: f32, colour: Co
     let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), Color32::PLACEHOLDER);
     let pos = (at - galley.size() / 2.0).round();
     for (dx, dy) in [(-1.5, -1.5), (1.5, -1.5), (-1.5, 1.5), (1.5, 1.5), (0.0, -2.0), (0.0, 2.0), (-2.0, 0.0), (2.0, 0.0)] {
-        painter.galley(pos + vec2(dx, dy), galley.clone(), Color32::from_black_alpha(200));
+        painter.galley(pos + vec2(dx, dy), galley.clone(), Color32::from_white_alpha(205));
     }
     painter.galley(pos, galley, colour);
 }
@@ -2319,5 +2827,74 @@ mod tests {
         // Empate: ordem do atlas, determinística.
         assert_eq!(dominant_kind(["flamingo", "card"].into_iter(), &order), "card");
         assert_eq!(dominant_kind([].into_iter(), &order), "");
+    }
+
+    #[test]
+    fn guide_palette_classes_match_the_mockup() {
+        // Source palette as measured in the tree.
+        assert_eq!(tile_class(1.0, 90.0, 144.0), TileClass::Sea);
+        assert_eq!(tile_class(120.0, 110.0, 150.0), TileClass::Building); // dark lavender
+        assert_eq!(tile_class(180.0, 175.0, 205.0), TileClass::Block); // light lavender
+        assert_eq!(tile_class(235.0, 233.0, 240.0), TileClass::Street); // lightest
+        assert_eq!(tile_class(240.0, 228.0, 190.0), TileClass::Highway); // warm pale
+        assert_eq!(tile_class(215.0, 190.0, 140.0), TileClass::Sand);
+        assert_eq!(tile_class(140.0, 175.0, 140.0), TileClass::Park);
+    }
+
+    #[test]
+    fn guide_targets_are_the_mockup_hexes() {
+        // Auditoria de cores (mapa-novo.html): os alvos são os hexes do
+        // mockup, não aproximações lembradas.
+        assert_eq!(guide_colour(TileClass::Sand, 190.0).0, (222.0, 196.0, 143.0)); // #dec48f
+        assert_eq!(guide_colour(TileClass::Park, 165.0).0, (168.0, 189.0, 166.0)); // #a8bda6
+        assert_eq!(guide_colour(TileClass::Highway, 225.0).0, (242.0, 231.0, 201.0)); // #f2e7c9
+        assert_eq!(guide_colour(TileClass::Street, 232.0).0, (238.0, 241.0, 242.0)); // #eef1f2
+        let sea = guide_colour(TileClass::Sea, 40.0).0;
+        assert_eq!(sea, (15.0, 135.0, 168.0)); // #0f87a8
+        let sea = guide_colour(TileClass::Sea, 220.0).0;
+        assert_eq!(sea, (31.0, 168.0, 196.0)); // #1fa8c4
+        let roof = guide_colour(TileClass::Building, 220.0).0;
+        assert_eq!(roof, (198.0, 211.0, 222.0)); // #c6d3de
+        let block = guide_colour(TileClass::Block, 220.0).0;
+        assert_eq!(block, (167.0, 176.0, 184.0)); // #a7b0b8
+        assert_eq!(WATER, Color32::from_rgb(21, 152, 184)); // #1598b8
+    }
+
+    #[test]
+    fn guide_grade_recolours_and_gives_buildings_volume() {
+        // 24x24: sea top, street middle, one building block, sand bottom.
+        let mut img = image::RgbaImage::new(24, 24);
+        for y in 0..24 {
+            for x in 0..24 {
+                let px = if y < 6 {
+                    [1, 90, 144, 255]
+                } else if (8..16).contains(&x) && (9..17).contains(&y) {
+                    [120, 110, 150, 255]
+                } else if y > 19 {
+                    [215, 190, 140, 255]
+                } else {
+                    [235, 233, 240, 255]
+                };
+                img.put_pixel(x, y, image::Rgba(px));
+            }
+        }
+        grade_tile(&mut img, false, 3);
+        let sea = img.get_pixel(2, 2).0;
+        assert!(sea[1] > 130 && sea[2] > 160 && sea[0] < 60, "turquoise water: {sea:?}");
+        let roof = img.get_pixel(11, 12).0;
+        assert!(roof[2] > roof[0] && roof[0] > 140, "blue-grey roof: {roof:?}");
+        // East wall darker than the roof, south wall in between.
+        let east = img.get_pixel(15, 12).0;
+        let south = img.get_pixel(11, 16).0;
+        assert!(east[0] < south[0] && south[0] < roof[0], "walls shade: roof {roof:?} south {south:?} east {east:?}");
+        // Projected shadow south-east of the building, on the street.
+        let shadowed = img.get_pixel(18, 18).0;
+        let plain = img.get_pixel(2, 18).0;
+        assert!(shadowed[0] < plain[0] - 20, "shadow falls SE: {shadowed:?} vs {plain:?}");
+        // No shadow on water.
+        let sea_far = img.get_pixel(20, 2).0;
+        assert_eq!(sea, sea_far);
+        let sand = img.get_pixel(2, 22).0;
+        assert!(sand[0] > sand[1] && sand[1] > sand[2] && sand[0] > 180, "sand: {sand:?}");
     }
 }

@@ -67,7 +67,7 @@ Copy-Item -LiteralPath $launcher -Destination (Join-Path $Out 'Mixed Launcher.ex
 $launcherFiles = 'Clancy.cmd', 'nvidia-shader-heap.cmd' | ForEach-Object { Join-Path $repo "launcher\$_" }
 Copy-Item -LiteralPath $launcherFiles -Destination $Out -Force
 # The license (GPL-3.0-or-later) and where the code came from, with every copy.
-Copy-Item -LiteralPath (Join-Path $repo 'LICENSE'), (Join-Path $repo 'NOTICE'), (Join-Path $repo 'VERSION') -Destination $Out -Force
+Copy-Item -LiteralPath (Join-Path $repo 'LICENSE'), (Join-Path $repo 'NOTICE'), (Join-Path $repo 'VERSION'), (Join-Path $repo 'MIXED_VERSION') -Destination $Out -Force
 
 $agility = @'
 Mixed Launcher.exe (in the folder above) puts them here: it downloads them

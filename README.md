@@ -1,3 +1,43 @@
+# Mixed
+
+**Mixed is a fan-made build of [Clancy](https://github.com/ka1qux/clancy-larp)
+(GPL-3.0-or-later), based on Clancy 1.9.1 and carried to 1.9.3, with its own
+launcher and the best pieces of the forks it follows, each behind its own
+switch and measured before it stays.** It takes no donations and does not
+update itself from Clancy releases. Where every piece came from is in
+[NOTICE](NOTICE); the license is [LICENSE](LICENSE).
+
+What Mixed adds:
+
+- **A map read from your save.** The launcher reads the game's own save
+  (read-only, never written) and ticks each collectible pin by pin — exactly
+  what you picked up, not what you walked past. Map data: Open GTA 6 Map
+  (fbritoferreira, CC BY 4.0) and GTAVIMap (jeanropke), credited on the map.
+- **The game's own achievements first**, by number with the percentage the
+  game itself reports, persisted between sessions; Mixed's own achievements
+  in their own section below.
+- **Presets as cards** — Leve, Series S, Series X, PS5 Pro, Para este PC
+  (worked out from your hardware), Cinemático — plus Simple/Advanced
+  graphics settings with search (Ctrl+F).
+- **Motor pieces behind switches**, ported from later Clancy releases and
+  credited in NOTICE: ray-tracing counters in card memory
+  (`CLANCY_RT_COUNTS`), lifetime cleanup (`CLANCY_RT_DROP_CLEAR`,
+  `CLANCY_RETIRE_HOLD_HEAPS`), AMD shader/shadow fixes
+  (`CLANCY_AMD_PLAIN_BRANCHES`), DRED off unless asked (`CLANCY_D3D12_DRED`),
+  DirectStorage workers at normal priority on 12 threads or fewer
+  (`CLANCY_DSTORAGE_PRIORITY`), and a pipeline warm manifest reused across
+  builds (`CLANCY_WARM_MANIFEST_CROSS_BUILD`) so a new build compiles only
+  the delta.
+- **Its own look**: top navigation with all seven pages (Jogar, Configurar
+  PC, Configurações, Runtimes, Console, Mapa, Conquistas), loose-glyph map
+  icons, one colour per item.
+
+Everything below is Clancy's own README, kept as it was, with its author's
+Discord and support links: the compatibility layer Mixed is built on is his
+work, and the credit is his.
+
+---
+
 # Clancy
 
 **A compatibility layer that runs an Xbox Series title natively on Windows,

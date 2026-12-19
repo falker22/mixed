@@ -88,6 +88,7 @@ pub mod bvh;
 pub mod dlss;
 pub mod dlssd;
 pub mod dlssfg;
+pub mod nr;
 pub mod gbuffer;
 pub mod whereabouts;
 pub mod latewarp;

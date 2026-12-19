@@ -1219,6 +1219,7 @@ pub fn prepare() -> Result<String, String> {
         negate_jitter,
     });
     let _ = crate::dlssd::prepare();
+    let _ = crate::nr::package();
     Ok(format!(
         "NGX core {core}, model folder {}, preset {} ({source}), parameter maps with {}{}",
         model.as_deref().unwrap_or("none (the program's own)"),

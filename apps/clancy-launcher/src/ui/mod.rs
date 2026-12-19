@@ -672,6 +672,12 @@ impl App {
         if self.has_nvidia && !play::has_dlss_all(layer) {
             sets.push(deps::Set::Dlss);
         }
+        // SDL3 (official build, SHA-256 checked, zlib licence with its file) for the pads
+        // XInput does not see: fetched with the rest when its switch is on, so a copied
+        // folder never launches with the switch on and the DLL missing.
+        if self.s.on("sdl_pads") && !play::has_sdl(layer) {
+            sets.push(deps::Set::Sdl);
+        }
         self.ask(self.t("m_deps_first"), Kind::Question, Then::Deps(sets));
     }
 

@@ -1,37 +1,84 @@
 //! Ícones vetoriais próprios da Mixed (para o Mapa e para as Conquistas).
-//! 100% desenhados com `egui::Painter`: círculo colorido + símbolo branco limpo,
-//! sem emojis, sem assets externos e sem nada da Rockstar.
+//! 100% desenhados com `egui::Painter`, sem emojis e sem assets externos.
+//! Padrão aprovado pelo Fernando (2026-12-18): no mapa o glifo é SOLTO, sem
+//! círculo — uma cor por item numa paleta fechada sem neon, halo branco e
+//! sombra para ler sobre a terra clara; cluster continua círculo com contagem.
+//! Limpeza e traço consistente na grade 24; nenhum desenho copiado de fora.
 
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Stroke, vec2};
 
-/// Paleta vibrante por categoria do mapa (fallback na cor do atlas).
+/// Paleta fechada, uma cor por item, sem neon (mockup aprovado 2026-12-18).
+/// Fallback na cor do atlas, escurecida para não gritar.
 pub fn kind_color(key: &str, fallback: [u8; 3]) -> Color32 {
     match key {
-        "card" => Color32::from_rgb(245, 196, 62),        // Dourado
-        "flamingo" => Color32::from_rgb(236, 72, 153),    // Rosa Mixed
-        "scoop" => Color32::from_rgb(249, 115, 22),       // Laranja
-        "waink" => Color32::from_rgb(56, 189, 248),       // Ciano
-        "magazine" => Color32::from_rgb(168, 85, 247),    // Roxo
-        "watch" => Color32::from_rgb(234, 179, 8),        // Ouro relógio
-        "doubloon" => Color32::from_rgb(217, 119, 6),     // Âmbar
-        "underwater" => Color32::from_rgb(14, 165, 233),  // Azul oceano
-        "playlist" => Color32::from_rgb(34, 197, 94),     // Verde música
-        "treasure" | "kenton" => Color32::from_rgb(245, 158, 11),
-        "meteorite" => Color32::from_rgb(139, 92, 246),
-        "vehicle" => Color32::from_rgb(239, 68, 68),
-        "stunt" | "basejump" | "bridge" | "knife" => Color32::from_rgb(251, 146, 60),
-        "mural" | "streetart" => Color32::from_rgb(244, 63, 94),
-        "bookswap" => Color32::from_rgb(20, 184, 166),
-        "package" | "bottle" => Color32::from_rgb(99, 102, 241),
-        "meditation" => Color32::from_rgb(45, 212, 191),
-        "clothing" | "footwear" => Color32::from_rgb(214, 62, 140),
-        "bank" | "safe" | "towatm" | "payday" => Color32::from_rgb(16, 185, 129),
-        "gang" | "smash" | "store" | "fence" | "kittylab" => Color32::from_rgb(239, 68, 68),
-        _ => Color32::from_rgb(fallback[0], fallback[1], fallback[2]),
+        "card" => Color32::from_rgb(225, 29, 120),       // rosa
+        "doubloon" => Color32::from_rgb(217, 119, 6),    // âmbar
+        "flamingo" => Color32::from_rgb(219, 39, 119),   // pink
+        "magazine" => Color32::from_rgb(124, 58, 237),   // roxo
+        "watch" => Color32::from_rgb(180, 83, 9),        // bronze
+        "package" => Color32::from_rgb(146, 64, 14),     // marrom
+        "hoop" => Color32::from_rgb(8, 145, 178),        // ciano
+        "stunt" => Color32::from_rgb(13, 148, 136),      // teal
+        "bridge" => Color32::from_rgb(37, 99, 235),      // azul
+        "store" | "shop" => Color32::from_rgb(147, 51, 234), // violeta
+        "vehicle" => Color32::from_rgb(220, 38, 38),     // vermelho
+        "scoop" => Color32::from_rgb(194, 65, 12),
+        "waink" => Color32::from_rgb(2, 132, 199),
+        "underwater" => Color32::from_rgb(3, 105, 161),
+        "playlist" => Color32::from_rgb(22, 163, 74),
+        "treasure" => Color32::from_rgb(202, 138, 4),
+        "kenton" => Color32::from_rgb(161, 98, 7),
+        "meteorite" => Color32::from_rgb(109, 40, 217),
+        "basejump" => Color32::from_rgb(5, 150, 105),
+        "knife" => Color32::from_rgb(71, 85, 105),
+        "mural" => Color32::from_rgb(190, 24, 93),
+        "streetart" => Color32::from_rgb(219, 39, 119),
+        "bookswap" => Color32::from_rgb(15, 118, 110),
+        "bottle" => Color32::from_rgb(21, 128, 61),
+        "meditation" => Color32::from_rgb(13, 148, 136),
+        "clothing" => Color32::from_rgb(190, 24, 93),
+        "footwear" => Color32::from_rgb(194, 65, 12),
+        "bank" => Color32::from_rgb(5, 150, 105),
+        "safe" => Color32::from_rgb(71, 85, 105),
+        "towatm" => Color32::from_rgb(8, 145, 178),
+        "payday" => Color32::from_rgb(22, 163, 74),
+        "gang" => Color32::from_rgb(153, 27, 27),
+        "smash" => Color32::from_rgb(8, 145, 178),
+        "fence" => Color32::from_rgb(180, 83, 9),
+        "kittylab" => Color32::from_rgb(13, 148, 136),
+        "loot" => Color32::from_rgb(146, 64, 14),
+        "race" => Color32::from_rgb(30, 41, 59),
+        "drone" => Color32::from_rgb(79, 70, 229),
+        "range" | "bret" | "weapon" => Color32::from_rgb(185, 28, 28),
+        "arcade" => Color32::from_rgb(124, 58, 237),
+        "fishing" => Color32::from_rgb(2, 132, 199),
+        "hunting" => Color32::from_rgb(21, 128, 61),
+        "event" => Color32::from_rgb(217, 119, 6),
+        "safehouse" => Color32::from_rgb(79, 70, 229),
+        "food" => Color32::from_rgb(194, 65, 12),
+        "hotel" => Color32::from_rgb(147, 51, 234),
+        "transport" => Color32::from_rgb(37, 99, 235),
+        "civic" => Color32::from_rgb(30, 64, 175),
+        "leisure" => Color32::from_rgb(219, 39, 119),
+        "nature" => Color32::from_rgb(22, 163, 74),
+        "building" => Color32::from_rgb(100, 116, 139),
+        "easteregg" => Color32::from_rgb(202, 138, 4),
+        _ => Color32::from_rgb(fallback[0], fallback[1], fallback[2]).gamma_multiply(0.82),
     }
 }
 
-/// Pino circular moderno do mapa (círculo colorido + borda branca + símbolo branco).
+/// Glifo solto do mapa (sem círculo): sombra, halo branco e o desenho na cor
+/// do item. `s` é a meia-caixa do glifo; o traço acompanha a grade 24.
+fn draw_loose(painter: &Painter, center: Pos2, s: f32, key: &str, color: Color32, dim: bool) {
+    let w = (s * 0.20).clamp(1.8, 2.6);
+    // Sombra deslocada, depois halo: o mesmo glifo em traço mais grosso atrás.
+    draw_glyph_w(painter, center + vec2(0.0, 1.6), s, key, Color32::from_black_alpha(if dim { 70 } else { 110 }), w + 2.6);
+    draw_glyph_w(painter, center, s, key, Color32::from_white_alpha(if dim { 150 } else { 235 }), w + 2.6);
+    draw_glyph_w(painter, center, s, key, color, w);
+}
+
+/// Pino do mapa: glifo solto colorido com halo, sem círculo. Pego recua
+/// apagado com selo ✔ verde; seleção/rota ganham anel ao redor do glifo.
 pub fn draw_pin(
     painter: &Painter,
     tip: Pos2,
@@ -44,65 +91,48 @@ pub fn draw_pin(
     scale: f32,
 ) -> Pos2 {
     let base = kind_color(key, fallback_rgb);
-    let fill = if found { base.gamma_multiply(0.45) } else { base };
-    // Mixed phase 3: ~30 px across at street zoom, smaller far out so the whole
-    // island stays readable, never ballooning at the closest zoom. Taken recedes.
-    let r = (if scale >= 14.0 { 15.0 } else if scale >= 5.0 { 13.0 } else { 11.0 })
-        * if found { 0.74 } else { 1.0 }
+    // Meia-caixa ~15 px no zoom de rua (glifo de ~30), menor longe, sem
+    // explodir no zoom máximo. Pego recua.
+    let s = (if scale >= 14.0 { 15.0 } else if scale >= 5.0 { 13.0 } else { 11.0 })
+        * if found { 0.78 } else { 1.0 }
         + if selected { 2.0 } else { 0.0 };
-    let center = if balloon { tip - vec2(0.0, r + 6.0) } else { tip };
+    let center = if balloon { tip - vec2(0.0, s + 8.0) } else { tip };
 
-    // Sombra suave, deslocada como no mockup
-    painter.circle_filled(center + vec2(0.0, 3.0), r + 0.5, Color32::from_black_alpha(90));
-
-    // Destaque de rota fixada ou seleção
     if pinned_route {
-        painter.circle_stroke(center, r + 5.5, Stroke::new(2.5, Color32::from_rgb(56, 232, 245)));
+        painter.circle_stroke(center, s + 7.0, Stroke::new(2.5, Color32::from_rgb(8, 145, 178)));
     }
     if selected {
-        painter.circle_stroke(center, r + 3.0, Stroke::new(2.5, Color32::WHITE));
+        painter.circle_stroke(center, s + 4.5, Stroke::new(2.5, Color32::WHITE));
     }
-
-    // Ponta do balão (opcional)
     if balloon {
-        let tri = vec![
-            tip,
-            center + vec2(r * 0.55, r * 0.55),
-            center + vec2(-r * 0.55, r * 0.55),
-        ];
-        painter.add(egui::Shape::convex_polygon(tri, fill, Stroke::new(1.5, Color32::WHITE)));
+        // Haste fina até o ponto, no lugar do balão cheio.
+        painter.line_segment([center + vec2(0.0, s * 0.7), tip], Stroke::new(2.0, Color32::from_white_alpha(220)));
+        painter.circle_filled(tip, 2.6, base);
     }
 
-    // Círculo principal + borda branca limpa
-    let border = if found { Color32::from_white_alpha(145) } else { Color32::WHITE };
-    painter.circle(center, r, fill, Stroke::new(2.6, border));
+    let color = if found { base.gamma_multiply(0.42) } else { base };
+    draw_loose(painter, center, s, key, color, found);
 
-    // Símbolo vetorial branco no centro
-    let fg = if found { Color32::from_white_alpha(185) } else { Color32::WHITE };
-    draw_glyph(painter, center, r * 0.60, key, fg);
-
-    // Selo verde de "já peguei"
     if found {
-        let badge = center + vec2(r * 0.72, -r * 0.72);
-        painter.circle(badge, 5.5, Color32::from_rgb(34, 197, 94), Stroke::new(1.4, Color32::WHITE));
-        let s = 2.6;
-        painter.line_segment([badge + vec2(-s, 0.2), badge + vec2(-0.4, s * 0.8)], Stroke::new(1.6, Color32::WHITE));
-        painter.line_segment([badge + vec2(-0.4, s * 0.8), badge + vec2(s, -s * 0.7)], Stroke::new(1.6, Color32::WHITE));
+        let badge = center + vec2(s * 0.78, -s * 0.78);
+        painter.circle(badge, 6.0, Color32::from_rgb(22, 163, 74), Stroke::new(1.6, Color32::WHITE));
+        let t = 2.8;
+        painter.line_segment([badge + vec2(-t, 0.2), badge + vec2(-0.4, t * 0.8)], Stroke::new(1.8, Color32::WHITE));
+        painter.line_segment([badge + vec2(-0.4, t * 0.8), badge + vec2(t, -t * 0.7)], Stroke::new(1.8, Color32::WHITE));
     }
 
     center
 }
 
-/// Bolha de cluster (Mixed fase 3): um círculo só, cheio na cor da categoria,
-/// borda branca grossa e sombra, glifo sobre a contagem — nunca pinos sobrepostos.
+/// Bolha de cluster: círculo escuro com anel na cor do item, glifo branco
+/// sobre a contagem — nunca pinos sobrepostos.
 pub fn draw_cluster(painter: &Painter, at: Pos2, count: usize, key: &str, fallback_rgb: [u8; 3], all_taken: bool) {
     let accent = kind_color(key, fallback_rgb);
-    let fill = if all_taken { accent.gamma_multiply(0.4) } else { accent };
     let r = (17.0 + (count as f32).log2() * 2.4).clamp(19.0, 27.0) * if all_taken { 0.8 } else { 1.0 };
     painter.circle_filled(at + vec2(0.0, 3.0), r + 0.5, Color32::from_black_alpha(90));
-    let border = if all_taken { Color32::from_white_alpha(150) } else { Color32::WHITE };
-    painter.circle(at, r, fill, Stroke::new(2.8, border));
-    let fg = if all_taken { Color32::from_white_alpha(190) } else { Color32::WHITE };
+    let ring = if all_taken { accent.gamma_multiply(0.45) } else { accent };
+    painter.circle(at, r, Color32::from_rgba_unmultiplied(16, 24, 40, if all_taken { 190 } else { 235 }), Stroke::new(2.6, ring));
+    let fg = if all_taken { Color32::from_white_alpha(170) } else { Color32::WHITE };
     draw_glyph(painter, at - vec2(0.0, r * 0.34), r * 0.34, key, fg);
     painter.text(
         at + vec2(0.0, r * 0.42),
@@ -113,18 +143,16 @@ pub fn draw_cluster(painter: &Painter, at: Pos2, count: usize, key: &str, fallba
     );
     if all_taken {
         let badge = at + vec2(r * 0.74, -r * 0.74);
-        painter.circle(badge, 6.5, Color32::from_rgb(34, 197, 94), Stroke::new(1.6, Color32::WHITE));
+        painter.circle(badge, 6.5, Color32::from_rgb(22, 163, 74), Stroke::new(1.6, Color32::WHITE));
         painter.text(badge, egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(9.0), Color32::WHITE);
     }
 }
 
-/// Mini ícone circular para a barra lateral do mapa (lista de categorias).
+/// Mini glifo solto para a barra lateral do mapa (lista de categorias).
 pub fn draw_sidebar_dot(painter: &Painter, center: Pos2, key: &str, fallback_rgb: [u8; 3], active: bool) {
     let c = kind_color(key, fallback_rgb);
-    let fill = if active { c } else { c.gamma_multiply(0.24) };
-    let fg = if active { Color32::WHITE } else { Color32::from_white_alpha(115) };
-    painter.circle_filled(center, 9.5, fill);
-    draw_glyph(painter, center, 5.2, key, fg);
+    let color = if active { c } else { c.gamma_multiply(0.35) };
+    draw_loose(painter, center, 8.5, key, color, !active);
 }
 
 /// Medalha vetorial para a tela de Conquistas e para o popup dentro do jogo.
@@ -164,7 +192,12 @@ pub fn draw_medal(painter: &Painter, rect: Rect, icon_key: &str, accent: Color32
 /// desenhado na mesma grade (caixa ~2s, traço único), legível a 18–24 px. Categorias de
 /// crime/lugares ganham formas simples próprias; o restante cai no ponto.
 pub fn draw_glyph(p: &Painter, c: Pos2, s: f32, key: &str, fg: Color32) {
-    let st = Stroke::new((s * 0.24).clamp(1.2, 2.2), fg);
+    draw_glyph_w(p, c, s, key, fg, (s * 0.24).clamp(1.2, 2.2));
+}
+
+/// Mesmo glifo com peso de traço explícito (halo/sombra desenham mais grosso).
+fn draw_glyph_w(p: &Painter, c: Pos2, s: f32, key: &str, fg: Color32, weight: f32) {
+    let st = Stroke::new(weight, fg);
     let line = |a: (f32, f32), b: (f32, f32)| p.line_segment([c + vec2(a.0 * s, a.1 * s), c + vec2(b.0 * s, b.1 * s)], st);
     let rect = |w: f32, h: f32, dy: f32| p.rect_stroke(Rect::from_center_size(c + vec2(0.0, dy * s), vec2(w * s, h * s)), 1.5, st, egui::StrokeKind::Inside);
     let circ = |dx: f32, dy: f32, r: f32| p.circle_stroke(c + vec2(dx * s, dy * s), r * s, st);
@@ -172,17 +205,17 @@ pub fn draw_glyph(p: &Painter, c: Pos2, s: f32, key: &str, fg: Color32) {
     let poly = |pts: &[(f32, f32)]| p.add(egui::Shape::closed_line(pts.iter().map(|q| c + vec2(q.0 * s, q.1 * s)).collect(), st));
     match key {
         "card" => {
-            rect(1.45, 1.9, 0.0);
-            dot(0.0, 0.0, 0.25);
+            // Carta com estrela, como no mockup
+            rect(1.35, 1.85, 0.0);
+            poly(&[(0.0, -0.55), (0.16, -0.18), (0.55, -0.15), (0.26, 0.12), (0.36, 0.5), (0.0, 0.28), (-0.36, 0.5), (-0.26, 0.12), (-0.55, -0.15), (-0.16, -0.18)]);
         }
         "magazine" => {
-            line((0.0, -0.6), (0.0, 0.7));
-            line((-1.0, -0.5), (0.0, -0.3));
-            line((1.0, -0.5), (0.0, -0.3));
-            line((-1.0, 0.6), (0.0, 0.7));
-            line((1.0, 0.6), (0.0, 0.7));
-            line((-1.0, -0.5), (-1.0, 0.6));
-            line((1.0, -0.5), (1.0, 0.6));
+            // Revista: lombada e linhas de texto
+            rect(1.45, 1.85, 0.0);
+            line((-0.42, -0.92), (-0.42, 0.92));
+            line((-0.12, -0.45), (0.45, -0.45));
+            line((-0.12, 0.0), (0.45, 0.0));
+            line((-0.12, 0.45), (0.3, 0.45));
         }
         "bookswap" => {
             // Dois livros / setas de troca
@@ -200,13 +233,9 @@ pub fn draw_glyph(p: &Painter, c: Pos2, s: f32, key: &str, fg: Color32) {
             line((0.0, 0.0), (0.35, 0.0));
         }
         "doubloon" => {
-            // Moeda com estrela
+            // Moeda: dois anéis
             circ(0.0, 0.0, 0.85);
-            dot(0.0, 0.0, 0.22);
-            line((0.0, -0.55), (0.0, -0.3));
-            line((0.0, 0.3), (0.0, 0.55));
-            line((-0.55, 0.0), (-0.3, 0.0));
-            line((0.3, 0.0), (0.55, 0.0));
+            circ(0.0, 0.0, 0.42);
         }
         "kenton" => {
             // Alvo concêntrico
@@ -229,10 +258,11 @@ pub fn draw_glyph(p: &Painter, c: Pos2, s: f32, key: &str, fg: Color32) {
             dot(0.0, 0.35, 0.15);
         }
         "package" => {
-            // Pacote com fita cruzada
-            rect(1.6, 1.6, 0.0);
-            line((0.0, -0.8), (0.0, 0.8));
-            line((-0.8, 0.0), (0.8, 0.0));
+            // Caixa em cubo com fita
+            poly(&[(-0.85, -0.35), (0.0, -0.85), (0.85, -0.35), (0.85, 0.5), (0.0, 0.95), (-0.85, 0.5)]);
+            line((-0.85, -0.35), (0.0, 0.12));
+            line((0.85, -0.35), (0.0, 0.12));
+            line((0.0, 0.12), (0.0, 0.95));
         }
         "loot" => {
             // Caixa com faixa vertical e fecho
@@ -291,12 +321,15 @@ pub fn draw_glyph(p: &Painter, c: Pos2, s: f32, key: &str, fg: Color32) {
             dot(0.55, -0.35, 0.08);
         }
         "vehicle" => {
-            rect(1.8, 0.75, 0.15);
-            line((-0.55, -0.22), (-0.3, -0.65));
-            line((-0.3, -0.65), (0.45, -0.65));
-            line((0.45, -0.65), (0.7, -0.22));
-            dot(-0.5, 0.65, 0.22);
-            dot(0.5, 0.65, 0.22);
+            // Carro de frente
+            line((-0.85, 0.35), (-0.62, -0.45));
+            line((-0.62, -0.45), (0.62, -0.45));
+            line((0.62, -0.45), (0.85, 0.35));
+            line((-0.95, 0.35), (0.95, 0.35));
+            line((-0.95, 0.35), (-0.95, 0.75));
+            line((0.95, 0.35), (0.95, 0.75));
+            circ(-0.58, 0.72, 0.2);
+            circ(0.58, 0.72, 0.2);
         }
         "meteorite" => {
             // Rocha irregular + rastro
@@ -305,10 +338,13 @@ pub fn draw_glyph(p: &Painter, c: Pos2, s: f32, key: &str, fg: Color32) {
             line((-0.7, -0.35), (-1.0, -0.45));
         }
         "flamingo" => {
-            dot(0.25, -0.55, 0.26);
-            line((0.1, -0.4), (-0.25, 0.15));
-            line((-0.25, 0.15), (0.35, 0.25));
-            line((0.0, 0.25), (0.0, 0.9));
+            // Pescoço em S, bico e perna
+            line((-0.45, 0.95), (-0.45, 0.1));
+            line((-0.45, 0.1), (0.05, -0.25));
+            line((0.05, -0.25), (0.55, -0.8));
+            line((0.55, -0.8), (0.95, -0.62));
+            line((0.95, -0.62), (0.62, -0.42));
+            line((-0.45, 0.95), (0.35, 0.95));
         }
         "meditation" => {
             // Figura sentada
@@ -319,32 +355,24 @@ pub fn draw_glyph(p: &Painter, c: Pos2, s: f32, key: &str, fg: Color32) {
             line((-0.75, 0.75), (0.75, 0.75));
         }
         "hoop" => {
-            // Aro + tabela
-            line((-0.7, -0.85), (0.7, -0.85));
-            line((-0.7, -0.85), (-0.7, -0.35));
-            line((0.7, -0.85), (0.7, -0.35));
-            circ(0.0, 0.05, 0.42);
-            line((-0.3, 0.4), (-0.18, 0.85));
-            line((0.3, 0.4), (0.18, 0.85));
+            // Aro: dois anéis
+            circ(0.0, 0.0, 0.85);
+            circ(0.0, 0.0, 0.34);
         }
         "stunt" => {
-            // Rampa + seta
-            line((-0.95, 0.8), (0.45, 0.8));
-            line((0.45, 0.8), (0.45, -0.1));
-            line((-0.95, 0.8), (0.45, -0.1));
-            line((0.45, -0.55), (0.9, -0.85));
-            line((0.55, -0.85), (0.9, -0.85));
-            line((0.9, -0.5), (0.9, -0.85));
+            // Rampa
+            poly(&[(-0.95, 0.85), (0.9, -0.35), (0.9, 0.85)]);
+            line((-0.35, 0.85), (0.55, 0.12));
         }
         "bridge" => {
-            // Arco de ponte
-            line((-0.95, 0.35), (0.95, 0.35));
-            line((-0.95, 0.35), (-0.5, -0.45));
-            line((-0.5, -0.45), (0.5, -0.45));
-            line((0.5, -0.45), (0.95, 0.35));
-            line((-0.5, -0.45), (-0.5, 0.35));
-            line((0.5, -0.45), (0.5, 0.35));
-            line((0.0, -0.45), (0.0, 0.35));
+            // Arco com pilares
+            line((-0.95, 0.45), (-0.55, -0.35));
+            line((-0.55, -0.35), (0.55, -0.35));
+            line((0.55, -0.35), (0.95, 0.45));
+            line((-0.95, 0.85), (0.95, 0.85));
+            line((-0.55, -0.2), (-0.55, 0.85));
+            line((0.0, -0.35), (0.0, 0.85));
+            line((0.55, -0.2), (0.55, 0.85));
         }
         "knife" => {
             // Faca diagonal

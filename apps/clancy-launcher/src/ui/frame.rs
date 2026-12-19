@@ -68,7 +68,7 @@ impl App {
         // Measure every label, then share what is left of the bar between the pills.
         let font = FontId::new(pt(12.0), eframe::egui::FontFamily::Name("semibold".into()));
         let labels: Vec<f32> = PAGES.iter().map(|p| ui.fonts_mut(|f| f.layout_no_wrap(self.t(p.1).to_owned(), font.clone(), c::TEXT).size().x)).collect();
-        let version = format!("v{} · Mixed", self.root.version);
+        let version = format!("v{} · Mixed", self.root.mixed_version);
         let version_w = ui.fonts_mut(|f| f.layout_no_wrap(version.clone(), small(), c::SUB).size().x) + 28.0;
         let left = rect.left() + 248.0;
         let room = (rect.right() - version_w - left - 8.0 * (PAGES.len() as f32 - 1.0)).max(0.0);

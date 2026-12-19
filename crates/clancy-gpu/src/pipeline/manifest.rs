@@ -1,17 +1,32 @@
-//! The warm manifest: for each title pipeline made in an earlier run of the
-//! same build, the name of its blob on disk (`super::blobs::name`), so that a
+//! The warm manifest: for each title pipeline made in an earlier run, the
+//! name of its blob on disk (`super::blobs::name`), so that a
 //! start after the first passes over a pipeline made only for its blob
 //! (`super::make`, `Pending::make`) without translating its shaders or
 //! describing its host pipeline (`HostPipeline::new`) to learn that name.
 //!
 //! A blob's name is a hash of the host description, which follows from the
-//! title pipeline's key only for one build of everything between them: the
-//! executable (translator, root signatures, the host's description of the
-//! state), the translation's settings ([`translation_settings`]), the
-//! shader replacements, the driver, the static samplers' places
-//! (`super::samplers`), the host's D3D12 runtime and the environment's
-//! switches. The file holds a hash of all of them ([`Parts`]); a file of
-//! another identity is not read, and the next save writes it anew. A name
+//! title pipeline's key only for one state of everything between them: the
+//! translator's sources, the host's description of the state
+//! ([`DESCRIPTION_EPOCH`]), the translation's settings
+//! ([`translation_settings`]), the shader replacements, the driver, the
+//! static samplers' places (`super::samplers`), the host's D3D12 runtime
+//! and the environment's switches. The file holds a hash of all of them
+//! ([`Parts`]); a file of another identity is not read, and the next save
+//! writes it anew. Mixed: the executable's own hash used to be a part, so
+//! every new build - even one that changed no shader, root signature or
+//! state description - threw the manifest away and described every listed
+//! pipeline again on the first start (minutes of worker time to learn names
+//! that had not changed). With `CLANCY_WARM_MANIFEST_CROSS_BUILD` on (the
+//! default), the parts are the inputs a name actually follows from, so a
+//! build that changes none of them reuses the manifest and only the delta
+//! is described and compiled. A manifest written by an older build (whose
+//! identity held the executable's hash) is inherited once under the same
+//! switch: it sits in the adapter-and-driver folder, every entry is still
+//! checked against its blob on disk, and passing a pipeline over only
+//! skips its blob-only warm-up - a draw that asks for it later makes it by
+//! the normal path and the entry is noted anew, so a stale entry costs at
+//! most one compile at first draw, never a wrong pipeline. `0`/`off`
+//! restores the executable-hash identity exactly. A name
 //! with this run's own sampler places is never kept ([`note`]). A pipeline
 //! passed over by the manifest still has its blob checked on disk
 //! (`super::blobs::on_disk`), so a missing or deleted blob is made as before.
@@ -48,10 +63,36 @@ const RECORD: usize = 32;
 /// [`load`]'s word for a manifest of another identity.
 const STALE: &str = "another build's, replaced at the next save";
 
+/// Mixed: the epoch of the host's pipeline description - root signatures,
+/// the state text a blob's name hashes (`super::blobs::name`), sampler
+/// placement rules. Raise it whenever a change to `HostPipeline::new` or
+/// its inputs would give an unchanged title pipeline another blob name;
+/// the translator's own changes are already keyed by its sources digest.
+/// Forgetting to raise it costs at most a compile at first draw (see the
+/// module doc), never a wrong pipeline.
+const DESCRIPTION_EPOCH: u32 = 1;
+
+/// Mixed: whether the manifest identity keys on the inputs a blob's name
+/// follows from (translator sources, [`DESCRIPTION_EPOCH`], settings,
+/// replacements, driver, samplers, runtime, environment) instead of the
+/// whole executable's hash, so a new build reuses the manifest.
+/// `CLANCY_WARM_MANIFEST_CROSS_BUILD=0`/`off`/`false`/`no` restores the
+/// executable-hash identity; anything else (including unset) is on.
+fn cross_build() -> bool {
+    !matches!(
+        clancy_core::switch::word_in(
+            "CLANCY_WARM_MANIFEST_CROSS_BUILD",
+            std::env::var_os("CLANCY_WARM_MANIFEST_CROSS_BUILD").as_deref(),
+            &WORDS,
+        ),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging and this switch itself.
-const RUNTIME_ONLY: [&str; 106] = [
+const RUNTIME_ONLY: [&str; 107] = [
     "CLANCY_GEOMETRY_WHOLE",
     // Where the ray-tracing counters lie (`crate::rt`): the buffer's memory,
     // not how a pipeline is made.
@@ -92,6 +133,10 @@ const RUNTIME_ONLY: [&str; 106] = [
     "CLANCY_TRACY_WAIT",
     "CLANCY_INPUT_SCRIPT",
     "CLANCY_WARM_MANIFEST",
+    // Whether the manifest identity keys on the description inputs instead
+    // of the executable hash (this module): the switch itself must not
+    // change the identity it selects.
+    "CLANCY_WARM_MANIFEST_CROSS_BUILD",
     // The title's recording-thread count (`apps/clancy` `subrender`): it does
     // not reach a pipeline's description, so a live A/B of it keeps the manifest.
     "CLANCY_SUBRENDER_WORKERS",
@@ -338,9 +383,8 @@ fn state(loaded: &Loaded) -> std::sync::MutexGuard<'_, State> {
     loaded.state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Reads the manifest of this build, if it is on (`make::listed`, before
-/// the listed pipelines are queued; until then every pipeline is made as
-/// without one). Hashes the executable, on the calling thread.
+/// Reads the manifest, if it is on (`make::listed`, before the listed
+/// pipelines are queued; until then every pipeline is made as without one).
 pub(crate) fn load() {
     if MANIFEST.get().is_some() {
         return;
@@ -360,6 +404,14 @@ pub(crate) fn load() {
     let (entries, found) = match std::fs::read(&path) {
         Ok(bytes) => match decode(&bytes, &identity) {
             Some(entries) => (entries, "this build's"),
+            // Mixed: a manifest of another identity under cross-build is
+            // inherited (module doc): its entries name blobs in this
+            // adapter-and-driver folder, each still checked on disk, and a
+            // stale entry costs at most a compile at first draw.
+            None if cross_build() => match decode_any(&bytes) {
+                Some(entries) if !entries.is_empty() => (entries, "inherited from another build"),
+                _ => (Entries::new(), STALE),
+            },
             None => (Entries::new(), STALE),
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => (Entries::new(), "none"),
@@ -375,7 +427,7 @@ pub(crate) fn load() {
     }
     let ms = began.elapsed().as_millis() as u64;
     if count > 0 {
-        tracing::info!(entries = count, ?mode, ms, "pipeline warm manifest: loaded, pipelines with a blob on disk are passed over undescribed");
+        tracing::info!(entries = count, from = found, ?mode, ms, "pipeline warm manifest: loaded, pipelines with a blob on disk are passed over undescribed");
     } else if found == STALE {
         // Every pipeline is then described again (a minute or more): say
         // so where a release build's log shows it.
@@ -506,6 +558,22 @@ fn decode(bytes: &[u8], identity: &[u8; IDENTITY]) -> Option<Entries> {
     Some(entries)
 }
 
+/// The file's entries whatever identity it holds (Mixed: inheriting an
+/// older build's manifest under cross-build); `None` if it is no manifest.
+fn decode_any(bytes: &[u8]) -> Option<Entries> {
+    if bytes.len() < HEADER || &bytes[..MAGIC.len()] != MAGIC {
+        return None;
+    }
+    let mut entries = Entries::new();
+    for record in bytes[HEADER..].chunks_exact(RECORD) {
+        let (key, name) = record.split_at(16);
+        if let (Ok(key), Ok(name)) = (key.try_into(), name.try_into()) {
+            entries.insert(key, name);
+        }
+    }
+    Some(entries)
+}
+
 /// The file of `entries` (in sorted order, so that one content is one file).
 fn encode(identity: &[u8; IDENTITY], mut entries: Vec<([u8; 16], [u8; 16])>) -> Vec<u8> {
     entries.sort_unstable();
@@ -566,11 +634,12 @@ fn to_hex(bytes: &[u8; 16]) -> String {
 struct Parts {
     /// The blobs' folder (adapter, driver and PIX mode, or vkd3d-proton's host).
     dir: Vec<u8>,
-    /// The executable's hash: the translator, the host's description of a
-    /// pipeline and every other compiled part.
-    exe: [u8; 32],
+    /// What of the build a blob's name follows from: with cross-build on,
+    /// the translator's sources digest and [`DESCRIPTION_EPOCH`]; off, the
+    /// executable's hash (the old identity, every compiled part).
+    build_inputs: Vec<u8>,
     /// The translation's settings ([`translation_settings`]); its sources
-    /// are in [`Parts::exe`].
+    /// are in [`Parts::build_inputs`].
     translation: [u8; 32],
     diagnostics: bool,
     /// The shader replacements (`crate::shader_replace::identity`).
@@ -598,7 +667,7 @@ impl Parts {
         };
         part(VERSION);
         part(&self.dir);
-        part(&self.exe);
+        part(&self.build_inputs);
         part(&self.translation);
         part(&[u8::from(self.diagnostics)]);
         part(&self.replacements);
@@ -619,19 +688,26 @@ impl Parts {
     }
 }
 
-/// This run's identity, `None` (no manifest) if the executable cannot be read.
+/// This run's identity, `None` (no manifest) if the executable cannot be
+/// read with cross-build off.
 fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
-    let exe = match exe_hash() {
-        Ok(exe) => exe,
-        Err(e) => {
-            tracing::warn!(error = %e, "pipeline warm manifest: off, the executable cannot be read");
-            return None;
+    let build_inputs = if cross_build() {
+        let mut inputs = clancy_shader::emit::key::sources_digest().as_bytes().to_vec();
+        inputs.extend_from_slice(&DESCRIPTION_EPOCH.to_le_bytes());
+        inputs
+    } else {
+        match exe_hash() {
+            Ok(exe) => exe.to_vec(),
+            Err(e) => {
+                tracing::warn!(error = %e, "pipeline warm manifest: off, the executable cannot be read");
+                return None;
+            }
         }
     };
     let host = crate::host::host();
     let parts = Parts {
         dir: dir.as_os_str().as_encoded_bytes().to_vec(),
-        exe,
+        build_inputs,
         translation: translation_settings(),
         diagnostics: cfg!(feature = "diagnostics"),
         replacements: crate::shader_replace::identity(),
@@ -787,7 +863,7 @@ mod tests {
     fn parts() -> Parts {
         Parts {
             dir: b"C:/cache/pipelines/blobs-windows-v1-x".to_vec(),
-            exe: [1; 32],
+            build_inputs: vec![1; 32],
             translation: [2; 32],
             diagnostics: false,
             replacements: [3; 32],
@@ -808,12 +884,43 @@ mod tests {
         assert_eq!(translation_settings_for(0b101), translation_settings_for(0b101));
     }
 
+    /// Mixed: under cross-build the identity holds the translator's
+    /// sources and the description epoch, not the executable, so a build
+    /// that changes neither reuses the manifest; a translator edit or an
+    /// epoch raise starts a new one. An older build's file is inherited
+    /// whole by `decode_any`, and a non-manifest is not.
+    #[test]
+    fn cross_build_identity_keys_on_inputs_not_the_executable() {
+        let mut a = parts();
+        a.build_inputs = b"sources-digest-a".to_vec();
+        a.build_inputs.extend_from_slice(&DESCRIPTION_EPOCH.to_le_bytes());
+        let mut same_inputs = a.clone();
+        // Another executable, same inputs: same identity.
+        assert_eq!(a.identity(), same_inputs.identity());
+        let mut translator_edit = a.clone();
+        translator_edit.build_inputs = b"sources-digest-b".to_vec();
+        translator_edit.build_inputs.extend_from_slice(&DESCRIPTION_EPOCH.to_le_bytes());
+        assert_ne!(a.identity(), translator_edit.identity());
+        let mut epoch_raise = a.clone();
+        epoch_raise.build_inputs = b"sources-digest-a".to_vec();
+        epoch_raise.build_inputs.extend_from_slice(&(DESCRIPTION_EPOCH + 1).to_le_bytes());
+        assert_ne!(a.identity(), epoch_raise.identity());
+        // Inheritance: another identity's entries read whole, torn tail out.
+        let bytes = encode(&[9u8; IDENTITY], vec![(name(1), name(2)), (name(3), name(4))]);
+        assert_eq!(decode(&bytes, &a.identity()), None);
+        let inherited = decode_any(&bytes).expect("a manifest of another identity");
+        assert_eq!(inherited.len(), 2);
+        assert_eq!(inherited.get(&name(1)), Some(&name(2)));
+        assert_eq!(decode_any(b"not a manifest at all, long enough to pass"), None);
+        assert_eq!(decode_any(&bytes[..HEADER - 1]), None);
+    }
+
     #[test]
     fn every_part_changes_the_identity() {
         type Flip = fn(&mut Parts);
         let flips: [(&str, Flip); 15] = [
             ("dir", |p| p.dir.push(b'2')),
-            ("exe", |p| p.exe[31] ^= 1),
+            ("build inputs", |p| p.build_inputs[31] ^= 1),
             ("translation settings", |p| p.translation[0] ^= 1),
             ("diagnostics", |p| p.diagnostics = true),
             ("replacements", |p| p.replacements[5] ^= 1),

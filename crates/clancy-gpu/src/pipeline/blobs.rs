@@ -1271,6 +1271,8 @@ fn say(at: &str) {
         at,
         loaded_with_blob = loaded,
         made_without = made,
+        passed_over = PASSED_OVER.load(Relaxed),
+        manifest_skipped = super::manifest::SKIPPED.load(Relaxed),
         no_entry = COUNTS.absent.load(Relaxed),
         damaged = COUNTS.damaged.load(Relaxed),
         refused = %refused,

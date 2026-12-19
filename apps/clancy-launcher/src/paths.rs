@@ -59,6 +59,10 @@ pub struct Root {
     /// A release folder (`bin\clancy.exe` beside the launcher): updates are offered.
     pub packaged: bool,
     pub version: String,
+    /// Mixed's own version (`MIXED_VERSION`, e.g. `1.9.3-mixed.1`): shown, never ordered.
+    /// `VERSION` stays Clancy's number because `update::order_of` only reads `x.y.z` and
+    /// `-test.N`; a `-mixed.N` suffix there would read as no version at all.
+    pub mixed_version: String,
 }
 
 impl Root {
@@ -94,7 +98,13 @@ impl Root {
             .and_then(|t| t.lines().next().map(|l| l.trim().to_owned()))
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "0.0.0".to_owned());
-        Root { dir: dir.to_path_buf(), layer, packaged, version }
+        let mixed_version = [dir.join("MIXED_VERSION"), dir.join("..").join("..").join("MIXED_VERSION"), dir.join("..").join("MIXED_VERSION")]
+            .iter()
+            .find_map(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| t.lines().next().map(|l| l.trim().to_owned()))
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| version.clone());
+        Root { dir: dir.to_path_buf(), layer, packaged, version, mixed_version }
     }
 
     pub fn ini(&self) -> PathBuf {

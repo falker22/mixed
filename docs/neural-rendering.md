@@ -81,6 +81,19 @@ mochizuki, saída em `nr\dlssnr-amd` (gera `dlssnr.bin` e, da 310.9.16,
 como asset de release, o download pinado por SHA-256 entra reusando o
 padrão de `deps.rs`.
 
+**Importar a DLL do usuário** (botão na seção NR): copia a
+`nvngx_dlssnr.dll` do próprio PC para `nr\import\` depois de conferir
+nome, PE 64-bit e versão do arquivo (310.8.x ou 310.9.x, lida do
+`VS_FIXEDFILEINFO`); outra versão é recusada em palavras, e uma DLL
+solta ao lado do launcher é importada pelo Preparar nas mesmas
+condições. **A Mixed não extrai o modelo, declarado**: o formato do
+contêiner dos pesos dentro da DLL não é documentado para nós, e um
+extrator inventado arriscaria um modelo errado/corrompido. A extração
+continua da ferramenta oficial (`dlssnr_extract_model.exe`), rodada
+pelo usuário com entrada `nr\import\nvngx_dlssnr.dll` e saída
+`nr\dlssnr-amd` (passos no `nr\README-NR.txt`); a cópia importada fica
+só no PC do usuário — nunca baixada, enviada nem redistribuída.
+
 ## Como testar
 
 1. Montar o pacote acima, ligar o interruptor no launcher (escala 75).

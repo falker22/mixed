@@ -34,3 +34,11 @@ pause-menu integration, save writing and startup are its setup's, unproven
 here. Do not point its setup at the Mixed folder expecting support; if it is
 ever tested, it is on a copy of the saves, with native mods enabled, and the
 result recorded here before any claim.
+
+The Mods page detects Homestead where it already is (`mods::homestead`,
+read-only): a Homestead mod file (`.asi`/`.dll`, on or `.off`) in the mods
+folders gets the same switch as any mod, with the saves backed up before
+it is turned on (no backup, it stays off); a lone `Homestead.exe` in the
+launcher folder, `bin` or the mods folders is reported with a declared
+state and no switch — Mixed never runs the setup, never downloads or
+installs Homestead, and offers a save-backup button either way.

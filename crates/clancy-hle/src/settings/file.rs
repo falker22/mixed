@@ -234,6 +234,7 @@ fn start_reason_key(why: &str) -> Option<&'static str> {
             "setting.start_reason.title_denoisers"
         }
         "the experimental HUD frame reset is unavailable" => "setting.start_reason.hud_reset",
+        "the sun shadow maps are sized once, at start" => "setting.start_reason.sun_shadows",
         _ => return None,
     };
     Some(key)

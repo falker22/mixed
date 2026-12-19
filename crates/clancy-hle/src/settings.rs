@@ -374,7 +374,7 @@ fn env_with(
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
         // One of the option's own values, by its text.
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) | Target::Crowd | Target::Traffic => {
+        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::SunShadows | Target::Fov(_) | Target::Crowd | Target::Traffic => {
             s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value)
         }
         // Also the switch's old numbers, which the documented variable
@@ -492,6 +492,11 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NeuralRenderingScale => {
             clancy_gpu::nr::set_scale(value.map_or(75, |v| v as u32))
         }
+        // Mixed: the sun shadow maps are sized by the engine from
+        // MIXED_SUN_SHADOWS once, at start; a menu change only keeps
+        // the choice in the file for the next start (When::Start), so
+        // nothing is given to the layer here.
+        Target::SunShadows => {}
         Target::TitleDenoisers => {
             TITLE_DENOISERS.store(value.map_or(0, |v| (v as u32).min(3)), Ordering::Relaxed);
         }
@@ -536,6 +541,14 @@ fn ours(target: Target, value: Option<f64>) {
 }
 
 fn display_choice(target: Target, text: &str) -> String {
+    // Mixed: the sun shadows' sizes are part of their names.
+    if target == Target::SunShadows {
+        return match text {
+            "mixed" => "Mixed 4096".to_owned(),
+            "ultra" => "Ultra 8192".to_owned(),
+            _ => clancy_core::i18n::text("menu.choice.native").to_owned(),
+        };
+    }
     if target == Target::Language {
         return clancy_core::i18n::language_name(text).unwrap_or(text).to_owned();
     }
@@ -723,6 +736,7 @@ fn ours_status_of(target: Target) -> String {
         Target::WeatherFix => crate::weather::status(),
         Target::RainFix => crate::rain::status(),
         Target::Language
+        | Target::SunShadows
         | Target::TitleDenoisers
         | Target::FirstPerson
         | Target::Vignette
@@ -986,6 +1000,27 @@ fn seed_neural_rendering(o: &mut Opt) {
 /// the variable the file's values stand (a XeSS choice made in F10 in a
 /// run without its swap chain is picked up by the launcher at the next
 /// Play, which sets the variable).
+/// Mixed: the sun shadows' starting state is the launcher's
+/// (`MIXED_SUN_SHADOWS`, handed over at Play, always set by the
+/// launcher; mirrored to `CLANCY_SUN_SHADOWS` at startup), so it seeds
+/// the menu row over whatever a past menu change wrote to the file;
+/// the menu then keeps a change in the file for the next start, which
+/// the launcher takes back into its Advanced picker. Without the
+/// variable (the exe run directly) the file's value stands.
+fn seed_sun_shadows(o: &mut Opt) {
+    if o.def.target != Target::SunShadows {
+        return;
+    }
+    if let Some(i) = std::env::var("CLANCY_SUN_SHADOWS").ok().and_then(|v| match v.trim() {
+        "native" | "off" => Some(0),
+        "mixed" | "4096" => Some(1),
+        "ultra" | "8192" => Some(2),
+        _ => None,
+    }) {
+        o.wanted = Some(i);
+    }
+}
+
 fn seed_xess(o: &mut Opt) {
     let Some(factor) = std::env::var("CLANCY_XESS_FG")
         .ok()
@@ -1085,6 +1120,7 @@ pub fn load(path: PathBuf) {
     }
     for o in &mut opts {
         seed_neural_rendering(o);
+        seed_sun_shadows(o);
         seed_xess(o);
         o.running = o.wanted;
         if o.def.target != Target::Language || o.written().is_some() {
@@ -1238,11 +1274,18 @@ fn lod_say(said: &AtomicU8) -> bool {
 /// the next frame; from a thread's loop when that condition is not watched
 /// (no hook of it in this build).
 pub fn lod_scale_once() {
-    let want = LOD_WANT.load(Ordering::Relaxed);
+    let mut want = LOD_WANT.load(Ordering::Relaxed);
+    // Mixed: quality by situation (`clancy_gpu::situation`, off by
+    // default) eases the asked value (the title's own 1.0 when nothing is
+    // asked) while the player moves fast and the frames are slow.
+    if clancy_gpu::situation::on() {
+        let base = if want == 0 { 1.0 } else { f32::from_bits(want) };
+        want = (base * clancy_gpu::situation::factor()).to_bits();
+    }
     let Some(was) = lod_hold(want, LOD_SCALE_AT.load(Ordering::Relaxed)) else {
         return;
     };
-    if lod_say(&LOD_SAID) {
+    if !clancy_gpu::situation::on() && lod_say(&LOD_SAID) {
         tracing::info!(
             "settings: object detail distance put back to {} (the title's LOD start-up stored {})",
             f32::from_bits(want),
@@ -1390,6 +1433,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::DlssRr
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::SunShadows
             | Target::TitleDenoisers
             | Target::Sharpening
             | Target::HudPlacement
@@ -1459,6 +1503,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::DlssRr
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::SunShadows
             | Target::TitleDenoisers
             | Target::Sharpening
             | Target::HudPlacement
@@ -1490,12 +1535,29 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
 
 /// At the entry of `frame_settings_mgr_apply(manager, block, flag)`: our
 /// values into `block`, which the title is about to make current; the
-/// title's own values read from it first where ours are not in it.
+/// title's own values read from it first where ours are not in it. Every
+/// block the title makes current goes through here (the boot, pending
+/// and restart-pending ones alike), so the sun shadows' mapping of the
+/// block (`crate::sun_shadows::applying_settings_block`) runs last,
+/// after the menu's own values are in.
 ///
 /// # Safety
 /// `block` must be the title's settings block, [`BLOCK_SIZE`] bytes,
 /// writable, and not read by another thread meanwhile.
 pub unsafe fn applying(block: *mut u8) {
+    // SAFETY: the caller's block.
+    unsafe { applying_ours(block) };
+    // Mixed: last, so nothing of ours or the menu's un-forces the
+    // directional quality and long shadows a sun shadow preset needs.
+    // SAFETY: the caller's block.
+    unsafe { crate::sun_shadows::applying_settings_block(block) };
+}
+
+/// [`applying`]'s own values, before the sun shadows' mapping.
+///
+/// # Safety
+/// As [`applying`].
+unsafe fn applying_ours(block: *mut u8) {
     let mut guard = state();
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;

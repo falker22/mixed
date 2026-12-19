@@ -1819,6 +1819,8 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     // SAFETY: a file object we created; `QueuedRequest` holds a reference on
     // it until the request finishes.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
+    // Mixed: where the player was when this was streamed (`prefetch`, off by default).
+    crate::prefetch::note(state.path.as_deref(), request.offset, request.source_size);
     let again = state.opened_again();
     let reader = if again.is_some() { None } else { state.reader() };
     let file = again.as_deref().or(reader.as_ref()).unwrap_or(&state.file);

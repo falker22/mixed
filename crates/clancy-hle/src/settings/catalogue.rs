@@ -162,7 +162,7 @@ pub fn text() -> String {
     }
     for (n, tab) in UNTESTED_TABS.iter().enumerate() {
         let mut rows = Vec::new();
-        for title in UNTESTED_SECTIONS[n] {
+        for &title in UNTESTED_SECTIONS[n] {
             let mut section = Vec::new();
             for def in SETTINGS.iter().filter(|s| s.page == Page::Untested && untested_tab(s.key) == n && untested_section(s.key) == title) {
                 setting(&mut section, def);

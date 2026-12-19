@@ -95,6 +95,11 @@ pub struct Map {
     pub night_map: bool,
     /// Side panel folded away.
     pub panel_hidden: bool,
+    /// The guide map (build 27) was shown once: before that, a saved
+    /// night map / folded panel from older builds must not hide the new
+    /// map (Fernando, build 26: "o mapa novo não entrou"); after it, the
+    /// person's own night/panel choices stick again.
+    pub guide_map: bool,
 }
 
 /// The kinds shown at first: the collectibles, without the hundreds of random loot boxes and
@@ -223,7 +228,7 @@ pub fn load() -> Map {
         hidden: read("filtros.txt").lines().map(str::trim).filter(|l| {
             !l.is_empty()
                 && !l.starts_with("edicao=")
-                && !matches!(*l, "so-confirmados" | "filtros-iniciais" | "filtro=colecionaveis" | "icones=baloes" | "icones2=baloes" | "aviso-fora=nao" | "esconder-pegos" | "mapa=noite" | "painel=escondido" | "icones=atlas" | "icones2=atlas")
+                && !matches!(*l, "so-confirmados" | "filtros-iniciais" | "filtro=colecionaveis" | "icones=baloes" | "icones2=baloes" | "aviso-fora=nao" | "esconder-pegos" | "mapa=noite" | "painel=escondido" | "mapa=guia27" | "icones=atlas" | "icones2=atlas")
         }).map(str::to_owned).collect(),
         // Mixed (2026-12-18): os modos atlas/balão foram REMOVIDOS — o pino é
         // sempre o glifo solto. As chaves icones=/icones2= antigas no
@@ -231,8 +236,15 @@ pub fn load() -> Map {
         // próximo save; nenhum estado salvo volta a desenhar disco.
         no_popup: read("filtros.txt").lines().any(|l| l.trim() == "aviso-fora=nao"),
         hide_taken: read("filtros.txt").lines().any(|l| l.trim() == "esconder-pegos"),
-        night_map: read("filtros.txt").lines().any(|l| l.trim() == "mapa=noite"),
-        panel_hidden: read("filtros.txt").lines().any(|l| l.trim() == "painel=escondido"),
+        // Build 27 migration: until the guide map has been shown once
+        // ("mapa=guia27" saved), an old saved night map or folded panel
+        // does not apply — the new map opens in day colours with its
+        // layers panel visible, whatever older builds saved.
+        guide_map: read("filtros.txt").lines().any(|l| l.trim() == "mapa=guia27"),
+        night_map: read("filtros.txt").lines().any(|l| l.trim() == "mapa=guia27")
+            && read("filtros.txt").lines().any(|l| l.trim() == "mapa=noite"),
+        panel_hidden: read("filtros.txt").lines().any(|l| l.trim() == "mapa=guia27")
+            && read("filtros.txt").lines().any(|l| l.trim() == "painel=escondido"),
         defaults_set: read("filtros.txt").lines().any(|l| l.trim() == "filtros-iniciais"),
         clean_filter: read("filtros.txt").lines().any(|l| l.trim() == "filtro=colecionaveis"),
         wrong: read("nao-estava.txt").lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect(),
@@ -274,6 +286,9 @@ pub fn save(map: &Map) -> Result<()> {
     if map.panel_hidden {
         filters.push("painel=escondido");
     }
+    // Any save from build 27 on proves the guide map was shown; the
+    // night/panel choices above are the person's own from here.
+    filters.push("mapa=guia27");
     if map.defaults_set {
         filters.push("filtros-iniciais");
     }

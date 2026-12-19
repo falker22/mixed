@@ -95,16 +95,22 @@ use Prim::{Circle as C, CutCircle as CC, CutLine as CL, CutPoly as CP, CutRect a
 /// em branco. Nenhum asset de fora; nenhum disco atrás do item.
 fn prims(key: &str) -> Vec<Prim> {
     match key {
-        // Carta = envelope de verdade (pedido do Fernando, 2026-12-19): corpo
-        // retangular com a aba em V recortada dos cantos de cima até o meio e
-        // as dobras de baixo — lê "cartinha" de longe e não confunde mais com
-        // o contêiner, que era o mesmo retângulo com faixa.
+        // Carta colecionável = carta TCG em pé (correção do Fernando,
+        // 2026-12-19: no jogo são cartas estilo TCG, não envelope): moldura
+        // recortada, janela de arte com estrela, faixa de nome e linhas de
+        // texto — lê "carta de jogo" de longe, sem círculo atrás.
         "card" => vec![
-            R(0.0, 0.0, 1.92, 1.36),
-            CL((-0.96, -0.68), (0.0, 0.12), 0.15),
-            CL((0.96, -0.68), (0.0, 0.12), 0.15),
-            CL((-0.96, 0.68), (-0.34, 0.18), 0.1),
-            CL((0.96, 0.68), (0.34, 0.18), 0.1),
+            R(0.0, 0.0, 1.36, 1.92),
+            CR(0.0, 0.0, 1.08, 1.64),
+            // Janela de arte preenchida de novo na cor do item (Ink: os
+            // recortes são pintados depois dos sólidos).
+            IP(&[(-0.46, -0.73), (0.46, -0.73), (0.46, 0.05), (-0.46, 0.05)]),
+            // Estrela recortada na arte.
+            CP(&[(0.0, -0.62), (0.1, -0.42), (0.3, -0.42), (0.15, -0.3), (0.2, -0.1), (0.0, -0.2), (-0.2, -0.1), (-0.15, -0.3), (-0.3, -0.42), (-0.1, -0.42)]),
+            // Faixa do nome e linhas de texto da carta.
+            IP(&[(-0.46, 0.14), (0.46, 0.14), (0.46, 0.3), (-0.46, 0.3)]),
+            IP(&[(-0.46, 0.42), (0.22, 0.42), (0.22, 0.54), (-0.46, 0.54)]),
+            IP(&[(-0.46, 0.62), (0.06, 0.62), (0.06, 0.74), (-0.46, 0.74)]),
         ],
         "magazine" => vec![
             R(0.0, 0.0, 1.4, 1.85),

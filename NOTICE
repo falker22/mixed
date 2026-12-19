@@ -245,7 +245,7 @@ above.
 Neural Rendering (optional, off by default) talks to the public
 lmxxf/Mochizuki C ABI (LmxxfNrGetApi, ABI 1) of the open DLSSNR-AMD
 runtimes: mochizuki0323/DLSSNR-AMD (MIT) and lmxxf's port (MIT), as
-hosted by OpenNR (GPL-3.0). The backend DLL and the neural model are
+hosted by OpenNR (host GPL-3.0, installer MIT). The backend DLL and the neural model are
 not in this repository and are never downloaded by Mixed: there is no
 trustworthy direct download for the package (mochizuki's official
 releases ship the add-on routes, not the public-ABI DLL; lmxxf
@@ -254,9 +254,19 @@ OpenNR Installer sets the DLL and shaders up from a mutable dataset
 that also carries weights). The launcher's preparer only builds the
 optional nr folder, reports each piece, and guides the player to the
 official sources (mochizuki0323/DLSSNR-AMD releases, MIT; OpenNR
-Installer, GPL-3.0; lmxxf's port, MIT); the player copies the backend
+Installer, MIT, its host GPL-3.0; lmxxf's port, MIT); the player copies the backend
 DLL and shaders in and extracts the model from their own NVIDIA DLL.
 The proprietary Daniel runtime is not used.
+
+Homestead (optional mod, off by default) is by seven (copyright svnvs),
+https://git.gtahub.st/seven/homestead. It is not in this repository and is
+never bundled or mirrored by Mixed: its licence allows downloading it from
+the project for one's own play and requires written permission to pass it
+on. When the player turns its switch on, the launcher downloads the
+official release ZIP (0.2.0-rc.20) directly from that project, checks it
+against the release's SHA256SUMS.txt, backs the saves up first, and
+installs homestead.dll and the Homestead folder into the player's mods
+folder.
 
 The launcher's PC-health card and session measurement reimplement
 concepts from Launcher do Rafa (RParagon/Launcher-do-rafa, MIT);

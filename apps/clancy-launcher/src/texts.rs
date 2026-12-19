@@ -67,6 +67,27 @@ impl Lang {
         Lang::ALL.into_iter().find(|l| l.code() == primary)
     }
 
+    /// The launcher's language as it resolves a kept code: the code's
+    /// language, else Windows' display language. One place, so the
+    /// interface and what Play hands the game (`play::language_env`)
+    /// can never resolve "auto" two different ways.
+    pub fn resolved(code: &str) -> Lang {
+        Lang::from_code(code).unwrap_or_else(|| {
+            use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+            // SAFETY: a plain query.
+            Lang::from_windows(unsafe { GetUserDefaultUILanguage() })
+        })
+    }
+
+    /// The tag the game (settings.ini, `MIXED_LANGUAGE`, F10) takes for
+    /// this language: Portuguese is `pt-BR` there, the rest their code.
+    pub fn game_tag(self) -> &'static str {
+        match self {
+            Lang::Pt => "pt-BR",
+            lang => lang.code(),
+        }
+    }
+
     /// The language of Windows' display language (a LANGID), English where there is none.
     pub fn from_windows(id: u16) -> Lang {
         match id & 0x3ff {

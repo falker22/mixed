@@ -436,16 +436,13 @@ impl App {
         } else {
             self.label_of("console", self.s.get("console"))
         };
-        let nr_line = if inputs.nr {
-            format!("{} {}%", self.t("on"), (inputs.nr_scale * 100.0).round())
-        } else {
-            self.t("off").to_owned()
-        };
-        // (name, value, changed from the preset)
+        // (name, value, changed from the preset) — the compact key
+        // items only, VODKA's shape (upscaling, textures, distance);
+        // NR/sun/console live in the categories row below.
         let summary: Vec<(String, String, bool)> = vec![
             (
                 self.t("resolution").to_owned(),
-                format!("{} × {}", inputs.out_w, inputs.out_h),
+                format!("{} \u{d7} {}", inputs.out_w, inputs.out_h),
                 dotted(&["resolution"]),
             ),
             (
@@ -477,17 +474,12 @@ impl App {
                 self.label_of("frame_generation", self.s.get("frame_generation")),
                 dotted(&["frame_generation"]),
             ),
-            ("Neural Rendering".to_owned(), nr_line, dotted(&["mx_nr"])),
-            (
-                self.t("mx_sun_shadows").to_owned(),
-                self.label_of("mx_sun_shadows", self.s.get("mx_sun_shadows")),
-                dotted(&["mx_sun_shadows"]),
-            ),
-            (
-                self.t("console").to_owned(),
-                self.label_of("console", self.s.get("console")),
-                dotted(&["console"]),
-            ),
+        ];
+        let categories: Vec<(String, f64)> = vec![
+            (self.t("vram_cat_base").to_owned(), estimate.base_gb),
+            (self.t("vram_cat_streaming").to_owned(), estimate.streaming_gb),
+            (self.t("vram_cat_drawn").to_owned(), estimate.drawn_gb),
+            (self.t("vram_cat_extras").to_owned(), estimate.extras_gb),
         ];
         let diff_lines: Vec<String> = nearest
             .as_ref()
@@ -533,155 +525,129 @@ impl App {
 
         let mut trim_clicked = false;
         let mut toggle_changes = false;
+        // Compact card (build 27, Fernando's print: the old two-column
+        // card was huge and empty, and the right summary's long FSR /
+        // distance values drew over their names). One column, VODKA's
+        // shape: verdict + range on one line, the bar, the categories
+        // as chips, the key summary as wrapped chips — wrapped chips
+        // cannot overlap, whatever the value's length.
         egui::Frame::new()
             .fill(c::CARD)
             .stroke(Stroke::new(1.0, c::CARD_LINE))
             .corner_radius(CornerRadius::same(14))
-            .inner_margin(18)
+            .inner_margin(14)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let right_w = 300.0_f32.min(ui.available_width() * 0.38);
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width((ui.available_width() - right_w - 24.0).max(280.0));
-                        // The title, its verdict word in the verdict's colour.
-                        let mut job = egui::text::LayoutJob::default();
-                        job.wrap.max_width = ui.available_width();
-                        let format = |color| egui::TextFormat {
-                            font_id: head_font(14.0),
-                            color,
-                            ..Default::default()
-                        };
-                        job.append(&title_before, 0.0, format(c::TEXT));
-                        if !title_word.is_empty() {
-                            job.append(&title_word, 0.0, format(verdict_color));
-                            job.append(&title_after, 0.0, format(c::TEXT));
-                        }
-                        ui.label(job);
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(&range_line)
-                                .font(head_font(18.0))
-                                .color(c::TEXT),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&budget_line).font(desc()).color(c::SUB),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(8.0);
-                        // The range against the budget: solid to its low end,
-                        // lighter to its high end, the budget a white mark.
-                        let (bar, _) = ui
-                            .allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
-                        let p = ui.painter();
-                        p.rect_filled(bar, CornerRadius::same(5), c::FIELD);
-                        let mut light = bar;
-                        light.set_right(bar.left() + bar.width() * fill_to);
-                        p.rect_filled(
-                            light,
-                            CornerRadius::same(5),
-                            verdict_color.gamma_multiply(0.45),
-                        );
-                        let mut solid = bar;
-                        solid.set_right(bar.left() + bar.width() * solid_to);
-                        p.rect_filled(solid, CornerRadius::same(5), verdict_color);
-                        if let Some(at) = limit_at {
-                            let x = bar.left() + bar.width() * at;
-                            p.vline(
-                                x,
-                                bar.top() - 4.0..=bar.bottom() + 4.0,
-                                Stroke::new(2.0, c::WHITE),
-                            );
-                        }
-                        ui.add_space(8.0);
-                        if let Some(note) = &note {
-                            ui.add(
-                                egui::Label::new(RichText::new(note).font(desc()).color(c::TEXT))
-                                    .wrap(),
-                            );
-                        }
-                        ui.add(
-                            egui::Label::new(RichText::new(&anchor).font(desc()).color(c::SUB))
-                                .wrap(),
-                        );
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            let clicked = ui
-                                .add_enabled_ui(can_trim, |ui| {
-                                    button(ui, &trim_label, true, 0.0, 36.0)
-                                })
-                                .inner;
-                            let clicked = match &trim_hover {
-                                Some(hover) if can_trim => clicked.on_hover_text(hover),
-                                _ => clicked,
-                            };
-                            trim_clicked = clicked.clicked();
-                            if let Some(already) = &already {
-                                ui.label(RichText::new(already).font(desc()).color(c::GOOD));
-                            }
-                        });
-                        if let Some(best) = &best_effort {
-                            ui.add_space(6.0);
-                            ui.add(
-                                egui::Label::new(RichText::new(best).font(desc()).color(c::WARN))
-                                    .wrap(),
-                            );
-                        }
-                    });
-                    ui.add_space(24.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(right_w);
-                        ui.label(RichText::new(&summary_title).font(strong()).color(c::TEXT));
-                        if let Some((line, color)) = &preset_line {
-                            ui.add(
-                                egui::Label::new(RichText::new(line).font(desc()).color(*color))
-                                    .wrap(),
-                            );
-                        }
-                        ui.add_space(6.0);
-                        for (name, value, dot) in &summary {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(if *dot { "\u{25CF}" } else { " " })
-                                        .font(small())
-                                        .color(c::ACCENT),
-                                );
-                                ui.label(RichText::new(name).font(desc()).color(c::SUB));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(RichText::new(value).font(desc()).color(c::TEXT));
-                                });
-                            });
-                        }
-                        if any_dot {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(&legend).font(small()).color(c::DIM));
-                        }
-                        if !diff_lines.is_empty() {
-                            ui.add_space(8.0);
-                            let b = egui::Button::new(
-                                RichText::new(&changes_label).font(strong()).color(c::TEXT),
-                            )
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.horizontal_wrapped(|ui| {
+                    let mut job = egui::text::LayoutJob::default();
+                    let format = |color| egui::TextFormat {
+                        font_id: head_font(14.0),
+                        color,
+                        ..Default::default()
+                    };
+                    job.append(&title_before, 0.0, format(c::TEXT));
+                    if !title_word.is_empty() {
+                        job.append(&title_word, 0.0, format(verdict_color));
+                        job.append(&title_after, 0.0, format(c::TEXT));
+                    }
+                    ui.label(job);
+                    ui.label(RichText::new(&range_line).font(head_font(16.0)).color(c::TEXT));
+                    ui.label(RichText::new(&budget_line).font(desc()).color(c::SUB));
+                });
+                let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(bar, CornerRadius::same(5), c::FIELD);
+                let mut light = bar;
+                light.set_right(bar.left() + bar.width() * fill_to);
+                p.rect_filled(light, CornerRadius::same(5), verdict_color.gamma_multiply(0.45));
+                let mut solid = bar;
+                solid.set_right(bar.left() + bar.width() * solid_to);
+                p.rect_filled(solid, CornerRadius::same(5), verdict_color);
+                if let Some(at) = limit_at {
+                    let x = bar.left() + bar.width() * at;
+                    p.vline(x, bar.top() - 4.0..=bar.bottom() + 4.0, Stroke::new(2.0, c::WHITE));
+                }
+                // Categories, compact: where the estimate sits.
+                ui.horizontal_wrapped(|ui| {
+                    for (name, gb) in &categories {
+                        egui::Frame::new()
                             .fill(c::FIELD)
                             .stroke(Stroke::new(1.0, c::FIELD_LINE))
                             .corner_radius(CornerRadius::same(8))
-                            .min_size(vec2(0.0, 32.0));
-                            toggle_changes = ui.add(b).clicked();
-                            if show_changes {
-                                ui.add_space(6.0);
-                                for line in &diff_lines {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(line).font(desc()).color(c::SUB),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                            }
-                        }
-                    });
+                            .inner_margin(egui::Margin { left: 8, right: 8, top: 3, bottom: 3 })
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!("{name} {} GB", self.gb(*gb)))
+                                        .font(desc())
+                                        .color(c::TEXT),
+                                );
+                            });
+                    }
                 });
+                if let Some(note) = &note {
+                    ui.add(egui::Label::new(RichText::new(note).font(desc()).color(c::TEXT)).wrap());
+                }
+                // Key summary as wrapped chips: name and value in one
+                // chip, dotted when changed from the preset.
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&summary_title).font(strong()).color(c::TEXT));
+                    if let Some((line, color)) = &preset_line {
+                        ui.label(RichText::new(line).font(desc()).color(*color));
+                    }
+                    for (name, value, dot) in &summary {
+                        egui::Frame::new()
+                            .fill(c::FIELD)
+                            .stroke(Stroke::new(1.0, c::FIELD_LINE))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin { left: 8, right: 8, top: 3, bottom: 3 })
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}{name}: {value}",
+                                        if *dot { "\u{25cf} " } else { "" }
+                                    ))
+                                    .font(desc())
+                                    .color(c::TEXT),
+                                );
+                            });
+                    }
+                    if any_dot {
+                        ui.label(RichText::new(&legend).font(small()).color(c::DIM));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let clicked = ui
+                        .add_enabled_ui(can_trim, |ui| button(ui, &trim_label, true, 0.0, 32.0))
+                        .inner;
+                    let clicked = match &trim_hover {
+                        Some(hover) if can_trim => clicked.on_hover_text(hover),
+                        _ => clicked,
+                    };
+                    trim_clicked = clicked.clicked();
+                    if let Some(already) = &already {
+                        ui.label(RichText::new(already).font(desc()).color(c::GOOD));
+                    }
+                    if !diff_lines.is_empty() {
+                        let b = egui::Button::new(
+                            RichText::new(&changes_label).font(strong()).color(c::TEXT),
+                        )
+                        .fill(c::FIELD)
+                        .stroke(Stroke::new(1.0, c::FIELD_LINE))
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(vec2(0.0, 32.0));
+                        toggle_changes = ui.add(b).clicked();
+                    }
+                    ui.label(RichText::new(&anchor).font(small()).color(c::DIM));
+                });
+                if let Some(best) = &best_effort {
+                    ui.add(egui::Label::new(RichText::new(best).font(desc()).color(c::WARN)).wrap());
+                }
+                if show_changes && !diff_lines.is_empty() {
+                    for line in &diff_lines {
+                        ui.add(egui::Label::new(RichText::new(line).font(desc()).color(c::SUB)).wrap());
+                    }
+                }
             });
         ui.add_space(14.0);
         if toggle_changes {

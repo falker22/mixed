@@ -236,7 +236,7 @@ fn item_simple(s: &State, item: &Item) -> bool {
         Item::Start(i) => matches!(
             super::extra::STARTS[i].key,
             "output" | "display_mode" | "sensitivity" | "invert_y" | "controls" | "prompts" | "panel_shown"
-                | "graphics_preset"
+                | "graphics_preset" | "stream_budget" | "card_budget"
         ),
         Item::Console | Item::Level | Item::RayRegen => true,
         _ => false,
@@ -307,8 +307,13 @@ pub(super) fn search_keys(s: &mut State, raw_vks: &[u8], act: &mut u32) {
         }
         return;
     }
-    // Typing: only the arrows act; q/e are letters here, not tab turns.
-    *act &= UP | DOWN;
+    // Typing: arrows act and q/e are letters, not tab turns; a pad's
+    // LB/RB/B (no fresh key behind them) still turn/leave, so the pad
+    // is never trapped by a search left typing.
+    let typed_tab_key = fresh.iter().any(|&vk| matches!(vk, 0x51 | 0x45));
+    // Esc cancels the search below; only a pad's B (no fresh Esc) leaves.
+    let esc = fresh.contains(&0x1B);
+    *act &= UP | DOWN | if esc { 0 } else { BACK } | if typed_tab_key { 0 } else { PREV_PAGE | NEXT_PAGE };
     let query = s.menu.look.search.as_mut().expect("searching");
     for vk in fresh {
         match vk {
@@ -546,6 +551,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     let list = rows(&tabs[tab]);
     let at = s.menu.look.row[tab].min(list.len().saturating_sub(1));
     if act & LEVEL != 0 {
+        s.menu.look.choosing = None;
         menu::set_value(s, "level", Some(if simple(s) { "advanced" } else { "simple" }));
         return;
     }
@@ -576,18 +582,33 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             s.menu.look.ask_reset = false;
         } else if act & BACK != 0 {
             s.menu.look.ask_reset = false;
+        } else if act & PREV_PAGE != 0 {
+            s.menu.look.ask_reset = false;
+            s.menu.look.tab = (tab + n - 1) % n;
+        } else if act & NEXT_PAGE != 0 {
+            s.menu.look.ask_reset = false;
+            s.menu.look.tab = (tab + 1) % n;
         }
         return;
     }
-    // Choosing from the row's list: up and down move, Enter takes, back leaves.
+    // Choosing from the row's list: up/down (or left/right) move,
+    // Enter/A takes, back leaves, LB/RB leave and turn the tab: the
+    // pad is never trapped in a row's list (Upscaling's upscaler).
     if let Some(k) = s.menu.look.choosing {
         let Some((n, _)) = list.get(at).and_then(|i| values_of(s, i)) else {
             s.menu.look.choosing = None;
             return;
         };
-        if act & UP != 0 {
+        let k = k.min(n - 1);
+        if act & PREV_PAGE != 0 {
+            s.menu.look.choosing = None;
+            s.menu.look.tab = (tab + tabs.len() - 1) % tabs.len();
+        } else if act & NEXT_PAGE != 0 {
+            s.menu.look.choosing = None;
+            s.menu.look.tab = (tab + 1) % tabs.len();
+        } else if act & (UP | LEFT) != 0 {
             s.menu.look.choosing = Some((k + n - 1) % n);
-        } else if act & DOWN != 0 {
+        } else if act & (DOWN | RIGHT) != 0 {
             s.menu.look.choosing = Some((k + 1) % n);
         } else if act & CONFIRM != 0 {
             s.menu.look.choosing = None;
@@ -785,7 +806,8 @@ impl ListLayout {
             } else {
                 start
             };
-            scroll = scroll.clamp(end - LIST_BOTTOM, start - LIST_TOP);
+            let (low, high) = (end - LIST_BOTTOM, start - LIST_TOP);
+            scroll = scroll.clamp(low.min(high), high);
         }
         Self { bounds, scroll }
     }
@@ -1298,7 +1320,17 @@ fn view(s: &mut State) -> View {
             }
             (menu::setting_label(opt.def).to_owned(), menu::setting_about(opt.def).to_owned(), options, notes)
         }
-        None => (String::new(), String::new(), Vec::new(), Vec::new()),
+        None => (
+            t(tabs[tab].name).to_owned(),
+            t(if s.menu.look.search.as_deref().is_some_and(|q| !q.is_empty()) {
+                "look.search.empty"
+            } else {
+                "look.level.empty"
+            })
+            .to_owned(),
+            Vec::new(),
+            Vec::new(),
+        ),
     };
     if UNTESTED_TABS.contains(&tabs[tab].name) {
         notes.push(format!("\t{}", t("menu.page_about.untested")));
@@ -1783,8 +1815,11 @@ impl Canvas {
     }
 
     fn capsule(&mut self, x: f32, y: f32, w: f32, h: f32, rgb: Rgb) {
-        let r = h / 2.0;
-        let (ax, bx, cy) = (x + r, x + w - r, y + r);
+        // A capsule narrower than it is tall (a short bar, a tiny fill) is a
+        // disc: clamp would panic with its ends crossed.
+        let r = h.min(w).max(0.0) / 2.0;
+        let (ax, cy) = (x + r, y + h / 2.0);
+        let bx = (x + w - r).max(ax);
         self.shape((x, y, x + w, y + h), rgb, 1.0, true, |px, py| {
             let qx = px.clamp(ax, bx);
             ((px - qx).powi(2) + (py - cy).powi(2)).sqrt() - r
@@ -2100,7 +2135,7 @@ fn paint_menu(v: &View, w: u32, h: u32, skip_covered: bool) -> Option<(u32, u32,
             .collect();
         let widths: Vec<f32> = words.iter().map(|(w, _)| c.width(w, font) + geo.s(40.0)).collect();
         let total: f32 = widths.iter().sum();
-        let mut x = geo.x(760.0);
+        let mut x = geo.x(33.0) + c.width(&v.title, (TITLE_FACE, geo.px(38.0), 700)) + geo.s(28.0);
         c.rect(x, geo.y(78.0) - geo.s(21.0), x + total, geo.y(78.0) + geo.s(21.0), TAB_BG, 1.0, true);
         c.outline(x, geo.y(78.0) - geo.s(21.0), x + total, geo.y(78.0) + geo.s(21.0), geo.s(1.5).max(1.0), (0x45, 0x2A, 0x72), 1.0);
         for ((word, sel), wd) in words.iter().zip(&widths) {
@@ -2135,8 +2170,7 @@ fn paint_menu(v: &View, w: u32, h: u32, skip_covered: bool) -> Option<(u32, u32,
     // is in sight. The keys that turn the tabs at both ends.
     let (ty0, ty1) = (geo.y(112.0), geo.y(152.0));
     let tmid = (ty0 + ty1) / 2.0;
-    let (key_l, key_r) = if v.pad { ("LB", "RB") } else { ("Q", "E") };
-    let (room0, room1) = (geo.x(76.0), geo.x(1830.0));
+    let (room0, room1) = (geo.x(22.0), geo.x(1898.0));
     let (pad_x, gap, slant, fade) = (geo.s(20.0), geo.s(8.0), geo.s(0.0), geo.s(56.0));
     let widths: Vec<f32> = v.tabs.iter().map(|n| c.width(n, tab_font) + 2.0 * pad_x).collect();
     let mut starts = Vec::with_capacity(widths.len());
@@ -2205,23 +2239,13 @@ fn paint_menu(v: &View, w: u32, h: u32, skip_covered: bool) -> Option<(u32, u32,
             }
         }
     }
-    let right_key = (room0 + row_len.min(room) + geo.s(35.0)).min(room1 + geo.s(35.0));
-    for (kname, kx) in [(key_l, geo.x(48.0)), (key_r, right_key)] {
-        let kf = (HEAD_FACE, geo.px(19.0), 700);
-        let kw = c.width(kname, kf);
-        let (bw, bh) = ((kw + geo.s(12.0)).max(geo.s(30.0)), geo.s(22.0));
-        c.rect(kx - bw / 2.0, tmid - bh / 2.0, kx + bw / 2.0, tmid + bh / 2.0, TAB_ON, 1.0, true);
-        c.outline(kx - bw / 2.0, tmid - bh / 2.0, kx + bw / 2.0, tmid + bh / 2.0, geo.s(1.5).max(1.0), (0x45, 0x2A, 0x72), 1.0);
-        c.text(kx - kw / 2.0, tmid, kname, kf, WHITE);
-    }
-
     let (top, bottom) = (LIST_TOP, LIST_BOTTOM);
     let ys = &v.layout.bounds;
     let scroll = v.layout.scroll;
     let content_end = ys.last().map_or(top, |&(_, end)| end);
     // The mockup's body box: list and help inside one bordered box,
     // divided, list taking the wider share.
-    c.rect(geo.x(22.0), geo.y(152.0), geo.x(1898.0), geo.y(905.0), BODY_BG, 0.92, true);
+    c.rect(geo.x(22.0), geo.y(152.0), geo.x(1898.0), geo.y(905.0), BODY_BG, 1.0, true);
     c.outline(geo.x(22.0), geo.y(152.0), geo.x(1898.0), geo.y(905.0), geo.s(1.5).max(1.0), EDGE, 1.0);
     c.rect(geo.x(1180.0), geo.y(152.0), geo.x(1180.0) + line_t, geo.y(905.0), EDGE, 1.0, true);
     let (lx0, lx1): (f32, f32) = (40.0, 1150.0);
@@ -2357,7 +2381,7 @@ fn paint_menu(v: &View, w: u32, h: u32, skip_covered: bool) -> Option<(u32, u32,
         }
     }
     // The foot: what the menu says, and the buttons.
-    let foot_mid = geo.y(1036.0);
+    let foot_mid = geo.y(945.0);
     let foot_px = geo.px(24.0);
     // Left-aligned, the mockup's order (Q/E, Enter, Espaço, Esc, F).
     // foot_button draws ending at `right`; walk it left to right by
@@ -2411,7 +2435,7 @@ fn paint_menu(v: &View, w: u32, h: u32, skip_covered: bool) -> Option<(u32, u32,
 fn panel_finish(mut c: Canvas, geo: Geo, w: u32, h: u32) -> Vec<[u8; 4]> {
     // The mockup's rounded card: corners cut, edge border.
     let (x0, y0, x1, y1) = (geo.x(0.0), geo.y(0.0), geo.x(1920.0), geo.y(1080.0));
-    let r = geo.s(24.0);
+    let r = geo.s(24.0).min((x1 - x0).min(y1 - y0) / 2.0).max(0.0);
     c.outline(x0, y0, x1, y1, geo.s(2.0).max(1.0), EDGE, 1.0);
     let mut px = c.finish();
     for y in 0..h {
@@ -2777,6 +2801,115 @@ pub(super) mod tests {
         act_on(&mut state, PREV_PAGE);
         let back = view(&mut state);
         assert_eq!((back.picked, back.layout.scroll), (up.picked, up.layout.scroll));
+    }
+
+
+    #[test]
+    fn the_memory_tab_is_not_empty_in_simple() {
+        use crate::settings::{Opt, SETTINGS, file};
+        let mut state = State {
+            path: Default::default(),
+            file: file::File::parse(""),
+            opts: SETTINGS.iter().map(|def| Opt {
+                def, wanted: None, running: None, queued: None, title: None, env: None,
+            }).collect(),
+            menu: Default::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        state.menu.look.tab = 3;
+        let v = view(&mut state);
+        let rows = v.lines.iter().filter(|l| matches!(l, Line::Row { .. })).count();
+        assert_eq!(rows, 2, "streaming + VRAM budget in Simple");
+        assert!(!v.help_title.is_empty());
+    }
+
+
+    fn bare_state() -> State {
+        use crate::settings::{Opt, SETTINGS, file};
+        State {
+            path: Default::default(),
+            file: file::File::parse(""),
+            opts: SETTINGS.iter().map(|def| Opt {
+                def, wanted: None, running: None, queued: None, title: None, env: None,
+            }).collect(),
+            menu: Default::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        }
+    }
+
+    #[test]
+    fn lb_rb_leave_a_rows_list_and_turn_the_tab() {
+        // Upscaling (tab 4), first row the upscaler: A opens its list,
+        // RB must leave it and turn, not trap the pad there.
+        let mut state = bare_state();
+        state.menu.look.tab = 4;
+        act_on(&mut state, CONFIRM);
+        assert!(state.menu.look.choosing.is_some(), "upscaler list open");
+        act_on(&mut state, NEXT_PAGE);
+        assert_eq!(state.menu.look.tab, 5);
+        assert!(state.menu.look.choosing.is_none());
+        act_on(&mut state, PREV_PAGE);
+        assert_eq!(state.menu.look.tab, 4);
+        // And B alone leaves the list without closing the menu.
+        act_on(&mut state, CONFIRM);
+        act_on(&mut state, BACK);
+        assert!(state.menu.look.choosing.is_none());
+        assert_eq!(state.menu.look.tab, 4);
+    }
+
+    #[test]
+    fn a_search_left_typing_does_not_trap_the_pad() {
+        let mut state = bare_state();
+        state.menu.look.search = Some("fsr".into());
+        state.menu.look.typing = true;
+        let mut act = NEXT_PAGE | BACK;
+        search_keys(&mut state, &[], &mut act);
+        assert_eq!(act, NEXT_PAGE | BACK, "pad LB/RB/B survive typing");
+        let mut act = NEXT_PAGE;
+        search_keys(&mut state, &[0x45], &mut act);
+        assert_eq!(act, 0, "keyboard e types, does not turn");
+    }
+
+    #[test]
+    fn a_capsule_narrower_than_tall_paints() {
+        // Build 26's F10 died on this: a bar 0.3 px shorter than its height.
+        let mut c = Canvas::new(400, 400, false).unwrap();
+        c.capsule(170.0, 10.0, 20.7, 21.0, PINK);
+        c.capsule(10.0, 10.0, 0.0, 21.0, PINK);
+    }
+
+    #[test]
+    fn every_tab_turns_and_paints() {
+        use crate::settings::{Opt, SETTINGS, file};
+        let mut state = State {
+            path: Default::default(),
+            file: file::File::parse(""),
+            opts: SETTINGS.iter().map(|def| Opt {
+                def, wanted: None, running: None, queued: None, title: None, env: None,
+            }).collect(),
+            menu: Default::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let n = tabs(&state).len();
+        for step in 0..n * 2 {
+            let before = state.menu.look.tab;
+            act_on(&mut state, NEXT_PAGE);
+            assert_eq!(state.menu.look.tab, (before + 1) % n, "step {step} from tab {before}");
+            let v = view(&mut state);
+            assert!(paint(&v, 1280, 720).is_some(), "tab {}", state.menu.look.tab);
+            // Down through every row of the tab, and each painted.
+            for _ in 0..rows(&tabs(&state)[state.menu.look.tab]).len() {
+                act_on(&mut state, DOWN);
+                let v = view(&mut state);
+                assert!(paint(&v, 640, 360).is_some());
+            }
+        }
     }
 
     #[test]

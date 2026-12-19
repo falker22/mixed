@@ -5,7 +5,19 @@ use super::*;
 impl App {
     /// The mods `clancy.exe` loads from its mods folders, each with its switch (a mod turned off
     /// is renamed to `.off`), the switch for all of them, and the folder.
-    pub(super) fn page_mods(&mut self, ui: &mut egui::Ui) {
+    /// Runtimes only (OptiScaler, native keys): mods moved to their own
+    /// tab in build 27.
+    pub(super) fn page_runtimes(&mut self, ui: &mut egui::Ui) {
+        self.page_mods_split(ui, true);
+    }
+
+    /// The separate Mods section: the mods folders, each mod's switch
+    /// and Homestead, visible without digging through Runtimes.
+    pub(super) fn page_mods_only(&mut self, ui: &mut egui::Ui) {
+        self.page_mods_split(ui, false);
+    }
+
+    fn page_mods_split(&mut self, ui: &mut egui::Ui, runtimes: bool) {
         let Some(layer) = self.root.layer.clone() else {
             banner(ui, self.t("m_no_layer"), true);
             return;
@@ -21,10 +33,15 @@ impl App {
                 v
             }
         };
-        self.optiscaler_cards(ui, &layer, &view.opti);
-        self.native_keys_card(ui);
-        head(ui, self.t("grp_mods"), false);
+        if runtimes {
+            self.optiscaler_cards(ui, &layer, &view.opti);
+            self.native_keys_card(ui);
+            return;
+        }
+        head(ui, self.t("grp_mods"), true);
         self.toggle_card(ui, "mods", "mods_load", "mods_load_note", true);
+        // Homestead first: it is the mod Fernando asked to switch here.
+        self.homestead_card(ui, &layer, &view);
         let keys = ["b_open", "b_refresh"];
         let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::TEXT).size().x) + 36.0).fold(100.0, f32::max);
         let folders: Vec<String> = view.dirs.iter().map(|d| d.display().to_string()).collect();
@@ -38,7 +55,6 @@ impl App {
                 act = "refresh";
             }
         });
-        self.homestead_card(ui, &layer, &view);
         banner(ui, self.t("mods_trust"), true);
         banner(ui, self.t("mods_rc"), true);
         if view.list.is_empty() {
@@ -94,70 +110,76 @@ impl App {
         }
     }
 
-    /// Homestead, detected where it already is — never downloaded,
-    /// installed or run by Mixed (see `mods::homestead`). A mod file in
-    /// the mods folders gets the same switch as any mod, saves backed
-    /// up first; a lone `Homestead.exe` setup gets a declared state and
-    /// no switch, because Mixed is not in its supported list and its
-    /// setup is expected not to recognise this layout.
+    /// Homestead: one switch. Turning it on backs the saves up first,
+    /// then downloads the official release ZIP (seven/homestead,
+    /// SHA-256 checked against its SHA256SUMS.txt; see
+    /// `crate::homestead`) into the main mods folder — or simply turns
+    /// an installed copy back on. Turning it off renames the DLL to
+    /// `.off`, like any mod. Compatibility on Mixed/AMD is declared,
+    /// not proven, in the note.
     fn homestead_card(&mut self, ui: &mut egui::Ui, layer: &paths::Layer, view: &ModsView) {
         let mut roots = vec![layer.home.clone(), layer.bin.clone()];
         roots.extend(view.dirs.iter().cloned());
         let found = mods::homestead(&view.list, &roots);
-        debug_assert_eq!(found.toggleable(), found.mod_file.is_some());
         head(ui, self.t("homestead_title"), false);
+        let busy = matches!(self.task.as_ref().map(|t| &t.work), Some(Work::Homestead(_)));
         let (on_word, off_word) = (self.t("on"), self.t("off"));
-        let mut act = "";
-        match (&found.mod_file, found.found()) {
-            (Some(m), _) => {
-                let note = format!("{}\n{}", self.t("homestead_mod_note"), m.path().display());
-                let mut on = m.on;
-                card(ui, "Homestead", &note, true, |ui| {
-                    if toggle(ui, &mut on, on_word, off_word) {
-                        act = if on { "on" } else { "off" };
-                    }
-                    if button(ui, self.t("homestead_backup"), false, 0.0, 32.0).clicked() {
-                        act = "backup";
-                    }
-                });
+        let mut on = found.mod_file.as_ref().is_some_and(|m| m.on);
+        let mut flip = false;
+        let note = fmt(self.t("homestead_note"), &[crate::homestead::VERSION]);
+        card(ui, "Homestead", &note, !busy && self.task.is_none(), |ui| {
+            if toggle(ui, &mut on, on_word, off_word) {
+                flip = true;
             }
-            (None, true) => {
-                let paths: Vec<String> = found.setups.iter().map(|p| p.display().to_string()).collect();
-                let note = fmt(self.t("homestead_setup_note"), &[&paths.join("\n")]);
-                card(ui, "Homestead", &note, true, |ui| {
-                    if button(ui, self.t("homestead_backup"), false, 0.0, 32.0).clicked() {
-                        act = "backup";
-                    }
-                });
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(2.0);
+            ui.hyperlink_to(
+                RichText::new(format!("seven/homestead {} (oficial / official)", crate::homestead::VERSION))
+                    .font(small())
+                    .color(c::SUB),
+                crate::homestead::PAGE,
+            );
+        });
+        if busy {
+            if let Some(task) = &self.task {
+                let p = task.progress.lock().map(|p| p.clone()).unwrap_or_default();
+                banner(ui, &format!("\u{2026} {p}"), false);
             }
-            (None, false) => {
-                banner(ui, self.t("homestead_none"), false);
-            }
+            return;
         }
-        match act {
-            "backup" => {
-                match play::backup_saves(&layer.data, &layer.home.join("backups"), &paths::stamp_now()) {
-                    Ok(Some(to)) => self.say(fmt(self.t("homestead_backed_up"), &[&to.display().to_string()]), Kind::Info),
-                    Ok(None) => self.say(self.t("homestead_no_saves").to_owned(), Kind::Info),
-                    Err(e) => self.say(fmt(self.t("m_mod_backup"), &[&e.to_string()]), Kind::Warning),
-                }
+        if !flip {
+            return;
+        }
+        if paths::game_running() {
+            self.say(self.t("m_close_game"), Kind::Warning);
+            return;
+        }
+        if !on {
+            if let Some(m) = &found.mod_file
+                && let Err(e) = mods::set_on(m, false)
+            {
+                self.say(fmt(self.t("m_mod_rename"), &[&m.path().display().to_string(), &e.to_string()]), Kind::Warning);
             }
-            "on" | "off" => {
-                if let Some(m) = &found.mod_file {
-                    if paths::game_running() {
-                        self.say(self.t("m_close_game"), Kind::Warning);
-                    } else if act == "on"
-                        && let Err(e) = play::backup_saves(&layer.data, &layer.home.join("backups"), &paths::stamp_now())
-                    {
-                        // No backup, no Homestead: it writes the save.
-                        self.say(fmt(self.t("m_mod_backup"), &[&e.to_string()]), Kind::Warning);
-                    } else if let Err(e) = mods::set_on(m, act == "on") {
-                        self.say(fmt(self.t("m_mod_rename"), &[&m.path().display().to_string(), &e.to_string()]), Kind::Warning);
-                    }
-                    self.mods_view = None;
+            self.mods_view = None;
+            return;
+        }
+        // No backup, no Homestead: it writes the save.
+        if let Err(e) = play::backup_saves(&layer.data, &layer.home.join("backups"), &paths::stamp_now()) {
+            self.say(fmt(self.t("m_mod_backup"), &[&e.to_string()]), Kind::Warning);
+            return;
+        }
+        self.s.set("mods", "on");
+        match &found.mod_file {
+            // Already installed whole, just off: no download needed. A
+            // DLL whose Homestead folder is gone is reinstalled instead.
+            Some(m) if m.dir.join("Homestead").is_dir() => {
+                if let Err(e) = mods::set_on(m, true) {
+                    self.say(fmt(self.t("m_mod_rename"), &[&m.path().display().to_string(), &e.to_string()]), Kind::Warning);
                 }
+                self.mods_view = None;
             }
-            _ => {}
+            _ => self.start_task(Work::Homestead(mods::main_dir(layer))),
         }
     }
 

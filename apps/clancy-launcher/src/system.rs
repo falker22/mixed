@@ -814,7 +814,7 @@ pub fn profile(hw: &Hardware, profile: Profile) -> (Choices, Choices) {
     let by = if g.contains("NVIDIA") && g.contains("RTX") { "dlss" } else { "fsr" };
     let v = hw.vram_gb;
     let known = v > 0.0;
-    let (upscaler, rate, texture, console, ultra_off) = match profile {
+    let (upscaler, rate, texture, console, _) = match profile {
         Profile::Light => ("performance", "30", if known && v < 7.0 { "2 levels down" } else { "1 level down" }, "series-s", true),
         Profile::Balanced => (
             "quality",
@@ -864,13 +864,16 @@ pub fn profile(hw: &Hardware, profile: Profile) -> (Choices, Choices) {
         ("frame_generation", "off".to_owned()),
         ("console", console.to_owned()),
     ];
-    if ultra_off {
-        ours.push(("quality_ultra", "off".to_owned()));
-    }
+    // Mixed: every profile sets both look switches, so a switch another
+    // profile (or the Quality page) left on does not carry over: Series X
+    // after Beyond console kept ultra trees, water, BVH and RT shadows. Only
+    // Beyond console turns ultra on; the PS5 Pro profile writes its options
+    // itself ([`PS5_PRO_KEY`]), so its switch is off for every profile.
+    let ultra = if profile == Profile::BeyondConsole { "on" } else { "off" };
+    ours.push(("quality_ultra", ultra.to_owned()));
+    ours.push(("quality_ps5pro", "off".to_owned()));
     if profile == Profile::BeyondConsole {
-        // The most ray tracing the title's own options offer (the ultra
-        // switch), and the mild sharpening the newer Clancy defaults to.
-        ours.push(("quality_ultra", "on".to_owned()));
+        // The mild sharpening the newer Clancy defaults to.
         ours.push(("sharpening", "0.2".to_owned()));
     }
     let (render, grass, textures, people) = match profile {
@@ -1150,7 +1153,8 @@ mod tests {
         let (ours, game) = profile(&rtx, Profile::High);
         assert_eq!(get(&ours, "upscaler").unwrap(), "dlss quality");
         assert_eq!(get(&ours, "texture_detail").unwrap(), "full");
-        assert_eq!(get(&ours, "quality_ultra"), None);
+        assert_eq!(get(&ours, "quality_ultra").unwrap(), "off");
+        assert_eq!(get(&ours, "quality_ps5pro").unwrap(), "off");
         assert_eq!(get(&game, "object_detail_distance").unwrap(), "1.5");
         let (ours, _) = profile(&hw("NVIDIA GeForce RTX 3050", 6.0, 1920, 1080, 60), Profile::Light);
         assert_eq!(get(&ours, "upscaler").unwrap(), "dlss performance");
@@ -1165,7 +1169,7 @@ mod tests {
         assert_eq!(get(&ours, "frame_rate").unwrap(), "60");
         assert_eq!(get(&ours, "console").unwrap(), "series-x");
         assert_eq!(get(&ours, "texture_detail").unwrap(), "full");
-        assert_eq!(get(&ours, "quality_ultra"), None);
+        assert_eq!(get(&ours, "quality_ultra").unwrap(), "off");
         assert!(get(&game, PS5_PRO_KEY).is_some());
         let (ours, _) = profile(&hw("NVIDIA GeForce RTX 4060", 8.0, 1920, 1080, 60), Profile::Ps5Pro);
         assert_eq!(get(&ours, "upscaler").unwrap(), "dlss quality");
@@ -1178,6 +1182,17 @@ mod tests {
     }
 
     #[test]
+    fn console_profiles_turn_the_look_switches_off() {
+        let get = |list: &[(&str, String)], k: &str| list.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+        let pc = hw("AMD Radeon RX 9070 XT", 16.0, 2560, 1440, 240);
+        for p in [Profile::Light, Profile::Balanced, Profile::SeriesS, Profile::SeriesX, Profile::High, Profile::Ps5Pro] {
+            let (ours, _) = profile(&pc, p);
+            assert_eq!(get(&ours, "quality_ultra").as_deref(), Some("off"), "{p:?}");
+            assert_eq!(get(&ours, "quality_ps5pro").as_deref(), Some("off"), "{p:?}");
+        }
+    }
+
+    #[test]
     fn the_beyond_console_profile_is_quality_full_and_ultra() {
         let get = |list: &[(&str, String)], k: &str| list.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
         let (ours, game) = profile(&hw("AMD Radeon RX 9070 XT", 16.0, 2560, 1440, 240), Profile::BeyondConsole);
@@ -1185,6 +1200,7 @@ mod tests {
         assert_eq!(get(&ours, "console").unwrap(), "series-x");
         assert_eq!(get(&ours, "texture_detail").unwrap(), "full");
         assert_eq!(get(&ours, "quality_ultra").unwrap(), "on");
+        assert_eq!(get(&ours, "quality_ps5pro").unwrap(), "off");
         assert_eq!(get(&ours, "sharpening").unwrap(), "0.2");
         assert_eq!(get(&ours, "frame_generation").unwrap(), "off");
         assert_eq!(get(&game, "object_detail_distance").unwrap(), "1.25");

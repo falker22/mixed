@@ -1007,6 +1007,33 @@ fn seed_neural_rendering(o: &mut Opt) {
 /// the menu then keeps a change in the file for the next start, which
 /// the launcher takes back into its Advanced picker. Without the
 /// variable (the exe run directly) the file's value stands.
+/// Mixed: the display language's starting state is the launcher's
+/// (`MIXED_LANGUAGE`, handed over resolved at every Play and mirrored
+/// to `CLANCY_LANGUAGE` at startup; build 26 opened F10 in English
+/// from Windows' list while settings.ini said `pt-BR`, because
+/// nothing handed the choice over). Like NR and the sun shadows it
+/// seeds the F10 row instead of fixing it by the environment, so the
+/// row stays changeable live and a change is written to the file for
+/// the launcher to take back. `auto`/`system` (a manual extra asking
+/// for Windows) seeds nothing: `i18n::initialize` already followed
+/// Windows, and the file's value stands. Without the variable (the
+/// exe run directly) the file's value stands as before.
+fn seed_language(o: &mut Opt) {
+    if o.def.target != Target::Language {
+        return;
+    }
+    let Some(text) = std::env::var("CLANCY_LANGUAGE").ok() else { return };
+    let text = text.trim();
+    if text.is_empty() || text.eq_ignore_ascii_case("auto") || text.eq_ignore_ascii_case("system") {
+        o.env = None;
+        return;
+    }
+    if let Some(i) = o.def.choices.iter().position(|c| c.text.eq_ignore_ascii_case(text)) {
+        o.wanted = Some(i);
+        o.env = None;
+    }
+}
+
 fn seed_sun_shadows(o: &mut Opt) {
     if o.def.target != Target::SunShadows {
         return;
@@ -1120,6 +1147,7 @@ pub fn load(path: PathBuf) {
     }
     for o in &mut opts {
         seed_neural_rendering(o);
+        seed_language(o);
         seed_sun_shadows(o);
         seed_xess(o);
         o.running = o.wanted;

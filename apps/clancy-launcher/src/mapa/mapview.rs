@@ -266,15 +266,15 @@ fn guide_colour(class: TileClass, lum: f32) -> ((f32, f32, f32), f32, f32) {
     let t = ((lum - 40.0) / 180.0).clamp(0.0, 1.0);
     match class {
         // Turquoise: deep #0f87a8 to shallow #1fa8c4.
-        TileClass::Sea => (mix3((15.0, 135.0, 168.0), (31.0, 168.0, 196.0), t), 0.92, 75.0),
-        TileClass::Sand => ((222.0, 196.0, 143.0), 0.62, 190.0), // areia #dec48f
-        TileClass::Park => ((168.0, 189.0, 166.0), 0.60, 165.0), // parque #a8bda6
+        TileClass::Sea => (mix3((15.0, 135.0, 168.0), (31.0, 168.0, 196.0), t), 0.97, 75.0),
+        TileClass::Sand => ((222.0, 196.0, 143.0), 0.85, 190.0), // areia #dec48f
+        TileClass::Park => ((168.0, 189.0, 166.0), 0.80, 165.0), // parque #a8bda6
         // Quarteirão cinza-azulado: #929da6 to #a7b0b8 (mockup land).
-        TileClass::Block => (mix3((146.0, 157.0, 166.0), (167.0, 176.0, 184.0), t), 0.80, 178.0),
+        TileClass::Block => (mix3((146.0, 157.0, 166.0), (167.0, 176.0, 184.0), t), 0.92, 178.0),
         // Roof blue-grey: #9fb2c4 to #c6d3de.
-        TileClass::Building => (mix3((159.0, 178.0, 196.0), (198.0, 211.0, 222.0), t), 0.88, 115.0),
-        TileClass::Highway => ((242.0, 231.0, 201.0), 0.80, 225.0), // rodovia creme #f2e7c9
-        TileClass::Street => ((238.0, 241.0, 242.0), 0.74, 232.0),  // rua clara #eef1f2
+        TileClass::Building => (mix3((159.0, 178.0, 196.0), (198.0, 211.0, 222.0), t), 0.95, 115.0),
+        TileClass::Highway => ((242.0, 231.0, 201.0), 0.90, 225.0), // rodovia creme #f2e7c9
+        TileClass::Street => ((238.0, 241.0, 242.0), 0.88, 232.0),  // rua clara #eef1f2
         TileClass::Other => ((0.0, 0.0, 0.0), 0.0, 0.0),
     }
 }
@@ -326,7 +326,7 @@ fn building_volume(img: &mut image::RgbaImage, classes: &[TileClass], z: u32) {
         return;
     }
     let px_per_unit = (4u32 << z.min(5)) as f32;
-    let dx = (0.10 * px_per_unit).round().clamp(1.0, 7.0) as i32;
+    let dx = (0.14 * px_per_unit).round().clamp(1.0, 9.0) as i32;
     let dy = ((dx as f32) * 0.55).round().max(1.0) as i32;
     let class_at = |x: i32, y: i32| -> TileClass {
         if x < 0 || y < 0 || x >= w || y >= h {
@@ -346,15 +346,17 @@ fn building_volume(img: &mut image::RgbaImage, classes: &[TileClass], z: u32) {
             let (mut r, mut g, mut b) = (f32::from(r), f32::from(g), f32::from(b));
             match classes[i] {
                 TileClass::Building => {
-                    let south = class_at(x, y + 1) != TileClass::Building;
-                    let east = class_at(x + 1, y) != TileClass::Building;
+                    // Wall bands two pixels deep, not a one-pixel edge:
+                    // at street zoom the mockup's walls must read.
+                    let south = class_at(x, y + 2) != TileClass::Building;
+                    let east = class_at(x + 2, y) != TileClass::Building;
                     let rim = class_at(x, y - 1) != TileClass::Building || class_at(x - 1, y) != TileClass::Building;
                     let f = if south && east {
-                        0.70
-                    } else if east {
                         0.62
+                    } else if east {
+                        0.55
                     } else if south {
-                        0.80
+                        0.74
                     } else if rim {
                         1.07
                     } else {
@@ -371,9 +373,9 @@ fn building_volume(img: &mut image::RgbaImage, classes: &[TileClass], z: u32) {
                     let far = class_at(x - dx, y - dy) == TileClass::Building;
                     let near = class_at(x - dx / 2, y - dy / 2) == TileClass::Building;
                     let alpha = if far && near {
-                        0.30
+                        0.38
                     } else if far || near {
-                        0.16
+                        0.22
                     } else {
                         0.0
                     };

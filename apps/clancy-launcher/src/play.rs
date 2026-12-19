@@ -181,10 +181,37 @@ pub fn sun_shadows(value: &str) -> &'static str {
 pub fn game_language(s: &Settings) -> String {
     match s.get("language") {
         "auto" => match crate::texts::Lang::from_code(s.get("ui_language")) {
-            Some(crate::texts::Lang::Pt) => "pt-BR".into(),
-            Some(lang) => lang.code().into(),
+            Some(lang) => lang.game_tag().into(),
             None => "default".into(),
         },
+        chosen => chosen.into(),
+    }
+}
+
+/// The language handed to the game at every Play (`MIXED_LANGUAGE`,
+/// mirrored to `CLANCY_LANGUAGE` by the engine at startup). Always a
+/// resolved tag, never absent and never `auto`: the engine's own
+/// "auto" is Windows' preferred-UI list, which diverged from the
+/// launcher on Fernando's PC — settings.ini said `pt-BR` while the
+/// build-26 log opened `language: en (asked None, CLANCY_LANGUAGE
+/// None, Windows ["en-US"])`, because with the game's files written
+/// nothing handed the choice over. An explicit game language wins;
+/// `auto` is the launcher's resolved language (its chosen
+/// `ui_language`, else Windows' display language as the interface
+/// itself resolved it, [`crate::texts::Lang::resolved`]). A manual
+/// `extra` variable still overrides this (the extra loop in
+/// [`environment`] runs last), as before.
+pub fn language_env(s: &Settings) -> String {
+    language_env_on(s, crate::texts::Lang::resolved(""))
+}
+
+/// [`language_env`] with the Windows display language given, for tests.
+fn language_env_on(s: &Settings, windows: crate::texts::Lang) -> String {
+    match s.get("language").trim() {
+        "" | "auto" => crate::texts::Lang::from_code(s.get("ui_language"))
+            .unwrap_or(windows)
+            .game_tag()
+            .into(),
         chosen => chosen.into(),
     }
 }
@@ -822,8 +849,9 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if !files_written {
         // No title id to find the game's files by: the choices as variables.
         let (file, menu) = menu_choices(s, Some(layer));
+        // `language` is not here: it is handed over at every Play
+        // below ([`language_env`]), files written or not.
         let names = [
-            ("language", "MIXED_LANGUAGE"),
             ("resolution", "MIXED_RESOLUTION"),
             ("upscaler", "MIXED_UPSCALER"),
             ("frame_rate", "MIXED_FRAME_RATE"),
@@ -980,6 +1008,13 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if s.on("mx_radar") {
         set(&mut e, "MIXED_RADAR_FILE", crate::mapa::radar::path().display().to_string());
     }
+    // Mixed: the display language, always handed over resolved
+    // ([`language_env`]) so F10 opens in the launcher's language even
+    // where Windows' own list disagrees (build 26 log: settings.ini
+    // `pt-BR`, engine `language: en`). The engine seeds its F10 row
+    // from it and the row stays changeable live; a manual `extra`
+    // below still wins.
+    set(&mut e, "MIXED_LANGUAGE", language_env(s));
     // Mixed: Neural Rendering's starting state, always handed over (on or
     // off) so the F10 menu opens where the launcher left it and can then
     // switch it live in game; absence or refusal changes no picture.
@@ -1470,6 +1505,39 @@ mod tests {
         // An explicit game language still wins over the launcher's.
         s.set("language", "en");
         assert_eq!(game_language(&s), "en");
+    }
+
+    #[test]
+    fn the_language_is_handed_over_resolved_at_every_play() {
+        use crate::texts::Lang;
+        let mut s = Settings::default();
+        // Auto with no launcher language chosen: what the launcher
+        // resolved from Windows, handed over as a tag — never absent,
+        // never `auto` for the engine to resolve differently
+        // (build 26: settings.ini pt-BR, engine opened en).
+        assert_eq!(language_env_on(&s, Lang::En), "en");
+        assert_eq!(language_env_on(&s, Lang::Pt), "pt-BR");
+        // Auto follows the launcher's chosen language over Windows.
+        s.set("ui_language", "pt");
+        assert_eq!(language_env_on(&s, Lang::En), "pt-BR");
+        // An explicit game language wins over both.
+        s.set("language", "es");
+        assert_eq!(language_env_on(&s, Lang::En), "es");
+        // In the environment itself, files written or not; a manual
+        // extra still overrides the handed-over value.
+        let d = scratch("language");
+        let get = |s: &Settings, written: bool| {
+            environment(s, &layer_in(&d, false, false), written, "20260101-000000")
+                .into_iter()
+                .find(|(n, _)| n == "MIXED_LANGUAGE")
+                .map(|(_, v)| v)
+        };
+        s.set("language", "pt-BR");
+        assert_eq!(get(&s, true).as_deref(), Some("pt-BR"));
+        assert_eq!(get(&s, false).as_deref(), Some("pt-BR"));
+        s.set("extra", "CLANCY_LANGUAGE=es");
+        assert_eq!(get(&s, true).as_deref(), Some("es"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

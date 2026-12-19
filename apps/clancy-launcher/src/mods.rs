@@ -118,18 +118,10 @@ pub fn set_on(m: &Mod, on: bool) -> std::io::Result<()> {
 /// What a Homestead installation looks like where Mixed can see it,
 /// detected — never downloaded, installed or run by Mixed.
 ///
-/// Homestead (13 purchasable homes, LibertyCity file 250348) is not a
-/// plain `.asi` drop-in: it ships its own unsigned setup app
-/// (`Homestead.exe`, WebView2) that detects stock LarpCity 1.3.1 NVIDIA,
-/// larp-more-better 0.6.2 Universal and Vodka 0.7.6 by their folders,
-/// starts with the game, and is a release candidate whose own note says
-/// to back up the save folder and test on a copy first. Mixed is not in
-/// that supported list and its layout is none of the three the setup
-/// looks for, so the setup is expected not to recognise it. What can be
-/// toggled safely here is only a Homestead mod file (`.asi`/`.dll`)
-/// already in the mods folders, through the same rename as any mod,
-/// with the saves backed up first; a lone `Homestead.exe` gets a
-/// declared state and no switch, and Mixed never runs it.
+/// Homestead as found here (the download/install switch is
+/// `crate::homestead`): a mod file in the mods folders is toggled by
+/// rename like any mod; a lone `Homestead.exe` setup is only reported,
+/// never run. Compatibility on Mixed/AMD is declared, not proven.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Homestead {
     /// `Homestead.exe` setup apps found (in the mods folders, the
@@ -141,6 +133,7 @@ pub struct Homestead {
     pub mod_file: Option<Mod>,
 }
 
+#[cfg(test)]
 impl Homestead {
     /// Anything of Homestead's found at all.
     pub fn found(&self) -> bool {

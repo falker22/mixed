@@ -161,6 +161,14 @@ pub struct Estimate {
     pub low_gb: f64,
     pub mid_gb: f64,
     pub high_gb: f64,
+    /// The middle, by category (the compact card's breakdown, VODKA's
+    /// shape): always-there base, streaming/textures, the drawn
+    /// picture, and the extras (quality, frame generation, NR, sun
+    /// shadows) together.
+    pub base_gb: f64,
+    pub streaming_gb: f64,
+    pub drawn_gb: f64,
+    pub extras_gb: f64,
 }
 
 /// Whether a combination fits a budget.
@@ -269,6 +277,10 @@ pub fn estimate(inputs: &Inputs) -> Estimate {
         low_gb: mid - half,
         mid_gb: mid,
         high_gb: mid + half,
+        base_gb: 1.42,
+        streaming_gb: streaming,
+        drawn_gb: drawn,
+        extras_gb: quality + frames + nr + sun,
     }
 }
 
@@ -759,6 +771,10 @@ mod tests {
             low_gb: mid - 0.35,
             mid_gb: mid,
             high_gb: mid + 0.35,
+            base_gb: 0.0,
+            streaming_gb: 0.0,
+            drawn_gb: 0.0,
+            extras_gb: 0.0,
         };
         assert_eq!(verdict(at(10.0), 13.3), Verdict::Fits);
         assert_eq!(verdict(at(12.5), 13.3), Verdict::Tight);

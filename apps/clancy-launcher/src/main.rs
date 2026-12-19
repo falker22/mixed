@@ -13,6 +13,7 @@ mod deps;
 #[cfg(test)]
 mod iconres;
 mod health;
+mod homestead;
 mod keymap;
 mod mapa;
 mod mods;

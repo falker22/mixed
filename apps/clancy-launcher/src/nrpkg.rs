@@ -23,7 +23,7 @@ use anyhow::{Context, Result};
 /// `model-tools\dlssnr_extract_model.exe`, which extracts the model from the user's own
 /// `nvngx_dlssnr.dll`; it does not carry the public-ABI runtime DLL.
 pub const MOCHIZUKI_RELEASES: &str = "https://github.com/mochizuki0323/DLSSNR-AMD/releases";
-/// The OpenNR Installer (GPL-3.0): sets up the mochizuki runtime DLL and its shaders, from
+/// The OpenNR Installer (MIT; the OpenNR host it installs is GPL-3.0): sets up the mochizuki runtime DLL and its shaders, from
 /// which the user copies those two pieces here (never its downloaded model).
 pub const OPENNR_INSTALLER_RELEASES: &str = "https://github.com/zmodelerlover/OpenNR-Installer/releases";
 /// lmxxf's port (MIT): source only, no GitHub releases; its `.pak` carries weights.

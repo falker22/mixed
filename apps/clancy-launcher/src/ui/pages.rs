@@ -532,9 +532,9 @@ impl App {
         }
     }
 
-    /// Mods (1.9: the game's options moved to Graphics and Controls).
+    /// Runtimes (build 27: mods have their own tab beside this one).
     pub(super) fn page_game_mods(&mut self, ui: &mut egui::Ui) {
-        self.page_mods(ui);
+        self.page_runtimes(ui);
     }
 
     pub(super) fn page_support(&mut self, ui: &mut egui::Ui) {
@@ -558,7 +558,8 @@ pub(super) fn page_of_old(id: &str) -> Option<&'static str> {
         "game" => "home",
         "display" | "quality" => "graphics",
         "controls" => "controls",
-        "options" | "mods" => "game_mods",
+        "options" => "game_mods",
+        "mods" => "mods",
         "advanced" | "tools" => "support",
         _ => return None,
     })

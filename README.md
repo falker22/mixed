@@ -1,6 +1,6 @@
 # Mixed
 
-**Mixed 0.2.0 · build 26** — Mixed's own version. The 1.9.3 below is the
+**Mixed 0.2.0 · build 27** — Mixed's own version. The 1.9.3 below is the
 Clancy base it is built on, credited in [NOTICE](NOTICE), not Mixed's version.
 
 **Mixed is a fan-made build of [Clancy](https://github.com/ka1qux/clancy-larp)

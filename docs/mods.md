@@ -9,36 +9,39 @@ on/off per mod (off renames the file to `<name>.off`), a master switch,
 shadowed and failed-to-load state from the last `play.log`, and loaded state
 from the same log. Turning a mod on backs the saves up first
 (`backups\saves-<stamp>`, last five kept); if the backup fails the mod stays
-off. Mixed does not download or install third-party mods: no official source
-and licence, no automatic install.
+off. Mixed downloads a third-party mod only from its official source, under
+its licence, at the player's click — Homestead below is the one case; no
+official source and licence, no automatic install.
 
 A mod runs its own code inside the game with your rights. Experimental and
 release-candidate mods can write the save and refuse to save after changes;
 test on a copy when the mod asks for it.
 
-## Homestead (13 purchasable homes) — compatibility declared, not proven
+## Homestead (13 purchasable homes) — one switch, official download
 
-The Homestead mod (LibertyCity file 250348, published 2026-12-18) declares
-support for stock LarpCity 1.3.1 NVIDIA, larp-more-better 0.6.2 Universal and
-Vodka 0.7.6 on the Xbox Series 1.0.2.1 game build; ViceHook is optional. It
-is not a plain `.asi` drop-in: it ships its own unsigned setup app
-(`Homestead.exe`, WebView2) that detects those launchers by their folders and
-executables, starts with the game, and is a release candidate whose own note
-says to back up the save folder and test on a copy first.
+Source and licence, checked 2026-12-19: the author's own project page,
+seven/homestead on GTA HUB (https://git.gtahub.st/seven/homestead), release
+0.2.0-rc.20. Its LICENSE.md (copyright svnvs) allows downloading Homestead
+from that project and using it free of charge for one's own play; uploading,
+mirroring or passing it on elsewhere needs written permission, so Mixed
+never bundles or mirrors it. The guide's manual route is plain: extract
+`Homestead-<version>.zip` into the launcher's `mods` folder so
+`homestead.dll` and the `Homestead` folder sit directly in `mods`; launchers
+that load native mods from a `mods` folder need nothing extra, and Homestead
+checks the Xbox Series 1.0.2.1 game build itself.
 
-Mixed is not in that supported list, and its layout (`bin\clancy.exe`, data
-folder) is none of the three the setup looks for, so the installer is
-expected not to recognise it. The engine side is the same larp-family native
-mod loader, so a mod file placed in `mods\` would load — but Homestead's
-pause-menu integration, save writing and startup are its setup's, unproven
-here. Do not point its setup at the Mixed folder expecting support; if it is
-ever tested, it is on a copy of the saves, with native mods enabled, and the
-result recorded here before any claim.
+The Mods page switch (`homestead.rs`) does exactly that: turning it on backs
+the saves up first (backup fails, nothing downloads), fetches the ZIP and
+`SHA256SUMS.txt` from the official release, refuses the install on a SHA-256
+mismatch, and copies only `homestead.dll` + the `Homestead` folder into the
+main mods folder (extra files already there — home packs, pictures — are
+kept; the unsigned `Homestead.exe` setup is never downloaded or run).
+Turning it off renames the DLL to `.off` and keeps the homes.
 
-The Mods page detects Homestead where it already is (`mods::homestead`,
-read-only): a Homestead mod file (`.asi`/`.dll`, on or `.off`) in the mods
-folders gets the same switch as any mod, with the saves backed up before
-it is turned on (no backup, it stays off); a lone `Homestead.exe` in the
-launcher folder, `bin` or the mods folders is reported with a declared
-state and no switch — Mixed never runs the setup, never downloads or
-installs Homestead, and offers a save-backup button either way.
+Compatibility is declared, not proven: the project lists LarpCity 1.3.1
+NVIDIA, larp-more-better 0.6.2/0.6.3, Vodka 0.7.6/0.7.7, Vodka RDNA 1.4.1 and
+VIctory Bogdy 2.5.0, tested on NVIDIA graphics; Mixed on AMD is not in that
+list. It is a release candidate whose own note asks for a save backup, a test
+on a copy, and a manual save after buying property or moving cash. The proof
+is the player's screenshot/log on the Mixed folder, recorded here before any
+claim of working.

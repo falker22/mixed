@@ -90,6 +90,12 @@ impl App {
         // an official source (see crate::nrpkg), so the buttons build the nr structure, open
         // it, and lead to the official pages; the model is only ever the user's own extraction.
         if let Some(layer) = self.root.layer.clone() {
+            // The folder exists before the player goes looking for it:
+            // opening this section creates nr\dlssnr-amd\shaders (and
+            // the README) once, pulling in loose pieces beside it.
+            if !crate::nrpkg::dir_for(&layer.home, &layer.bin).join("dlssnr-amd").is_dir() {
+                let _ = crate::nrpkg::prepare(&layer.home, &layer.bin);
+            }
             let pieces = crate::nrpkg::inspect(&layer.home, &layer.bin);
             let (ok, missing) = (self.t("mx_nr_piece_ok"), self.t("mx_nr_piece_missing"));
             let runtime = pieces.runtime.map_or_else(|| missing.to_owned(), |n| format!("{ok} ({n})"));
@@ -105,7 +111,14 @@ impl App {
             }
             banner(ui, self.t("mx_nr_guide"), false);
             ui.horizontal_wrapped(|ui| {
-                if button(ui, self.t("mx_nr_prepare"), true, 0.0, 32.0).clicked() {
+                if button(ui, self.t("mx_nr_download"), true, 0.0, 32.0).clicked() {
+                    // Creates nr\dlssnr-amd first, then the official
+                    // page: the runtime download is the installer's,
+                    // and the model is never downloaded (guide above).
+                    let _ = crate::nrpkg::prepare(&layer.home, &layer.bin);
+                    paths::open(crate::nrpkg::OPENNR_INSTALLER_RELEASES);
+                }
+                if button(ui, self.t("mx_nr_prepare"), false, 0.0, 32.0).clicked() {
                     match crate::nrpkg::prepare(&layer.home, &layer.bin) {
                         Ok((dir, moved)) => self.say(fmt(self.t("mx_nr_prepared"), &[&dir.display().to_string(), &moved.len().to_string()]), Kind::Info),
                         Err(e) => self.say(fmt(self.t("mx_nr_prepare_failed"), &[&format!("{e:#}")]), Kind::Warning),
@@ -122,8 +135,11 @@ impl App {
                     self.folder_rx = Some((rx, "nr_import"));
                 }
                 if button(ui, self.t("mx_nr_open_folder"), false, 0.0, 32.0).clicked() {
-                    let _ = crate::nrpkg::prepare(&layer.home, &layer.bin);
-                    paths::open(&pieces.dir.display().to_string());
+                    // nr\dlssnr-amd itself, created on the way.
+                    let dir = crate::nrpkg::prepare(&layer.home, &layer.bin)
+                        .map(|(dir, _)| dir.join("dlssnr-amd"))
+                        .unwrap_or_else(|_| pieces.dir.join("dlssnr-amd"));
+                    paths::open(&dir.display().to_string());
                 }
                 if button(ui, self.t("mx_nr_official"), false, 0.0, 32.0).clicked() {
                     paths::open(crate::nrpkg::MOCHIZUKI_RELEASES);

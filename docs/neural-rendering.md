@@ -60,16 +60,19 @@ jogador extrai da própria `nvngx_dlssnr.dll` (310.8.0 ou 310.9.16).
 
 **Preparador no launcher** (Avançado, seção NR; `nrpkg.rs`): estado por
 peça (runtime ok/falta, shaders ok/falta com contagem, modelo ok/falta),
-botão **Preparar pacote nr** que monta `nr\dlssnr-amd\shaders\` ao lado
-do launcher, puxa peças soltas já ao lado dele (DLL, `.pak`, modelo
-extraído, pasta `dlssnr-amd` solta) sem sobrescrever nada, e deixa
-`nr\README-NR.txt` com links oficiais, licenças e passos; botão de
-abrir a pasta e botões para as páginas oficiais. **Sem download
+a pasta `nr\dlssnr-amd\shaders\` é criada ao abrir a seção (build 27),
+botão primário **Baixar runtime NR (página oficial)** que cria a pasta e
+abre a página oficial do OpenNR Installer, botão **Importar sua
+nvngx_dlssnr.dll**, botão **Abrir pasta nr\dlssnr-amd** (cria antes de
+abrir) e **Criar/reparar pasta nr**, que puxa peças soltas já ao lado do
+launcher (DLL, `.pak`, modelo extraído, pasta `dlssnr-amd` solta) sem
+sobrescrever nada e deixa `nr\README-NR.txt` com links oficiais,
+licenças e passos. **Sem download
 direto, declarado na tela**: as releases oficiais do
 mochizuki0323/DLSSNR-AMD (MIT) trazem as rotas add-on, sem a DLL de ABI
 pública; o lmxxf (MIT) não publica releases no GitHub e o `.pak` dele
 carrega pesos; a DLL + shaders são compilados pelo host OpenNR
-(GPL-3.0) e instalados pelo OpenNR Installer a partir de um dataset
+(GPL-3.0) e instalados pelo OpenNR Installer (MIT; host GPL-3.0) a partir de um dataset
 mutável que também carrega pesos e o runtime Daniel — fonte assim não
 entra como download pinado da Mixed. Caminho guiado: instalar o runtime
 mochizuki pelo OpenNR Installer num jogo qualquer e copiar só

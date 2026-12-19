@@ -15,7 +15,7 @@ use crate::settings::Settings;
 use crate::system::{self, Hardware, RES_SIZES};
 use crate::texts::{Lang, fmt, text};
 use crate::update::{self, Progress, Release};
-use crate::{cachesize, keymap, nativekeys, deps, mods, optiscaler, options, play, services, vram};
+use crate::{cachesize, homestead, keymap, nativekeys, deps, mods, optiscaler, options, play, services, vram};
 
 mod art;
 mod theme;
@@ -37,11 +37,14 @@ pub use theme::{fonts, style, window_icon};
 use widgets::*;
 
 /// The pages: id, text key, glyph.
-const PAGES: [(&str, &str, char); 7] = [
+const PAGES: [(&str, &str, char); 8] = [
     ("home", "tab_home", '\u{E80F}'),
     ("graphics", "tab_graphics", '\u{E7F4}'),
     ("controls", "tab_controls", '\u{E962}'),
     ("game_mods", "tab_game_mods", '\u{E7FC}'),
+    // Mixed build 27: mods are their own visible section, not buried
+    // inside Runtimes (Fernando could not find the separate mods part).
+    ("mods", "tab_mods", '\u{E943}'),
     ("support", "tab_support", '\u{E90F}'),
     ("map", "tab_map", '\u{E707}'),
     ("achievements", "tab_achievements", '\u{E734}'),
@@ -66,6 +69,9 @@ enum Work {
     /// The native keyboard and mouse controls set up in the game's folder (`true`) or taken out;
     /// the second: set up by themselves (said only if it failed).
     NativeKeys(bool, bool),
+    /// Homestead downloaded from its official release into this mods
+    /// folder (the saves were backed up before the task started).
+    Homestead(PathBuf),
 }
 
 struct Task {
@@ -337,11 +343,7 @@ impl App {
     }
 
     fn lang_of(code: &str) -> Lang {
-        Lang::from_code(code).unwrap_or_else(|| {
-            use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
-            // SAFETY: a plain query.
-            Lang::from_windows(unsafe { GetUserDefaultUILanguage() })
-        })
+        Lang::resolved(code)
     }
 
     fn t(&self, key: &str) -> &'static str {
@@ -554,6 +556,10 @@ impl App {
                     .collect();
                 // Ultra turned off puts the game's options back, as its switch does.
                 let was_ultra = self.s.on("quality_ultra");
+                // Mixed: a profile other than PS5 Pro puts the PS5 Pro look back
+                // to the title's own (left by its switch or by the PS5 Pro card,
+                // which writes the options themselves).
+                let to_pro = game.iter().any(|(k, _)| system::PS5_PRO.iter().any(|(p, _)| p == k));
                 for (k, v) in changes {
                     self.s.set(k, v);
                 }
@@ -561,6 +567,12 @@ impl App {
                     && !self.s.on("quality_ultra")
                     && let Some(layer) = &self.root.layer
                     && let Err(e) = play::ultra_off(layer, self.s.get("game_dir"))
+                {
+                    self.say(format!("{}: {e}", self.t("opt_not_written")), Kind::Warning);
+                }
+                if !to_pro
+                    && let Some(layer) = &self.root.layer
+                    && let Err(e) = play::ps5pro_off(layer, self.s.get("game_dir"))
                 {
                     self.say(format!("{}: {e}", self.t("opt_not_written")), Kind::Warning);
                 }
@@ -1504,6 +1516,12 @@ impl App {
                     let _ = tx.send(result.map_err(told));
                 });
             }
+            Work::Homestead(mods_dir) => {
+                let mods_dir = mods_dir.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(homestead::install(&mods_dir, &p).map_err(told));
+                });
+            }
         }
         self.task = Some(Task { work, progress, done: rx });
     }
@@ -1637,6 +1655,13 @@ impl App {
                     }
                     Err(e) => self.say(fmt(self.t("m_keys_failed"), &[&e]), Kind::Warning),
                 },
+                (Some(Work::Homestead(_)), result) => {
+                    self.mods_view = None;
+                    match result {
+                        Ok(_) => self.say(fmt(self.t("homestead_done"), &[homestead::VERSION]), Kind::Info),
+                        Err(e) => self.say(fmt(self.t("homestead_failed"), &[&e]), Kind::Warning),
+                    }
+                }
                 (Some(Work::Deps(_)), Ok(lines)) => {
                     self.say(fmt(self.t("m_deps_done"), &[&lines.join("
 ")]), Kind::Info);
@@ -1794,6 +1819,7 @@ impl eframe::App for App {
                         "graphics" => self.page_graphics(ui),
                         "controls" => self.page_controls(ui),
                         "game_mods" => self.page_game_mods(ui),
+                        "mods" => self.page_mods_only(ui),
                         _ => self.page_support(ui),
                     }
                 });
@@ -1803,7 +1829,7 @@ impl eframe::App for App {
         self.s.set("last_tab", PAGES[self.page].0);
         self.map.notifications(&ctx);
         // The mods folders read again when the Mods page is next shown.
-        if PAGES[self.page].0 != "game_mods" {
+        if !matches!(PAGES[self.page].0, "game_mods" | "mods") {
             self.mods_view = None;
         }
         if enter && self.root.layer.is_some() && self.opening.is_none() && self.running.1.is_empty() {

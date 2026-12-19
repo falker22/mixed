@@ -38,7 +38,7 @@ impl App {
                 for (key, mode) in [("pre_fps", "performance"), ("pre_balanced", "quality"), ("pre_best", "native")] {
                     let value = format!("{by} {mode}");
                     let label = format!("v_{by}_{mode}");
-                    let sel = self.s.get("upscaler") == value && (by == "dlss" || self.s.get("fsr_version") == "newest") && self.s.get("sharpening") == "default";
+                    let sel = self.s.get("upscaler") == value && (by == "dlss" || self.s.get("fsr_version") == "newest") && self.s.get("sharpening") == "0.2";
                     let r = ui.add_enabled_ui(fsr || by == "dlss", |ui| {
                         egui::Button::new(RichText::new(self.t(key)).font(head_font(10.0)).color(if sel { c::TEXT } else { c::SUB }))
                             .fill(c::FIELD)
@@ -52,7 +52,7 @@ impl App {
                         if by == "fsr" {
                             self.s.set("fsr_version", "newest");
                         }
-                        self.s.set("sharpening", "default");
+                        self.s.set("sharpening", "0.2");
                     }
                 }
                 ui.label(RichText::new(self.t("presets")).font(desc()).color(c::SUB));

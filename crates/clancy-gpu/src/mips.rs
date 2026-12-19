@@ -1855,7 +1855,11 @@ impl Store {
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit(Some(f.target()), kept_cap());
+        self.limit = if kept_dynamic() {
+            kept_limit_dynamic(self.limit, f.target(), f.used, f.reserve(), kept_cap())
+        } else {
+            kept_limit(Some(f.target()), kept_cap())
+        };
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
@@ -1929,6 +1933,39 @@ fn kept_limit(target: Option<u64>, cap: Option<u64>) -> u64 {
     }
 }
 
+/// Mixed: the kept ceiling follows the DXGI budget's headroom with
+/// deadbands (concept from PengVIn 0.3.0, lobomfz/PengVIn,
+/// GPL-3.0-or-later, commit 9293224, reimplemented): far under the
+/// target the cache may hold up to a twelfth of it (at most 1 GiB);
+/// inside the reserve it halves; between the two bands the previous
+/// limit stands, so the ceiling does not flap frame to frame.
+/// `CLANCY_KEPT_DYNAMIC=0` keeps the fixed [`kept_limit`].
+fn kept_limit_dynamic(prev: u64, target: u64, used: u64, reserve: u64, cap: Option<u64>) -> u64 {
+    if cap.is_some() {
+        return kept_limit(Some(target), cap);
+    }
+    let base = kept_limit(Some(target), None);
+    let headroom = target.saturating_sub(used);
+    if headroom > target / 4 {
+        (target / 12).clamp(base, 1 << 30)
+    } else if headroom < reserve {
+        base / 2
+    } else if prev == 0 {
+        base
+    } else {
+        prev.clamp(base / 2, (target / 12).clamp(base, 1 << 30))
+    }
+}
+
+fn kept_dynamic() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("CLANCY_KEPT_DYNAMIC").map_or(true, |v| v.trim() != "0");
+        tracing::info!(on, "kept mip levels: dynamic ceiling by card headroom (CLANCY_KEPT_DYNAMIC)");
+        on
+    })
+}
+
 /// `CLANCY_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
 fn kept_cap() -> Option<u64> {
     static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
@@ -1948,7 +1985,7 @@ fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
 
 #[cfg(test)]
 mod kept_cap_tests {
-    use super::{kept_limit, parse_kept_cap};
+    use super::{kept_limit, kept_limit_dynamic, parse_kept_cap};
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
@@ -1957,6 +1994,17 @@ mod kept_cap_tests {
         assert_eq!(kept_limit(Some(u64::MAX), None), 512 << 20);
         assert_eq!(kept_limit(Some(7680 << 20), Some(0)), 0);
         assert_eq!(kept_limit(Some(7680 << 20), Some(1024 << 20)), 1024 << 20);
+    }
+
+    #[test]
+    fn the_dynamic_ceiling_has_deadbands() {
+        let (target, reserve) = (12 << 30, 768 << 20);
+        // Far under: raised. Inside the reserve: halved. Between: previous stands.
+        assert_eq!(kept_limit_dynamic(0, target, 4 << 30, reserve, None), 1 << 30);
+        assert_eq!(kept_limit_dynamic(0, target, target - (100 << 20), reserve, None), 256 << 20);
+        assert_eq!(kept_limit_dynamic(700 << 20, target, 9 << 30, reserve, None), 700 << 20);
+        // An explicit cap always wins.
+        assert_eq!(kept_limit_dynamic(0, target, 0, reserve, Some(64 << 20)), 64 << 20);
     }
 
     #[test]

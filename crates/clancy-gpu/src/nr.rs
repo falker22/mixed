@@ -1,35 +1,41 @@
-//! AMD Neural Rendering: package probe and ABI handshake, no active pass.
+//! AMD Neural Rendering, the open runtime: an active pre-upscaler pass.
 //!
 //! Opt-in (`CLANCY_NR=1`, off by default with zero overhead when off;
-//! `CLANCY_NR_SCALE=50|75|100`, default 75, is the model scale the pass
-//! will use). Three runtimes share the DLSSNR-AMD name and only one has a
-//! public ABI: the lmxxf/Mochizuki C ABI (`LmxxfNrGetApi`, ABI version 1,
-//! `struct_size` negotiation; lmxxf MIT, the OpenNR host GPL-3.0). The
-//! Daniel runtime the user has installed (AMDNR 0.3.5.8.32, Daniel 0.9.0)
-//! is proprietary with no published ABI and is never called from here;
-//! AMDNR's own C-ABI source is unpublished as of 0.3.5.8.32. So this
-//! slice probes the real package layout (`MochizukiNrRuntime.dll` or
-//! `LmxxfNrRuntime.dll` beside `dlssnr-amd\dlssnr.bin` /
-//! `dlssnr-small.bin`), loads it only when asked, resolves the one
-//! mandatory export and runs the version handshake at the documented
-//! legacy struct size, refusing cleanly on any mismatch. The pass itself
-//! waits on a design decision: the runtime is built to run before the
-//! upscaler, writing a private output the SR consumes, with the command
-//! list cut in two — not a dispatch over the post-upscaler colour.
+//! `CLANCY_NR_SCALE=50|75|100`, default 75, is the model scale). Three
+//! runtimes share the DLSSNR-AMD name and only one has a public ABI: the
+//! lmxxf/Mochizuki C ABI (`LmxxfNrGetApi`, ABI version 1, `struct_size`
+//! negotiation; lmxxf MIT, mochizuki0323/DLSSNR-AMD MIT, the OpenNR host
+//! GPL-3.0 — the header layout here follows that public ABI, credited in
+//! NOTICE). The Daniel runtime the user has installed (AMDNR 0.3.5.8.32,
+//! Daniel 0.9.0) is proprietary with no published ABI and is never called
+//! from here.
+//!
+//! The pass runs where the runtime is built to run: before the upscaler.
+//! At the FSR dispatch the title list is cut in two (`crate::list`):
+//! `RecordInputs` lands in the producer part, `RecordOutputs` and the FSR
+//! dispatch — reading the job's `private_output` as its colour — in the
+//! consumer part, and the queue enqueues the network between the two
+//! parts' submissions (`crate::queue`), retiring the job once the
+//! consumer has been submitted. Any refusal (no package, no model, ABI
+//! mismatch, a failed call) leaves the frame on the plain FSR path with
+//! the picture unchanged; a session that fails to start disables NR for
+//! the process and says so once.
 //!
 //! The neural model is NVIDIA's: never redistributed, never downloaded;
 //! the user extracts it from their own `nvngx_dlssnr.dll` (310.8.0 or
 //! 310.9.16) into `nr\dlssnr-amd\` (see docs/neural-rendering.md).
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// Whether `CLANCY_NR=1` was set in the process environment.
 pub fn wanted() -> bool {
     std::env::var_os("CLANCY_NR").is_some_and(|v| v == "1")
 }
 
-/// The model scale asked for (`CLANCY_NR_SCALE` 50, 75 or 100; 75 else).
+/// The model scale asked for (`CLANCY_NR_SCALE` 50, 75 or 100; 75 else),
+/// as the runtime's `model_scale` fraction.
 pub fn scale() -> u32 {
     match std::env::var("CLANCY_NR_SCALE").ok().as_deref().map(str::trim) {
         Some("50") => 50,
@@ -51,7 +57,7 @@ fn package_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(|d| d.join("nr"))
 }
 
-/// What the probe found, for the log and the next slice.
+/// What the probe found, for the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Package {
     /// Switch off: nothing probed.
@@ -62,11 +68,8 @@ pub enum Package {
     NoBackend,
     /// Backend there, user-extracted model absent.
     NoModel,
-    /// Backend and model present and the ABI handshake answered.
+    /// Backend and model present; the session starts on first use.
     Ready { dir: PathBuf, backend: &'static str },
-    /// Backend present but the handshake refused or the export is absent:
-    /// a runtime whose ABI is not the public one. NR stays off.
-    AbiRefused { backend: &'static str, status: i32 },
 }
 
 fn probe() -> Package {
@@ -86,45 +89,7 @@ fn probe() -> Package {
     if !model {
         return Package::NoModel;
     }
-    match handshake(&dir.join(backend)) {
-        Ok(()) => Package::Ready { dir, backend },
-        Err(status) => Package::AbiRefused { backend, status },
-    }
-}
-
-/// Load the backend and run the public ABI handshake: resolve the one
-/// mandatory export `LmxxfNrGetApi`, ask for ABI version 1 at the
-/// documented legacy struct size (136), and accept only status 0. The
-/// function table is not used yet — the two published header variants
-/// diverged past the legacy prefix, and calling through the wrong one is
-/// exactly the false premise this refuses. `Err(status)`: -1 no load,
-/// -2 no export, else the runtime's own status.
-#[cfg(windows)]
-fn handshake(dll: &std::path::Path) -> Result<(), i32> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    let wide: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: NUL-terminated path; the optional package the user placed.
-    let module = unsafe { LoadLibraryW(wide.as_ptr()) };
-    if module.is_null() {
-        return Err(-1);
-    }
-    // SAFETY: NUL-terminated export name in the loaded module.
-    let proc = unsafe { GetProcAddress(module, c"LmxxfNrGetApi".as_ptr().cast()) };
-    let Some(proc) = proc else { return Err(-2) };
-    type GetApi = unsafe extern "system" fn(u32, *mut u8) -> i32;
-    // SAFETY: the export's documented signature; the buffer is the legacy
-    // struct size with `struct_size` filled first, as the ABI requires.
-    let get_api: GetApi = unsafe { std::mem::transmute(proc) };
-    let mut table = [0u8; 136];
-    table[..4].copy_from_slice(&136u32.to_le_bytes());
-    let status = unsafe { get_api(1, table.as_mut_ptr()) };
-    if status == 0 { Ok(()) } else { Err(status) }
-}
-
-#[cfg(not(windows))]
-fn handshake(_dll: &std::path::Path) -> Result<(), i32> {
-    Err(-1)
+    Package::Ready { dir, backend }
 }
 
 /// Probe once, log the outcome once, and remember it.
@@ -141,20 +106,539 @@ pub fn package() -> &'static Package {
             Package::NoModel => tracing::info!(
                 "neural rendering: nr\\ has the backend but no user-extracted model (dlssnr-amd\\dlssnr.bin); off"
             ),
-            Package::AbiRefused { backend, status } => tracing::info!(
-                backend,
-                status,
-                "neural rendering: ABI handshake refused; off, picture unchanged"
-            ),
             Package::Ready { dir, backend } => tracing::info!(
                 backend,
                 scale = scale(),
-                "neural rendering: package ready in {} and ABI handshake ok; the pass is not wired yet, picture unchanged",
+                "neural rendering: package ready in {}; the pass runs before the upscaler on the first dispatch",
                 dir.display()
             ),
         }
         found
     })
+}
+
+// The public C ABI (lmxxf/Mochizuki, ABI 1). Layouts follow the published
+// header; `struct_size` negotiation is how the two runtimes tell apart
+// what they accept: lmxxf takes FrameInfo only up to the depth fields,
+// mochizuki takes all of it.
+
+type Status = i32;
+const OK: Status = 0;
+const CREATE_ZERO_OUTPUT_FALLBACK: u32 = 1 << 0;
+const FRAME_STRENGTH: u32 = 1 << 0;
+const FRAME_TEMPORAL: u32 = 1 << 3;
+
+#[repr(C)]
+struct Capabilities {
+    struct_size: u32,
+    abi_version: u32,
+    max_input_width: u32,
+    max_input_height: u32,
+    history_supported: u32,
+    overlap_supported: u32,
+    graph_supported: u32,
+    hip_ready: u32,
+    gfx1201_target: u32,
+}
+
+#[repr(C)]
+struct CreateInfo {
+    struct_size: u32,
+    device: *mut core::ffi::c_void,
+    queue: *mut core::ffi::c_void,
+    assets_directory: *const u16,
+    flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FrameInfo {
+    struct_size: u32,
+    session_id: u64,
+    frame_id: u64,
+    list_generation: u64,
+    command_list: *mut core::ffi::c_void,
+    color_width: u32,
+    color_height: u32,
+    color: *mut core::ffi::c_void,
+    color_state: u32,
+    flags: u32,
+    transfer_strength: f32,
+    color_strength: f32,
+    debug_view: u32,
+    model_scale: f32,
+    passes: u32,
+    motion: *mut core::ffi::c_void,
+    motion_state: u32,
+    motion_width: u32,
+    motion_height: u32,
+    motion_scale_x: f32,
+    motion_scale_y: f32,
+    reset: u32,
+    smooth_threshold: f32,
+    smooth_strength: f32,
+    style: u32,
+    depth: *mut core::ffi::c_void,
+    depth_state: u32,
+    depth_inverted: u32,
+}
+
+#[repr(C)]
+struct JobOut {
+    struct_size: u32,
+    handle: *mut core::ffi::c_void,
+    private_output: *mut core::ffi::c_void,
+    first_pass_output: *mut core::ffi::c_void,
+}
+
+type QueryCapabilities = unsafe extern "system" fn(*mut Capabilities) -> Status;
+type Create = unsafe extern "system" fn(*const CreateInfo, *mut *mut core::ffi::c_void) -> Status;
+type Destroy = unsafe extern "system" fn(*mut core::ffi::c_void) -> Status;
+type PrepareSession = unsafe extern "system" fn(*mut core::ffi::c_void) -> Status;
+type PrepareFrame =
+    unsafe extern "system" fn(*mut core::ffi::c_void, *const FrameInfo, *mut JobOut) -> Status;
+type Record = unsafe extern "system" fn(
+    *mut core::ffi::c_void,
+    *mut core::ffi::c_void,
+    *mut core::ffi::c_void,
+) -> Status;
+type JobCall = unsafe extern "system" fn(*mut core::ffi::c_void, *mut core::ffi::c_void) -> Status;
+type GetStatus =
+    unsafe extern "system" fn(*mut core::ffi::c_void, *mut u8, u32) -> Status;
+type GetLastError = unsafe extern "system" fn(*mut u8, u32) -> Status;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Api {
+    struct_size: u32,
+    abi_version: u32,
+    query_capabilities: Option<QueryCapabilities>,
+    create: Option<Create>,
+    destroy: Option<Destroy>,
+    prepare_session: Option<PrepareSession>,
+    prepare_frame: Option<PrepareFrame>,
+    record_inputs: Option<Record>,
+    enqueue_hip: Option<Record>,
+    record_outputs: Option<Record>,
+    execute_after_producer: Option<Record>,
+    cancel_unsubmitted: Option<JobCall>,
+    poll: Option<unsafe extern "system" fn(*mut core::ffi::c_void, *mut core::ffi::c_void, *mut u32) -> Status>,
+    retire: Option<JobCall>,
+    reset_history: Option<unsafe extern "system" fn(*mut core::ffi::c_void) -> Status>,
+    drain: Option<unsafe extern "system" fn(*mut core::ffi::c_void) -> Status>,
+    get_status: Option<GetStatus>,
+    get_last_error: Option<GetLastError>,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<Api>() == 136);
+    assert!(std::mem::offset_of!(FrameInfo, depth) == 136);
+    assert!(std::mem::size_of::<FrameInfo>() == 152);
+    assert!(std::mem::offset_of!(JobOut, first_pass_output) == 24);
+};
+
+/// A live session with the open runtime. The module stays loaded for the
+/// process; the context is destroyed only on a failed start.
+struct Session {
+    api: Api,
+    context: usize,
+    /// lmxxf (HIP) vs mochizuki (Vulkan): FrameInfo size and depth.
+    lmxxf: bool,
+    frames: AtomicU64,
+}
+
+// SAFETY: the runtime's context, used under SESSION's lock for calls that
+// record; enqueue/retire take the same lock.
+unsafe impl Send for Session {}
+
+static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static DISABLED: AtomicBool = AtomicBool::new(false);
+
+fn last_error(api: &Api) -> String {
+    let mut buf = [0u8; 256];
+    if let Some(get) = api.get_last_error {
+        // SAFETY: the runtime writes a terminated string into our buffer.
+        unsafe { get(buf.as_mut_ptr(), buf.len() as u32) };
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+/// Load the backend and run the public ABI handshake: resolve the one
+/// mandatory export `LmxxfNrGetApi`, ask for ABI version 1 at the full
+/// documented struct size (136), and accept only status 0 with every
+/// entry point the pass needs present.
+#[cfg(windows)]
+fn load_api(dll: &std::path::Path) -> Result<Api, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    let wide: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: NUL-terminated path; the optional package the user placed.
+    let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+    if module.is_null() {
+        return Err("the backend DLL did not load".into());
+    }
+    // SAFETY: NUL-terminated export name in the loaded module.
+    let proc = unsafe { GetProcAddress(module, c"LmxxfNrGetApi".as_ptr().cast()) };
+    let Some(proc) = proc else {
+        return Err("no LmxxfNrGetApi export: not the public ABI".into());
+    };
+    type GetApi = unsafe extern "system" fn(u32, *mut Api) -> Status;
+    // SAFETY: the export's documented signature.
+    let get_api: GetApi = unsafe { std::mem::transmute(proc) };
+    let mut api = Api {
+        struct_size: std::mem::size_of::<Api>() as u32,
+        abi_version: 0,
+        query_capabilities: None,
+        create: None,
+        destroy: None,
+        prepare_session: None,
+        prepare_frame: None,
+        record_inputs: None,
+        enqueue_hip: None,
+        record_outputs: None,
+        execute_after_producer: None,
+        cancel_unsubmitted: None,
+        poll: None,
+        retire: None,
+        reset_history: None,
+        drain: None,
+        get_status: None,
+        get_last_error: None,
+    };
+    // SAFETY: our table with struct_size filled, as the ABI requires.
+    let status = unsafe { get_api(1, &mut api) };
+    if status != OK {
+        return Err(format!("ABI handshake refused (status {status})"));
+    }
+    if api.create.is_none()
+        || api.prepare_session.is_none()
+        || api.prepare_frame.is_none()
+        || api.record_inputs.is_none()
+        || api.enqueue_hip.is_none()
+        || api.record_outputs.is_none()
+        || api.retire.is_none()
+        || api.cancel_unsubmitted.is_none()
+    {
+        return Err("the ABI table lacks an entry point the pass needs".into());
+    }
+    Ok(api)
+}
+
+#[cfg(not(windows))]
+fn load_api(_dll: &std::path::Path) -> Result<Api, String> {
+    Err("not Windows".into())
+}
+
+/// The session, started on first use against the host device and its
+/// graphics queue. A failed start disables NR for the process (said
+/// once); the frame keeps the plain upscaler path.
+fn session() -> Option<std::sync::MutexGuard<'static, Option<Session>>> {
+    if DISABLED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let Package::Ready { dir, backend } = package() else {
+        return None;
+    };
+    let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() {
+        return Some(slot);
+    }
+    let fail = |why: String| {
+        DISABLED.store(true, Ordering::Relaxed);
+        tracing::warn!(backend, "neural rendering: {why}; off for this process, picture unchanged");
+        None
+    };
+    let api = match load_api(&dir.join(backend)) {
+        Ok(api) => api,
+        Err(why) => return fail(why),
+    };
+    let Some((device, queue)) = crate::host::host().map(|h| h.nr_device_queue()) else {
+        return fail("no host device yet".into());
+    };
+    #[cfg(windows)]
+    let assets: Vec<u16> = {
+        use std::os::windows::ffi::OsStrExt;
+        dir.as_os_str().encode_wide().chain([0]).collect()
+    };
+    #[cfg(not(windows))]
+    let assets: Vec<u16> = Vec::new();
+    let info = CreateInfo {
+        struct_size: std::mem::size_of::<CreateInfo>() as u32,
+        device: device as *mut core::ffi::c_void,
+        queue: queue as *mut core::ffi::c_void,
+        assets_directory: assets.as_ptr(),
+        flags: CREATE_ZERO_OUTPUT_FALLBACK,
+    };
+    let mut context: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: the runtime's Create with our device, queue and package dir.
+    let status = unsafe { (api.create.unwrap())(&info, &mut context) };
+    if status != OK || context.is_null() {
+        return fail(format!("Create refused (status {status}): {}", last_error(&api)));
+    }
+    // SAFETY: the context Create just made.
+    let status = unsafe { (api.prepare_session.unwrap())(context) };
+    if status != OK {
+        let why = format!("PrepareSession refused (status {status}): {}", last_error(&api));
+        if let Some(destroy) = api.destroy {
+            // SAFETY: our context, nothing recorded against it.
+            unsafe { destroy(context) };
+        }
+        return fail(why);
+    }
+    tracing::info!(
+        backend,
+        scale = scale(),
+        "neural rendering: session ready; the pass runs before the upscaler"
+    );
+    *slot = Some(Session {
+        api,
+        context: context as usize,
+        lmxxf: *backend == "LmxxfNrRuntime.dll",
+        frames: AtomicU64::new(0),
+    });
+    Some(slot)
+}
+
+/// One prepared NR job: the runtime's handle and the private output the
+/// upscaler reads as its colour. Travels with the cut list part; the
+/// queue enqueues it between the producer and consumer submissions and
+/// retires it once the consumer has been submitted.
+pub(crate) struct Job {
+    handle: usize,
+}
+
+// SAFETY: the runtime's job handle, enqueued and retired under the
+// session lock on the submitting thread.
+unsafe impl Send for Job {}
+
+impl Job {
+    /// The same job again: enqueue and retire name one handle, and the
+    /// queue holds both steps.
+    pub(crate) fn again(&self) -> Job {
+        Job { handle: self.handle }
+    }
+}
+
+/// What one dispatch hands the upscaler: the job to cut the list with and
+/// the private output resource (raw `ID3D12Resource*`).
+pub(crate) struct Prepared {
+    pub(crate) job: Job,
+    pub(crate) output: usize,
+}
+
+/// The guides one dispatch gives the pass, as host resources (raw
+/// pointers) and their legacy D3D12 states at RecordInputs.
+pub(crate) struct Guides {
+    pub(crate) color: usize,
+    pub(crate) color_state: u32,
+    pub(crate) motion: usize,
+    pub(crate) motion_state: u32,
+    pub(crate) motion_scale: [f32; 2],
+    pub(crate) depth: usize,
+    pub(crate) depth_state: u32,
+    pub(crate) depth_inverted: bool,
+    pub(crate) render: [u32; 2],
+    pub(crate) reset: bool,
+}
+
+/// Prepare one frame and record its inputs into `list` (the producer
+/// part). `None`: NR off or refused this frame; the caller keeps the
+/// plain colour. The caller then cuts the list with the job, records
+/// outputs into the consumer part ([`record_outputs`]) and feeds
+/// `output` to the upscaler.
+pub(crate) fn prepare(list: usize, guides: &Guides) -> Option<Prepared> {
+    if !wanted() {
+        return None;
+    }
+    let mut slot = session()?;
+    let session = slot.as_mut()?;
+    let frame_id = session.frames.fetch_add(1, Ordering::Relaxed) + 1;
+    let temporal = guides.motion != 0;
+    let info = FrameInfo {
+        struct_size: if session.lmxxf {
+            std::mem::offset_of!(FrameInfo, depth) as u32
+        } else {
+            std::mem::size_of::<FrameInfo>() as u32
+        },
+        session_id: 0,
+        frame_id,
+        list_generation: 0,
+        command_list: list as *mut core::ffi::c_void,
+        color_width: guides.render[0],
+        color_height: guides.render[1],
+        color: guides.color as *mut core::ffi::c_void,
+        color_state: guides.color_state,
+        flags: FRAME_STRENGTH | if temporal { FRAME_TEMPORAL } else { 0 },
+        transfer_strength: 1.0,
+        color_strength: 1.0,
+        debug_view: 0,
+        model_scale: scale() as f32 / 100.0,
+        passes: 1,
+        motion: guides.motion as *mut core::ffi::c_void,
+        motion_state: guides.motion_state,
+        motion_width: 0,
+        motion_height: 0,
+        motion_scale_x: guides.motion_scale[0],
+        motion_scale_y: guides.motion_scale[1],
+        reset: u32::from(guides.reset),
+        smooth_threshold: 0.0,
+        smooth_strength: 0.0,
+        style: 0,
+        depth: if session.lmxxf { std::ptr::null_mut() } else { guides.depth as *mut core::ffi::c_void },
+        depth_state: guides.depth_state,
+        depth_inverted: u32::from(guides.depth_inverted),
+    };
+    let mut out = JobOut {
+        struct_size: std::mem::offset_of!(JobOut, first_pass_output) as u32,
+        handle: std::ptr::null_mut(),
+        private_output: std::ptr::null_mut(),
+        first_pass_output: std::ptr::null_mut(),
+    };
+    // SAFETY: the session's context and a FrameInfo of the size this
+    // runtime accepts, naming live host resources.
+    let status = unsafe {
+        (session.api.prepare_frame.unwrap())(
+            session.context as *mut core::ffi::c_void,
+            &info,
+            &mut out,
+        )
+    };
+    if status != OK || out.handle.is_null() || out.private_output.is_null() {
+        static SAID: AtomicU64 = AtomicU64::new(0);
+        let n = SAID.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 3 || n % 300 == 0 {
+            tracing::warn!(
+                status,
+                frame = frame_id,
+                "neural rendering: PrepareFrame refused ({}); this frame keeps the plain colour",
+                last_error(&session.api)
+            );
+        }
+        if !out.handle.is_null() {
+            cancel(session, out.handle as usize);
+        }
+        return None;
+    }
+    // SAFETY: the job PrepareFrame made; RecordInputs records into the
+    // producer list and does not execute it.
+    let status = unsafe {
+        (session.api.record_inputs.unwrap())(
+            session.context as *mut core::ffi::c_void,
+            out.handle,
+            list as *mut core::ffi::c_void,
+        )
+    };
+    if status != OK {
+        tracing::warn!(status, "neural rendering: RecordInputs refused; this frame keeps the plain colour");
+        cancel(session, out.handle as usize);
+        return None;
+    }
+    if frame_id == 1 {
+        tracing::info!(
+            scale = scale(),
+            render = format_args!("{}x{}", guides.render[0], guides.render[1]),
+            temporal,
+            "neural rendering: first frame prepared; the network runs between the producer and consumer lists"
+        );
+    }
+    Some(Prepared {
+        job: Job { handle: out.handle as usize },
+        output: out.private_output as usize,
+    })
+}
+
+fn cancel(session: &Session, handle: usize) {
+    // SAFETY: a job of this session that will not be submitted.
+    unsafe {
+        (session.api.cancel_unsubmitted.unwrap())(
+            session.context as *mut core::ffi::c_void,
+            handle as *mut core::ffi::c_void,
+        )
+    };
+}
+
+/// Record the job's outputs into `list` (the consumer part, before the
+/// upscaler dispatch that reads the private output). False: refused; the
+/// caller cancels and keeps the plain colour — but the list is already
+/// cut, so the consumer part simply runs without NR colour.
+pub(crate) fn record_outputs(job: &Job, list: usize) -> bool {
+    let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(session) = slot.as_mut() else { return false };
+    // SAFETY: the job's consumer list, recorded not executed.
+    let status = unsafe {
+        (session.api.record_outputs.unwrap())(
+            session.context as *mut core::ffi::c_void,
+            job.handle as *mut core::ffi::c_void,
+            list as *mut core::ffi::c_void,
+        )
+    };
+    if status != OK {
+        tracing::warn!(status, "neural rendering: RecordOutputs refused ({})", last_error(&session.api));
+    }
+    status == OK
+}
+
+/// Enqueue the network on the host graphics queue. Called by the queue
+/// between the producer part's submission and the consumer part's: the
+/// runtime waits for the producer on that queue and the consumer waits
+/// for the network. A failed enqueue leaves the zeroed output
+/// (`CREATE_ZERO_OUTPUT_FALLBACK`), which the runtime's decoder turns
+/// back into the frame; said once, counted.
+pub(crate) fn enqueue(job: &Job) {
+    static FAILED: AtomicU64 = AtomicU64::new(0);
+    let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(session) = slot.as_mut() else { return };
+    let Some((_, queue)) = crate::host::host().map(|h| h.nr_device_queue()) else {
+        return;
+    };
+    // SAFETY: the job, its session and the queue the producer ran on.
+    let status = unsafe {
+        (session.api.enqueue_hip.unwrap())(
+            session.context as *mut core::ffi::c_void,
+            job.handle as *mut core::ffi::c_void,
+            queue as *mut core::ffi::c_void,
+        )
+    };
+    if status != OK {
+        let n = FAILED.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 3 || n % 300 == 0 {
+            tracing::warn!(
+                status,
+                failed = n,
+                "neural rendering: EnqueueHip failed ({}); the zeroed-output fallback carries the frame",
+                last_error(&session.api)
+            );
+        }
+    }
+}
+
+/// Retire the job once its consumer part has been submitted.
+pub(crate) fn retire(job: Job) {
+    let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(session) = slot.as_mut() else { return };
+    // SAFETY: the job, its consumer submitted; the runtime drains the
+    // consumer queue before reusing the output.
+    let status = unsafe {
+        (session.api.retire.unwrap())(
+            session.context as *mut core::ffi::c_void,
+            job.handle as *mut core::ffi::c_void,
+        )
+    };
+    if status != OK {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            tracing::warn!(status, "neural rendering: Retire refused ({})", last_error(&session.api));
+        }
+    }
+}
+
+/// Cancel a job whose list will not be submitted as cut.
+pub(crate) fn cancel_job(job: Job) {
+    let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(session) = slot.as_mut() {
+        cancel(session, job.handle);
+    }
 }
 
 #[cfg(test)]
@@ -165,5 +649,14 @@ mod tests {
     fn off_by_default() {
         // The test process does not set CLANCY_NR; wanted() must say no.
         assert!(!wanted() || std::env::var_os("CLANCY_NR").is_some());
+    }
+
+    #[test]
+    fn abi_layouts_match_the_published_header() {
+        assert_eq!(std::mem::size_of::<Api>(), 136);
+        assert_eq!(std::mem::offset_of!(FrameInfo, color), 48);
+        assert_eq!(std::mem::offset_of!(FrameInfo, depth), 136);
+        assert_eq!(std::mem::size_of::<FrameInfo>(), 152);
+        assert_eq!(std::mem::size_of::<CreateInfo>(), 40);
     }
 }

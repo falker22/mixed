@@ -202,6 +202,11 @@ fn menu_choices_on(s: &Settings, layer: Option<&Layer>, nvidia: bool) -> (Values
     file.push(("texture_detail", s.get("texture_detail").into()));
     file.push(("texture_upgrades_a_frame", s.get("texture_upgrades").into()));
     file.push(("first_person", s.get("first_person").into()));
+    // Mixed: the vignette left out, as the newer Clancy defaults (1.9.6), only
+    // while its switch is on; off, the game's own choice (F10) is left alone.
+    if s.on("mx_vignette_off") {
+        file.push(("vignette", "off".into()));
+    }
     // V-Sync: the F10 menu's own switch (each present waits for the screen's refresh).
     file.push(("vsync", s.get("vsync").into()));
     if s.get("window_mode") != "fullscreen" {
@@ -690,6 +695,38 @@ pub fn set_ini_values(path: &Path, values: &Values) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
+/// Mixed: the optional Neural Rendering package as the launcher finds it, for
+/// the Advanced page's honest state line. The game probes the same layout
+/// (`clancy_gpu::nr`): a backend DLL with the public ABI beside the model the
+/// user extracted. The folder is `nr` beside `clancy.exe` (`bin\nr`, where
+/// the game looks by itself) or beside the launcher (`nr`, handed over by
+/// `CLANCY_NR_PATH`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NrPackage {
+    /// No `nr` folder in either place.
+    Missing,
+    /// A folder, but no backend DLL in it.
+    NoBackend,
+    /// The backend, but no user-extracted model.
+    NoModel,
+    /// Backend and model present; the ABI handshake is the game's, at Play.
+    Ready,
+}
+
+pub fn nr_package(layer: &Layer) -> (NrPackage, Option<PathBuf>) {
+    let dir = [layer.bin.join("nr"), layer.home.join("nr")].into_iter().find(|d| d.is_dir());
+    let Some(dir) = dir else { return (NrPackage::Missing, None) };
+    let backend = ["MochizukiNrRuntime.dll", "LmxxfNrRuntime.dll"].iter().any(|n| dir.join(n).is_file());
+    if !backend {
+        return (NrPackage::NoBackend, Some(dir));
+    }
+    let model = ["dlssnr.bin", "dlssnr-small.bin"].iter().any(|n| dir.join("dlssnr-amd").join(n).is_file());
+    if !model {
+        return (NrPackage::NoModel, Some(dir));
+    }
+    (NrPackage::Ready, Some(dir))
+}
+
 /// The environment `clancy.exe` starts with, in order (a later name replaces an earlier one, the
 /// case of names ignored).
 pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str) -> Vec<(String, String)> {
@@ -877,9 +914,24 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
         ("mx_texheap", "CLANCY_TEXHEAP_COMPACT", "1"),
         ("mx_rt_compact", "CLANCY_RT_COMPACT_PREBUILT", "1"),
         ("mx_low_ram", "CLANCY_LOW_RAM", "1"),
+        ("mx_aniso16", "CLANCY_ANISO_16", "1"),
     ] {
         if s.on(key) {
             set(&mut e, var, value.into());
+        }
+    }
+    // Mixed: Neural Rendering's probe and handshake, asked for by its switch
+    // (the pass is not wired yet; absence or refusal changes no picture).
+    if s.on("mx_nr") {
+        set(&mut e, "CLANCY_NR", "1".into());
+        let scale = match s.get("mx_nr_scale") {
+            "50" => "50",
+            "100" => "100",
+            _ => "75",
+        };
+        set(&mut e, "CLANCY_NR_SCALE", scale.into());
+        if let (_, Some(dir)) = nr_package(layer) {
+            set(&mut e, "CLANCY_NR_PATH", dir.display().to_string());
         }
     }
     if s.get("pipeline_wait") != "off" {
@@ -1054,6 +1106,22 @@ fn launch(s: &Settings, layer: &Layer, preload: bool) -> anyhow::Result<(Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_nr_package_state_follows_what_is_in_the_folder() {
+        let d = scratch("nr");
+        let layer = Layer { exe: d.join("bin/clancy.exe"), bin: d.join("bin"), replace: None, home: d.clone(), data: d.join("data") };
+        assert_eq!(nr_package(&layer).0, NrPackage::Missing);
+        std::fs::create_dir_all(d.join("nr")).unwrap();
+        assert_eq!(nr_package(&layer).0, NrPackage::NoBackend);
+        std::fs::write(d.join("nr/LmxxfNrRuntime.dll"), "").unwrap();
+        assert_eq!(nr_package(&layer).0, NrPackage::NoModel);
+        std::fs::create_dir_all(d.join("nr/dlssnr-amd")).unwrap();
+        std::fs::write(d.join("nr/dlssnr-amd/dlssnr.bin"), "").unwrap();
+        let (state, dir) = nr_package(&layer);
+        assert_eq!(state, NrPackage::Ready);
+        assert_eq!(dir, Some(d.join("nr")));
+    }
 
     #[test]
     fn the_shader_notice_follows_the_programs_translated_again() {

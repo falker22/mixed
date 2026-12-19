@@ -1,53 +1,69 @@
-# Neural Rendering (AMD) — estado e plano
+# Neural Rendering (AMD) — passe aberto ativo
 
-Desligado por padrão. `CLANCY_NR=1` liga a sonda e o handshake;
-`CLANCY_NR_SCALE=50|75|100` (padrão 75) é a escala do modelo que o passe
-vai usar. O passe ainda não está ligado: a imagem não muda.
+Desligado por padrão, sem custo desligado. `CLANCY_NR=1` (ou o interruptor
+no launcher) liga o passe; `CLANCY_NR_SCALE=50|75|100` (padrão 75) é a
+escala do modelo. O passe roda **antes do upscaler**, como o runtime
+aberto foi desenhado.
 
-## Correção de premissa (18/12/2026)
-
-Três runtimes dividem o nome DLSSNR-AMD, e só um tem ABI pública:
+## Os três runtimes (correção de premissa, 18/12/2026)
 
 - **lmxxf / Mochizuki C ABI** (`LmxxfNrGetApi`, ABI 1, negociação por
-  `struct_size`; lmxxf MIT, host OpenNR GPL-3.0): é contra ela que a
-  Mixed fala. Pacote: `nr\MochizukiNrRuntime.dll` (ou
-  `LmxxfNrRuntime.dll`) + `nr\dlssnr-amd\dlssnr.bin` /
-  `dlssnr-small.bin` + shaders do pacote.
+  `struct_size`; lmxxf MIT, mochizuki0323/DLSSNR-AMD MIT, host OpenNR
+  GPL-3.0): é contra ela que a Mixed fala, e é ela que roda.
 - **Daniel 0.9.0** (o instalado no PC do Fernando, via AMDNR
   0.3.5.8.32): proprietário, sem ABI publicada, licença proíbe embutir
-  em outro launcher. Nunca chamado daqui; o caminho legítimo é rodar o
-  AMDNR/NeuralHub por fora.
+  em outro launcher. Nunca chamado daqui. Uma build anterior já tinha
+  sonda e handshake, mas nenhum passe — por isso ele não era usável.
 - **AMDNR 0.3.5.8.32**: C-ABI própria citada nas releases, fonte ainda
-  não publicada (prometida pra v0.3.6). Sem header, compatibilidade não
-  se assume.
+  não publicada. Sem header, compatibilidade não se assume.
 
-A fatia 1 sondava `nr\dlssnr_amd.dll`, arquivo que não existe em nenhum
-runtime. Corrigido.
+## Como o passe entra
 
-## O que existe hoje (fatia 2)
+No dispatch do FSR, a lista do título é cortada em duas partes
+(`crates/clancy-gpu/src/list.rs`, mesmo mecanismo dos cortes por espera):
 
-- Sonda do layout real do pacote e log honesto de cada estado.
-- Handshake: carrega a DLL só com `CLANCY_NR=1`, resolve
-  `LmxxfNrGetApi`, pede ABI 1 no tamanho legado documentado (136) e só
-  aceita status 0. Recusa = NR desligado, imagem intacta. A tabela de
-  funções ainda não é usada: as duas variantes publicadas do header
-  divergiram depois do prefixo legado.
-- Modelo: é da NVIDIA. Nunca redistribuído, nunca baixado. O usuário
-  extrai da própria `nvngx_dlssnr.dll` (310.8.0 ou 310.9.16).
+1. Parte produtora: `PrepareFrame` + `RecordInputs` com cor, motion
+   vectors e depth (depth só no mochizuki; o lmxxf recebe o FrameInfo
+   até os campos de depth, como o header manda).
+2. A fila submete a produtora, chama `EnqueueHip` na fila gráfica do
+   host e só então submete a consumidora (`crates/clancy-gpu/src/queue.rs`).
+3. Parte consumidora: `RecordOutputs` + dispatch do FSR lendo o
+   `private_output` do job como cor. `Retire` depois da submissão da
+   consumidora.
 
-## Bloqueio do passe ativo, com evidência
+Qualquer recusa — sem pacote, sem modelo, ABI diferente, chamada
+recusada — mantém a cor normal e anota o porquê no log. Sessão que não
+sobe desliga o NR no processo. Falha de enqueue usa o fallback de saída
+zerada do runtime (`ZERO_OUTPUT_FALLBACK`).
 
-O runtime foi desenhado pra rodar **antes do upscaler**, escrevendo num
-`private_output` que o SR consome, com a command list cortada em duas
-metades e fences entre D3D12 e o device Vulkan próprio. O plano antigo
-(dispatch pós-upscaler, antes do FG) diverge desse desenho. Antes de
-codar o passe é preciso decidir onde a lista da Mixed corta com
-segurança e fixar qual variante de header (lmxxf upstream × OpenNR)
-casa com o pacote que o Fernando montar. Guias depth/motion já existem
-via Ray Reconstruction (`dlssd.rs`); depth é opcional na ABI.
+## O pacote opcional `nr\`
+
+Ao lado do launcher (ou em `CLANCY_NR_PATH`):
+
+```
+nr\MochizukiNrRuntime.dll        (ou LmxxfNrRuntime.dll)
+nr\dlssnr-amd\dlssnr.bin         (ou dlssnr-small.bin)
+nr\dlssnr-amd\...                (shaders do pacote)
+```
+
+O modelo é da NVIDIA: nunca redistribuído, nunca baixado pela Mixed. O
+jogador extrai da própria `nvngx_dlssnr.dll` (310.8.0 ou 310.9.16).
+
+## Como testar
+
+1. Montar o pacote acima, ligar o interruptor no launcher (escala 75).
+2. Log esperado: `neural rendering: package ready`, depois
+   `session ready; the pass runs before the upscaler` e
+   `first frame prepared`. Recusa aparece como
+   `PrepareFrame refused (...)` ou `off for this process`, com a imagem
+   normal.
+3. A/B no mesmo ponto, sem limite de FPS: screenshot com NR desligado e
+   ligado (75, depois 50 e 100) e frame time médio + 1% low de cada um,
+   com o `play.log` guardado.
 
 ## Critério de ficar
 
 Ligado só se, medido no PC do Fernando (RX 9070 XT, 1440p), o custo a
 75% ficar dentro do orçamento combinado e a imagem for preferida lado a
-lado. NR não é lossless: é decisão visual dele.
+lado. NR não é lossless: é decisão visual dele. Compilação do motor é
+prova do Actions; comportamento, do PC dele.

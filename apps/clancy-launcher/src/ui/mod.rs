@@ -920,9 +920,15 @@ impl App {
                     "console" => self.t("console"),
                     "frame_generation" => self.t("framegen"),
                     "quality_ultra" => self.t("ultra"),
+                    "sharpening" => self.t("sharpening"),
                     _ => self.t("texture"),
                 };
-                let (from, to) = if key == "quality_ultra" { (self.t("on").to_owned(), self.t("off").to_owned()) } else { (self.label_of(key, &now), self.label_of(key, &want)) };
+                let (from, to) = if key == "quality_ultra" {
+                    let word = |v: &str| if v == "on" { self.t("on").to_owned() } else { self.t("off").to_owned() };
+                    (word(&now), word(&want))
+                } else {
+                    (self.label_of(key, &now), self.label_of(key, &want))
+                };
                 lines.push(format!("{name}: {from}  ->  {to}"));
                 changes.push((key, want));
             }
@@ -959,6 +965,7 @@ impl App {
             system::Profile::SeriesX => "prof_high",
             system::Profile::High => "prof_high",
             system::Profile::Ps5Pro => "prof_ps5pro",
+            system::Profile::BeyondConsole => "prof_beyond",
         });
         if lines.is_empty() {
             self.say(fmt(self.t("m_profile_same"), &[name]), Kind::Info);
@@ -1082,6 +1089,7 @@ impl App {
                 v
             }
             "fg_backend" => vec![("ngx".into(), t("v_fg_clancy")), ("streamline".into(), "NVIDIA Streamline".into())],
+            "mx_nr_scale" => ["50", "75", "100"].iter().map(|v| ((*v).to_owned(), format!("{v}%"))).collect(),
             "frame_generation" => {
                 let mut v = vec![
                     ("off".to_owned(), t("v_off_f")),

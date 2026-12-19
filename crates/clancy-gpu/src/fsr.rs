@@ -135,6 +135,34 @@ fn pre_exposure_override() -> Option<f32> {
         .get_or_init(|| parse_pre_exposure(std::env::var("CLANCY_FSR_PRE_EXPOSURE").ok().as_deref()))
 }
 
+/// The title's exposure writer subtracts 10 EV before `v_exp_f32`, so its
+/// 1x1 exposure texture holds values near `2^-10` of the exposed colour;
+/// FidelityFX's auto-exposure aims `(colour / pre_exposure) * exposure`
+/// at `1 / 9.6`. Scaling the title's pre-exposure by `9.6 / 1024` when
+/// (and only when) the exposure texture is passed restores the exposed
+/// colour to FSR's range while the final multiply keeps output
+/// brightness (concept from PengVIn 0.3.0, lobomfz/PengVIn,
+/// GPL-3.0-or-later, commit 9293224; reimplemented here).
+/// `CLANCY_FSR_PRE_EXPOSURE_SCALE=0` restores the title's value.
+const TITLE_EXPOSURE_PRE_SCALE: f32 = 9.6 / 1024.0;
+
+static PRE_EXPOSURE_SCALE: OnceLock<bool> = OnceLock::new();
+
+fn pre_exposure_scale() -> bool {
+    *PRE_EXPOSURE_SCALE.get_or_init(|| {
+        std::env::var("CLANCY_FSR_PRE_EXPOSURE_SCALE")
+            .map_or(true, |v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+fn effective_pre_exposure(title: f32, has_exposure_texture: bool, scale: bool) -> f32 {
+    if !has_exposure_texture || !scale {
+        return title;
+    }
+    let base = if title.is_finite() && title > 0.0 { title } else { 1.0 };
+    base * TITLE_EXPOSURE_PRE_SCALE
+}
+
 /// Each runtime's answer ([`ffx::Library`]), at the first ask.
 static PREPARED: [OnceLock<Result<String, String>>; 2] = [const { OnceLock::new() }; 2];
 
@@ -442,6 +470,62 @@ pub(crate) fn card_name(library: ffx::Library) -> &'static str {
 /// the host texture is, the runtime's views being made of it), and the
 /// layer's sharpening ([`crate::sharpen`]; the title asks none).
 pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_list: This) -> u32 {
+    // Neural Rendering (`crate::nr`), when asked for: prepare the frame
+    // and record its inputs into the producer part, cut the title list
+    // there, and let the consumer part record the outputs and dispatch
+    // FSR over the network's private output. Any refusal keeps the
+    // plain colour and the uncut list.
+    if crate::nr::wanted() {
+        // SAFETY: the title's description of this type.
+        let title = unsafe { desc.cast::<DispatchUpscale>().read_unaligned() };
+        let named = title.resources.map(|r| r.resource as This);
+        let mut prepared = None;
+        crate::list::with_state(title_list, |list, _state| {
+            let color = crate::dlss::input_resource(list, named[0]);
+            let depth = crate::dlss::input_resource(list, named[1]);
+            let motion = crate::dlss::input_resource(list, named[2]);
+            if let (Some(color), Some(motion)) = (color, motion) {
+                prepared = crate::nr::prepare(
+                    list.list.as_raw() as usize,
+                    &crate::nr::Guides {
+                        color: color.as_raw() as usize,
+                        color_state: legacy_state(title.resources[0].state),
+                        motion: motion.as_raw() as usize,
+                        motion_state: legacy_state(title.resources[2].state),
+                        motion_scale: title.vectors_scale,
+                        depth: depth.map_or(0, |d| d.as_raw() as usize),
+                        depth_state: legacy_state(title.resources[1].state),
+                        depth_inverted: ctx_flags & DEPTH_INVERTED != 0,
+                        render: title.render,
+                        reset: title.reset != 0,
+                    },
+                );
+            }
+        });
+        if let Some(prepared) = prepared {
+            let output = prepared.output;
+            let again = prepared.job.again();
+            if crate::list::cut_for_nr(title_list, prepared.job) {
+                return dispatch_nr(ctx, ctx_flags, desc, title_list, output, Some(again));
+            }
+            // cut_for_nr cancelled the job; fall through to plain FSR.
+        }
+    }
+    dispatch_nr(ctx, ctx_flags, desc, title_list, 0, None)
+}
+
+/// [`dispatch`] proper; `nr_output` is the Neural Rendering job's
+/// private output (raw `ID3D12Resource*`), or 0 for the plain colour.
+/// With an output, the consumer part records the job's outputs first
+/// and FSR reads the private output as its colour.
+fn dispatch_nr(
+    ctx: &Context,
+    ctx_flags: u32,
+    desc: *const u8,
+    title_list: This,
+    nr_output: usize,
+    nr_job: Option<crate::nr::Job>,
+) -> u32 {
     let _zone = clancy_tracy::zone!("upscaler: FSR dispatch");
     // SAFETY: the title's description of this type.
     let title = unsafe { desc.cast::<DispatchUpscale>().read_unaligned() };
@@ -469,12 +553,32 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         for &(i, from, to) in &moved {
             crate::barriers::title_transition(list, named[i] as usize, u32::MAX, from, to);
         }
-        let host: Vec<_> = (0..7)
+        let mut host: Vec<_> = (0..7)
             .map(|i| match i {
                 OUTPUT => crate::dlss::output_resource(list, named[i]),
                 _ => crate::dlss::input_resource(list, named[i]),
             })
             .collect();
+        // The NR consumer part: record the job's outputs, then FSR reads
+        // the private output as its colour. The job itself travels with
+        // the cut part; the queue enqueues and retires it.
+        let nr_colour;
+        if nr_output != 0 {
+            if let Some(job) = &nr_job {
+                crate::nr::record_outputs(job, list.list.as_raw() as usize);
+            }
+            // SAFETY: the runtime's private output, alive until the job
+            // retires behind this part's submission.
+            nr_colour = unsafe {
+                windows::Win32::Graphics::Direct3D12::ID3D12Resource::from_raw_borrowed(
+                    &(nr_output as *mut c_void),
+                )
+                .cloned()
+            };
+            if nr_colour.is_some() {
+                host[0] = nr_colour.as_ref();
+            }
+        }
         let missing: Vec<usize> = REQUIRED.into_iter().chain([OUTPUT]).filter(|&i| host[i].is_none()).collect();
         let mut result = None;
         if missing.is_empty() {
@@ -492,10 +596,23 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             let sharpness = crate::sharpen::strength();
             d.sharpen = u8::from(sharpness > 0.0);
             d.sharpness = sharpness;
-            if runtime.library == ffx::Library::Amd
-                && let Some(pre_exposure) = pre_exposure_override() {
+            if runtime.library == ffx::Library::Amd {
+                if let Some(pre_exposure) = pre_exposure_override() {
                     d.pre_exposure = pre_exposure;
+                } else if host[3].is_some() && pre_exposure_scale() {
+                    let title_pre_exposure = d.pre_exposure;
+                    d.pre_exposure = effective_pre_exposure(title_pre_exposure, true, true);
+                    static SAID: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    if !SAID.swap(true, Relaxed) {
+                        tracing::info!(
+                            title_pre_exposure,
+                            pre_exposure = d.pre_exposure,
+                            "FSR: pre-exposure scaled by 9.6/1024 for the title's exposure texture (CLANCY_FSR_PRE_EXPOSURE_SCALE=0 restores the title's value; said once)"
+                        );
+                    }
                 }
+            }
             let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
             // SAFETY: the runtime's context, an open host list and live
             // host resources.
@@ -573,7 +690,7 @@ pub(crate) fn report(frames: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{default_version, parse_pre_exposure, parse_without_auto_exposure};
+    use super::{default_version, effective_pre_exposure, parse_pre_exposure, parse_without_auto_exposure};
     use crate::amdgen::AmdGen;
 
     #[test]
@@ -597,6 +714,14 @@ mod tests {
         assert!(parse_without_auto_exposure(Some(" off ")));
         assert!(parse_without_auto_exposure(Some("FALSE")));
         assert!(parse_without_auto_exposure(Some("no")));
+    }
+
+    #[test]
+    fn pre_exposure_scaled_only_with_exposure_texture() {
+        assert_eq!(effective_pre_exposure(1.0, false, true), 1.0);
+        assert_eq!(effective_pre_exposure(1.0, true, false), 1.0);
+        assert!((effective_pre_exposure(1.0, true, true) - 9.6 / 1024.0).abs() < 1e-9);
+        assert!((effective_pre_exposure(f32::NAN, true, true) - 9.6 / 1024.0).abs() < 1e-9);
     }
 
     #[test]

@@ -1557,11 +1557,47 @@ fn claim(p: &Pending) -> bool {
 /// ([`super::blobs::in_play`]).
 fn make_here(p: &Pending) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
+    // Mixed: mid-frame PSO profile (`CLANCY_PSO_PROFILE`, on unless
+    // `=0`): a pipeline a title thread makes itself is frame time spent
+    // compiling, so count them, sum and worst, and say it every hundred
+    // and at once past a frame's budget. Off, no clock is read.
+    let started = pso_profile().then(Instant::now);
     super::blobs::in_play(|| p.make());
+    if let Some(started) = started {
+        let us = started.elapsed().as_micros() as u64;
+        let n = PSO_MIDFRAME.fetch_add(1, Ordering::Relaxed) + 1;
+        let total = PSO_MIDFRAME_US.fetch_add(us, Ordering::Relaxed) + us;
+        PSO_MIDFRAME_WORST.fetch_max(us, Ordering::Relaxed);
+        if us >= 16_000 {
+            tracing::warn!(
+                ms = us / 1000,
+                made_here = n,
+                "pipeline: made on a title thread mid-frame past a frame's budget (CLANCY_PSO_PROFILE)"
+            );
+        } else if n.is_multiple_of(100) {
+            tracing::info!(
+                made_here = n,
+                mean_us = total / n,
+                worst_ms = PSO_MIDFRAME_WORST.load(Ordering::Relaxed) / 1000,
+                "pipeline: mid-frame creations on title threads (CLANCY_PSO_PROFILE)"
+            );
+        }
+    }
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
     finished(p);
 }
+
+fn pso_profile() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CLANCY_PSO_PROFILE").map_or(true, |v| v.trim() != "0"))
+}
+
+/// Mid-frame creations on title threads: how many, their microseconds
+/// in all, and the worst one's.
+static PSO_MIDFRAME: AtomicU64 = AtomicU64::new(0);
+static PSO_MIDFRAME_US: AtomicU64 = AtomicU64::new(0);
+static PSO_MIDFRAME_WORST: AtomicU64 = AtomicU64::new(0);
 
 /// Pipelines made by the title's threads that waited for them ([`claim`]).
 static MADE_HERE: AtomicU64 = AtomicU64::new(0);

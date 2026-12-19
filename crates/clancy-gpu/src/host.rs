@@ -7033,6 +7033,10 @@ thread_local! {
     /// The submitting thread's plan for the submission it prepares.
     static PLANNED: std::cell::RefCell<FastMap<usize, Planned>> =
         std::cell::RefCell::new(FastMap::default());
+    /// Mixed: scratch buffers of [`plan_card_order`], reused across
+    /// submissions (`crate::perf_flags::submit_cache`).
+    static SUBMIT_BUFFERS: std::cell::RefCell<(Vec<usize>, Vec<usize>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
 }
 
 /// Whether the submission's plan takes `step` to the card.
@@ -7177,8 +7181,13 @@ fn plan_card_order(runs: &[&HostList]) {
     let mut plan: FastMap<usize, Planned> = PLANNED.with(|p| std::mem::take(&mut *p.borrow_mut()));
     // The buffers the card copies read and write: one list does them all,
     // and a buffer is not both (each stays in one state there).
-    let mut reads: Vec<usize> = Vec::new();
-    let mut writes: Vec<usize> = Vec::new();
+    let (mut reads, mut writes) = if crate::perf_flags::submit_cache() {
+        SUBMIT_BUFFERS.with(|b| std::mem::take(&mut *b.borrow_mut()))
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    reads.clear();
+    writes.clear();
     fn take(reads: &mut Vec<usize>, writes: &mut Vec<usize>, from: &[usize], to: usize) -> bool {
         if from.iter().any(|f| writes.contains(f) || *f == to) || reads.contains(&to) {
             return false;
@@ -7359,6 +7368,11 @@ fn plan_card_order(runs: &[&HostList]) {
         }
     }
     PLANNED.with(|p| *p.borrow_mut() = plan);
+    if crate::perf_flags::submit_cache() {
+        reads.clear();
+        writes.clear();
+        SUBMIT_BUFFERS.with(|b| *b.borrow_mut() = (reads, writes));
+    }
 }
 
 /// After the submission's write-watch asking: takes off the plan
@@ -11853,6 +11867,16 @@ impl Host {
         // landing wakes: not here, on the thread the frame waits for, nor
         // on the relay, whose landings every settle waits for.)
         n_lists
+    }
+
+    /// The host device and graphics queue as raw pointers, for the open
+    /// Neural Rendering runtime's session (`crate::nr`): it creates its
+    /// own device beside ours and orders its work on this queue.
+    pub(crate) fn nr_device_queue(&self) -> (usize, usize) {
+        (
+            self.device.as_raw() as usize,
+            self.queues[crate::queues::GRAPHICS].as_raw() as usize,
+        )
     }
 
     /// Runs `list`, a closed list of frame generation's

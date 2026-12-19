@@ -12,7 +12,13 @@ Achievements page: the game's own achievements first, by number with the percent
 game itself reports (the catalog of ids, gamerscore and secret flags is PengVIn 0.3.0's
 built-in one — lobomfz/PengVIn, GPL-3.0-or-later, commit 9293224 — which has no official
 names to give, so none are shown), then Mixed's own achievements, worked out from what
-the Map page found. Everything else is Clancy's, credited below. The ray-traced passes' counters
+the Map page found. The FSR pre-exposure scale (CLANCY_FSR_PRE_EXPOSURE_SCALE) reimplements a concept
+from PengVIn 0.3.0 (lobomfz/PengVIn, GPL-3.0-or-later, commit 9293224), as are
+the frame-generation guard (CLANCY_FG_GUARD) and the dynamic kept-mip ceiling
+(CLANCY_KEPT_DYNAMIC). The submission planner's reused scratch buffers
+(CLANCY_SUBMIT_CACHE) reimplement a concept from VODKA
+(https://github.com/skuza-oss/vodka, GPL-3.0-or-later). Everything
+else is Clancy's, credited below. The ray-traced passes' counters
 in the card's memory (CLANCY_RT_COUNTS) are Clancy 1.9.4's, commit 74c44eef,
 following Darner (https://git.gtahub.st/TrustNo1/Darner, commit aff4765 by
 trustno1-coder, GPL-3.0-or-later); the same idea is in larp's pull request
@@ -187,6 +193,14 @@ embedded hash-to-pin table (apps/clancy-launcher/src/mapa/savepins.tsv)
 derived from the save names and hashes in NotHGM/gta6-hash-database (MIT)
 matched against the pin keys and positions of GTAVIMap and Open GTA 6 Map
 above.
+
+Neural Rendering (optional, off by default) talks to the public
+lmxxf/Mochizuki C ABI (LmxxfNrGetApi, ABI 1) of the open DLSSNR-AMD
+runtimes: mochizuki0323/DLSSNR-AMD (MIT) and lmxxf's port (MIT), as
+hosted by OpenNR (GPL-3.0). The backend DLL and the neural model are
+not in this repository and are never downloaded by Mixed: the player
+places the backend in an optional nr folder and extracts the model
+from their own NVIDIA DLL. The proprietary Daniel runtime is not used.
 
 This repository contains no game files, code or assets, and it is not
 affiliated with or endorsed by any game's developer or publisher.

@@ -459,15 +459,63 @@ pub(crate) fn second(secs: f64, fps: f64, gpu_ms: f64, draws: f64) {
     };
     for line in lines {
         match line {
-            Line::Info(l) => tracing::info!("{l}"),
-            Line::Warn(l) => tracing::warn!("{l}"),
+            Line::Info(l) => {
+                snapshot(&l);
+                tracing::info!("{l}")
+            }
+            Line::Warn(l) => {
+                snapshot(&l);
+                tracing::warn!("{l}")
+            }
         }
+    }
+}
+
+/// Mixed: every line above is also appended to a snapshot file and
+/// flushed to disk (`sync_all`) at once, so the last minute's figures
+/// survive a crash or a reboot that takes `play.log`'s tail with it.
+/// `CLANCY_SNAPSHOT=<path>` chooses the file, `=1` (or unset) writes
+/// `snapshot.log` beside the working directory, `=0`/`off` writes none.
+/// A write that fails is said once and never retried loudly.
+fn snapshot(line: &str) {
+    use std::io::Write;
+    static PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    let path = PATH.get_or_init(|| snapshot_path(std::env::var("CLANCY_SNAPSHOT").ok().as_deref()));
+    let Some(path) = path else { return };
+    static FAILED: std::sync::Once = std::sync::Once::new();
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| {
+            writeln!(f, "{line}")?;
+            f.sync_all()
+        });
+    if let Err(e) = written {
+        FAILED.call_once(|| tracing::warn!("session watch: snapshot file not written ({e}); CLANCY_SNAPSHOT=0 silences this"));
+    }
+}
+
+fn snapshot_path(value: Option<&str>) -> Option<std::path::PathBuf> {
+    match value.map(str::trim) {
+        Some("0") | Some("off") | Some("false") | Some("no") => None,
+        None | Some("") | Some("1") | Some("on") => Some("snapshot.log".into()),
+        Some(path) => Some(path.into()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_snapshot_path_follows_its_switch() {
+        assert_eq!(snapshot_path(None), Some("snapshot.log".into()));
+        assert_eq!(snapshot_path(Some("1")), Some("snapshot.log".into()));
+        assert_eq!(snapshot_path(Some("0")), None);
+        assert_eq!(snapshot_path(Some("off")), None);
+        assert_eq!(snapshot_path(Some(" C:/logs/snap.log ")), Some("C:/logs/snap.log".into()));
+    }
 
     fn s(fps: f64, gpu_ms: f64, draws: f64) -> Sample {
         Sample {

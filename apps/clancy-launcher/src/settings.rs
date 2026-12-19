@@ -36,7 +36,9 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("upscaler", "fsr native"),
     ("fsr_version", "newest"),
     ("dlss_version", "newest"),
-    ("sharpening", "default"),
+    // Mixed: the mild sharpening the newer Clancy defaults to (1.9.6); a
+    // settings file already written keeps the choice it holds.
+    ("sharpening", "0.2"),
     ("frame_generation", "off"),
     ("fg_backend", "ngx"),
     ("texture_detail", "full"),
@@ -78,6 +80,10 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("mx_texheap", "off"),
     ("mx_rt_compact", "off"),
     ("mx_low_ram", "off"),
+    ("mx_vignette_off", "off"),
+    ("mx_aniso16", "off"),
+    ("mx_nr", "off"),
+    ("mx_nr_scale", "75"),
     ("metrics", "off"),
     ("pipelines_all", "off"),
     ("pipeline_wait", "off"),

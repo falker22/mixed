@@ -608,6 +608,13 @@ pub enum Profile {
     /// The look of the console's PS5 Pro version: its graphics options
     /// ([`PS5_PRO`]) at 60 FPS, the upscaler at quality.
     Ps5Pro,
+    /// Mixed: beyond the console — the Series X as the base, drawn at the
+    /// native size with full textures, the ultra quality switch on (the
+    /// game's own options, ray tracing among them, at their ultra level),
+    /// detail and distant textures farther, mild sharpening. The console's
+    /// own post-processing stays as the title draws it. No frame rate is
+    /// promised: the cap is 60 and a strong card is assumed.
+    BeyondConsole,
 }
 
 /// The game's own options of the PS5 Pro profile: the PS5 Pro version's look
@@ -717,6 +724,9 @@ pub fn profile(hw: &Hardware, profile: Profile) -> (Choices, Choices) {
             false,
         ),
         Profile::Ps5Pro => ("quality", "60", if known && v < 9.0 { "1 level down" } else { "full" }, "series-x", false),
+        // Native size and full textures whatever the card: the card's own
+        // note says a strong PC, and the dialog lists every change.
+        Profile::BeyondConsole => ("native", "60", "full", "series-x", false),
     };
     let mut ours = vec![
         ("upscaler", format!("{by} {upscaler}")),
@@ -728,12 +738,19 @@ pub fn profile(hw: &Hardware, profile: Profile) -> (Choices, Choices) {
     if ultra_off {
         ours.push(("quality_ultra", "off".to_owned()));
     }
+    if profile == Profile::BeyondConsole {
+        // The most ray tracing the title's own options offer (the ultra
+        // switch), and the mild sharpening the newer Clancy defaults to.
+        ours.push(("quality_ultra", "on".to_owned()));
+        ours.push(("sharpening", "0.2".to_owned()));
+    }
     let (render, grass, textures, people) = match profile {
         Profile::Light => ("0.75", "0.5", "0.75", "50%"),
         Profile::Balanced | Profile::SeriesS => ("1", "1", "1", "100%"),
         Profile::SeriesX => ("1.25", "1", "1", "100%"),
         Profile::High => ("1.5", "1", "1", "100%"),
         Profile::Ps5Pro => ("1", "1", "1", "100%"),
+        Profile::BeyondConsole => ("1.5", "1", "1.5", "100%"),
     };
     let mut game = vec![
         ("object_detail_distance", render.to_owned()),
@@ -1029,6 +1046,20 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(keys.len(), PS5_PRO.len());
+    }
+
+    #[test]
+    fn the_beyond_console_profile_is_native_full_and_ultra() {
+        let get = |list: &[(&str, String)], k: &str| list.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+        let (ours, game) = profile(&hw("AMD Radeon RX 9070 XT", 16.0, 2560, 1440, 240), Profile::BeyondConsole);
+        assert_eq!(get(&ours, "upscaler").unwrap(), "fsr native");
+        assert_eq!(get(&ours, "console").unwrap(), "series-x");
+        assert_eq!(get(&ours, "texture_detail").unwrap(), "full");
+        assert_eq!(get(&ours, "quality_ultra").unwrap(), "on");
+        assert_eq!(get(&ours, "sharpening").unwrap(), "0.2");
+        assert_eq!(get(&ours, "frame_generation").unwrap(), "off");
+        assert_eq!(get(&game, "object_detail_distance").unwrap(), "1.5");
+        assert_eq!(get(&game, "texture_distance_all").unwrap(), "1.5");
     }
 
     fn hw(gpu: &str, vram: f64, w: u32, h: u32, hz: u32) -> Hardware {

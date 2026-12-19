@@ -268,6 +268,10 @@ fn translated(target: usize) {
 struct Part {
     waits: Vec<ValueWait>,
     host: crate::host::HostList,
+    /// A Neural Rendering job recorded at this part's end
+    /// ([`cut_for_nr`]): the queue enqueues the network after this part
+    /// runs and before the next part, which reads its output.
+    nr: Option<crate::nr::Job>,
 }
 const _: () = assert!(offset_of!(List, put) == 0x18);
 const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
@@ -622,7 +626,7 @@ fn cut_with(
     }
     if let Some(done) = list.host.replace(fresh) {
         let waits = std::mem::replace(&mut list.gate, vec![wait]);
-        list.earlier.push(Part { waits, host: done });
+        list.earlier.push(Part { waits, host: done, nr: None });
     }
     // What the title set so far, on the new host list.
     if let Some(host) = list.host.as_ref() {
@@ -745,7 +749,7 @@ fn end_at_write_with(
     }
     if let Some(done) = list.host.replace(fresh) {
         let waits = std::mem::take(&mut list.gate);
-        list.earlier.push(Part { waits, host: done });
+        list.earlier.push(Part { waits, host: done, nr: None });
     }
     // What the title set so far, on the new host list.
     if let Some(host) = list.host.as_ref() {
@@ -762,7 +766,53 @@ fn end_at_write_with(
 /// Whether title list `list` recorded a wait for a memory value: then a
 /// submission gives it to its queue part by part ([`detach_parts`]).
 fn waits_in(list: &List) -> bool {
-    !list.gate.is_empty() || list.earlier.iter().any(|p| !p.waits.is_empty())
+    !list.gate.is_empty()
+        || list.earlier.iter().any(|p| !p.waits.is_empty() || p.nr.is_some())
+}
+
+/// A Neural Rendering job's inputs were recorded into list `this`
+/// (`crate::nr`): the list is cut there, as at a wait ([`cut`]), so the
+/// producer part runs, the queue enqueues the network, and the consumer
+/// part — the upscaler dispatch reading the job's output, and whatever
+/// the title records after it — runs behind it. False: no host list for
+/// the consumer part; the caller cancels the job and the dispatch keeps
+/// the plain colour in the uncut list.
+pub(crate) fn cut_for_nr(this: This, job: crate::nr::Job) -> bool {
+    if this.is_null() {
+        crate::nr::cancel_job(job);
+        return false;
+    }
+    settle(this);
+    // SAFETY: the title passes one of our lists; a list is recorded by one
+    // thread at a time and is not submitted while it records.
+    let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    let Some(current) = list.host.as_ref() else {
+        crate::nr::cancel_job(job);
+        return false;
+    };
+    let Some(fresh) = fresh_list() else {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            tracing::warn!("neural rendering: no host list for the consumer part; the frame keeps the plain colour (said once)")
+        });
+        crate::nr::cancel_job(job);
+        return false;
+    };
+    let open = crate::query::hand_over(current);
+    current.close();
+    if let Some(done) = list.host.replace(fresh) {
+        let waits = std::mem::take(&mut list.gate);
+        list.earlier.push(Part { waits, host: done, nr: Some(job) });
+    }
+    if let Some(host) = list.host.as_ref() {
+        list.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replay(host);
+        crate::query::take_over(host, open);
+        replay_open_pix_if(list, host, crate::pix::forward_enabled());
+    }
+    true
 }
 
 /// Whether list `this` recorded a wait for a memory value (with waits cut
@@ -780,7 +830,10 @@ pub(crate) fn cut_list(this: This) -> bool {
 /// What a queue is given for submitted lists that were cut at their waits:
 /// the waits it stands at, the host lists it runs once they are met, and
 /// the order those run in.
-pub(crate) type Parts = Vec<(Vec<ValueWait>, Vec<Detached>, Vec<usize>)>;
+/// One submission entry: the waits before it, the Neural Rendering jobs
+/// to enqueue before it runs (their producer parts ran in the entry
+/// before), its host lists and their order.
+pub(crate) type Parts = Vec<(Vec<ValueWait>, Vec<crate::nr::Job>, Vec<Detached>, Vec<usize>)>;
 
 /// Takes the host sides of the submitted `lists`, part by part ([`cut`]),
 /// and leaves each list a closed host list for its next reset, as
@@ -793,7 +846,7 @@ pub(crate) type Parts = Vec<(Vec<ValueWait>, Vec<Detached>, Vec<usize>)>;
 /// it has no wait and its host lists are in the entry being filled;
 /// otherwise the second naming is dropped (logged once).
 pub(crate) fn detach_parts(lists: &[This]) -> Parts {
-    let mut parts: Parts = vec![(Vec::new(), Vec::new(), Vec::new())];
+    let mut parts: Parts = vec![(Vec::new(), Vec::new(), Vec::new(), Vec::new())];
     // The lists taken: where its host lists are (entry, places), or none
     // for a list with a wait.
     let mut seen: Vec<(This, Option<(usize, Vec<usize>)>)> = Vec::new();
@@ -803,7 +856,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
         }
         if let Some((_, at)) = seen.iter().find(|(t, _)| *t == this) {
             match at {
-                Some((entry, places)) if entry + 1 == parts.len() => parts[*entry].2.extend_from_slice(places),
+                Some((entry, places)) if entry + 1 == parts.len() => parts[*entry].3.extend_from_slice(places),
                 _ => {
                     static ONCE: std::sync::Once = std::sync::Once::new();
                     ONCE.call_once(|| {
@@ -832,12 +885,13 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
         let uploads = std::mem::take(&mut *list.uploads.lock().unwrap_or_else(|e| e.into_inner()));
         let spare = spare_state();
         let state = std::mem::replace(&mut *list.state.lock().unwrap_or_else(|e| e.into_inner()), spare);
-        let single = gate.is_empty() && earlier.iter().all(|part| part.waits.is_empty());
-        let mut pieces: Vec<(Vec<ValueWait>, Detached)> = earlier
+        let single = gate.is_empty() && earlier.iter().all(|part| part.waits.is_empty() && part.nr.is_none());
+        let mut pieces: Vec<(Vec<ValueWait>, Option<crate::nr::Job>, Detached)> = earlier
             .into_iter()
             .map(|part| {
                 (
                     part.waits,
+                    part.nr,
                     Detached {
                         host: part.host,
                         _uploads: Vec::new(),
@@ -848,6 +902,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
             .collect();
         pieces.push((
             gate,
+            None,
             Detached {
                 host,
                 _uploads: uploads,
@@ -855,21 +910,34 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
             },
         ));
         let mut places = Vec::new();
-        for (waits, detached) in pieces {
-            if !waits.is_empty() {
-                parts.push((waits, Vec::new(), Vec::new()));
+        // Jobs whose producer part has been placed: they enqueue before
+        // the next piece's entry runs, which starts a new entry so the
+        // network is never inside one submission with its consumer.
+        let mut pending_nr: Vec<crate::nr::Job> = Vec::new();
+        for (waits, nr, detached) in pieces {
+            if !waits.is_empty() || !pending_nr.is_empty() {
+                parts.push((waits, std::mem::take(&mut pending_nr), Vec::new(), Vec::new()));
             }
             let entry = parts.len() - 1;
-            let (_, taken, order) = &mut parts[entry];
+            let (_, _, taken, order) = &mut parts[entry];
             let place = taken.len();
             order.push(place);
             taken.push(detached);
             places.push(place);
+            if let Some(job) = nr {
+                pending_nr.push(job);
+            }
+        }
+        if !pending_nr.is_empty() {
+            // A job at the very end of the submission (its consumer part
+            // is empty or was dropped): enqueue and retire it behind the
+            // producer so the runtime's output is never left dangling.
+            parts.push((Vec::new(), pending_nr, Vec::new(), Vec::new()));
         }
         seen.push((this, single.then(|| (parts.len() - 1, places))));
     }
     // (The first entry is empty if the first list begins with a wait.)
-    parts.retain(|(_, taken, _)| !taken.is_empty());
+    parts.retain(|(_, nr, taken, _)| !taken.is_empty() || !nr.is_empty());
     parts
 }
 

@@ -183,7 +183,12 @@ impl App {
                 self.hw.as_ref().map_or_else(|| self.t("reco_wait").to_owned(), |hw| hw.gpu.clone()),
                 None,
             ),
-            (if pt_br { "MÁXIMO" } else { "MAXIMUM" }, if pt_br { "Cinemático".into() } else { "Cinematic".into() }, if pt_br { "Detalhe máximo · limite de 60 FPS".into() } else { "Most detail · 60 FPS cap".into() }, Some(system::Profile::High)),
+            (
+                if pt_br { "ALÉM DO CONSOLE" } else { "BEYOND CONSOLE" },
+                self.t("prof_beyond").to_owned(),
+                if pt_br { "Nativo · textura cheia · RT ultra · sem promessa de FPS".into() } else { "Native · full textures · ultra RT · no FPS promised".into() },
+                Some(system::Profile::BeyondConsole),
+            ),
         ];
         let gap = 10.0;
         let w = ((ui.available_width() - gap * 5.0) / 6.0).max(120.0);

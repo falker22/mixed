@@ -83,8 +83,6 @@ pub struct Map {
     pub only_checked: bool,
     /// The clean starting filters were put in once (later, the person's own choice stays).
     pub defaults_set: bool,
-    /// The pins as balloons with a tail (the first look); otherwise small square icons on the spot.
-    pub balloons: bool,
     /// No "you are at an item" window outside the launcher (on top of the game).
     pub no_popup: bool,
     /// Hide items already marked as found (remembered across sessions).
@@ -93,8 +91,6 @@ pub struct Map {
     pub night_map: bool,
     /// Side panel folded away.
     pub panel_hidden: bool,
-    /// Use Open GTA 6 Map image pins instead of Mixed's own vector circle icons.
-    pub use_atlas_pins: bool,
 }
 
 /// The kinds shown at first: the collectibles, without the hundreds of random loot boxes and
@@ -210,15 +206,14 @@ pub fn load() -> Map {
                 && !l.starts_with("edicao=")
                 && !matches!(*l, "so-confirmados" | "filtros-iniciais" | "icones=baloes" | "icones2=baloes" | "aviso-fora=nao" | "esconder-pegos" | "mapa=noite" | "painel=escondido" | "icones=atlas" | "icones2=atlas")
         }).map(str::to_owned).collect(),
-        // Mixed (2026-12-18): icon style keys renamed icones= -> icones2= once,
-        // so a saved classic-atlas/balloon choice from before the loose-glyph
-        // icons resets to loose glyphs; re-ticking the checkbox saves the new key.
-        balloons: read("filtros.txt").lines().any(|l| l.trim() == "icones2=baloes"),
+        // Mixed (2026-12-18): os modos atlas/balão foram REMOVIDOS — o pino é
+        // sempre o glifo solto. As chaves icones=/icones2= antigas no
+        // filtros.txt são ignoradas na leitura (lista acima) e somem no
+        // próximo save; nenhum estado salvo volta a desenhar disco.
         no_popup: read("filtros.txt").lines().any(|l| l.trim() == "aviso-fora=nao"),
         hide_taken: read("filtros.txt").lines().any(|l| l.trim() == "esconder-pegos"),
         night_map: read("filtros.txt").lines().any(|l| l.trim() == "mapa=noite"),
         panel_hidden: read("filtros.txt").lines().any(|l| l.trim() == "painel=escondido"),
-        use_atlas_pins: read("filtros.txt").lines().any(|l| l.trim() == "icones2=atlas"),
         defaults_set: read("filtros.txt").lines().any(|l| l.trim() == "filtros-iniciais"),
         wrong: read("nao-estava.txt").lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect(),
         fixed: read("posicoes-corrigidas.txt")
@@ -247,9 +242,6 @@ pub fn save(map: &Map) -> Result<()> {
     if map.only_checked {
         filters.push("so-confirmados");
     }
-    if map.balloons {
-        filters.push("icones2=baloes");
-    }
     if map.no_popup {
         filters.push("aviso-fora=nao");
     }
@@ -261,9 +253,6 @@ pub fn save(map: &Map) -> Result<()> {
     }
     if map.panel_hidden {
         filters.push("painel=escondido");
-    }
-    if map.use_atlas_pins {
-        filters.push("icones2=atlas");
     }
     if map.defaults_set {
         filters.push("filtros-iniciais");

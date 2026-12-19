@@ -109,6 +109,12 @@ enum Held {
     Run(Vec<crate::list::Detached>, Vec<usize>, [u64; 2]),
     /// A signal of the queue's, due after what it holds before it.
     Signal(crate::fence::FenceRef, u64),
+    /// A Neural Rendering job to enqueue (`crate::nr`): its producer
+    /// part has been submitted, its consumer part is held behind this.
+    Nr(crate::nr::Job),
+    /// A Neural Rendering job to retire: its consumer part has been
+    /// submitted.
+    NrRetire(crate::nr::Job),
     /// A PIX marker/event operation ordered behind held waits/submissions.
     Pix(PixOp),
 }
@@ -357,9 +363,19 @@ fn submit_cut(this: This, lists: &[This]) {
         }
         {
             let mut held = lock(&queue(this).held);
-            for (waits, taken, order) in parts {
+            for (waits, nr, taken, order) in parts {
                 held.extend(waits.into_iter().map(Held::Value));
+                // The network enqueues between the producer entry (held
+                // before this one) and this consumer entry, and retires
+                // once the consumer has been submitted. Enqueue and
+                // retire name the same job, so both steps carry it.
+                for job in &nr {
+                    held.push(Held::Nr(job.again()));
+                }
                 held.push(Held::Run(taken, order, [0; 2]));
+                for job in nr {
+                    held.push(Held::NrRetire(job));
+                }
             }
         }
         let mut waiting = lock(&WAITING);
@@ -528,6 +544,11 @@ fn drain_held_with(forced: Option<usize>, mut on_pix: impl FnMut(&Queue, PixOp))
                         let q_ref = unsafe { &*(q as *const Queue) };
                         on_pix(q_ref, op);
                     }
+                    // The producer part has been submitted above; the
+                    // network enqueues on the host graphics queue before
+                    // the consumer part behind this is submitted.
+                    Held::Nr(job) => crate::nr::enqueue(&job),
+                    Held::NrRetire(job) => crate::nr::retire(job),
                 }
                 moved = true;
             }
@@ -634,6 +655,8 @@ pub(crate) fn held_report() -> Vec<String> {
             Some(Held::Value(wait)) => format!("{wait:?} (in memory now: {:?})", wait.now()),
             Some(Held::Run(_, order, _)) => format!("a submission of {} lists", order.len()),
             Some(Held::Signal(fence, value)) => format!("a signal of the fence {:#x} to {value}", fence.addr()),
+            Some(Held::Nr(_)) => "a Neural Rendering enqueue".to_string(),
+            Some(Held::NrRetire(_)) => "a Neural Rendering retire".to_string(),
             Some(Held::Pix(op)) => match op {
                 PixOp::SetMarker(name) => format!("a PIX marker ({name})"),
                 PixOp::BeginEvent(name) => format!("a PIX event ({name})"),

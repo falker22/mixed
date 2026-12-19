@@ -60,6 +60,19 @@ pub(crate) fn record_priority() -> bool {
     env_bool(&ON, "CLANCY_RECORD_PRIORITY", "the title's recording threads run as high as its job threads")
 }
 
+/// Mixed: the submission planner's scratch buffers (`plan_card_order`'s
+/// reads/writes) are kept per thread and reused across submissions
+/// instead of allocated fresh each one (`CLANCY_SUBMIT_CACHE`, on by
+/// default, `=0` allocates as before). Concept from VODKA
+/// (https://github.com/skuza-oss/vodka, GPL-3.0-or-later), reimplemented.
+/// Measure: submitting-thread CPU and p99 frame time, same spot, on/off
+/// (`CLANCY_SUBMIT_TIMES=1` gives the stage averages).
+#[inline]
+pub(crate) fn submit_cache() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "CLANCY_SUBMIT_CACHE", "submission planner scratch buffers reused per thread")
+}
+
 #[inline]
 pub(crate) fn fast_heap_tables() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

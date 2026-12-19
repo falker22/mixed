@@ -55,6 +55,20 @@ impl App {
         self.toggle_card(ui, "mx_texheap", "mx_texheap", "mx_texheap_note", true);
         self.toggle_card(ui, "mx_rt_compact", "mx_rt_compact", "mx_rt_compact_note", true);
         self.toggle_card(ui, "mx_low_ram", "mx_low_ram", "mx_low_ram_note", true);
+        self.toggle_card(ui, "mx_vignette_off", "mx_vignette_off", "mx_vignette_off_note", true);
+        self.toggle_card(ui, "mx_aniso16", "mx_aniso16", "mx_aniso16_note", true);
+        head(ui, self.t("grp_nr"), false);
+        self.toggle_card(ui, "mx_nr", "mx_nr", "mx_nr_note", true);
+        self.picker_card(ui, "mx_nr_scale", "mx_nr_scale", "mx_nr_scale_note", self.s.on("mx_nr"));
+        // The optional package's state, as found: the handshake itself is the
+        // game's, at Play, and the pass is not wired yet either way.
+        let state = match self.root.layer.as_ref().map(play::nr_package) {
+            Some((play::NrPackage::Ready, _)) => "mx_nr_ready",
+            Some((play::NrPackage::NoModel, _)) => "mx_nr_no_model",
+            Some((play::NrPackage::NoBackend, _)) => "mx_nr_no_backend",
+            _ => "mx_nr_missing",
+        };
+        banner(ui, self.t(state), false);
         head(ui, self.t("grp_store"), false);
         self.toggle_card(ui, "store_ultimate", "store_ultimate", "store_ultimate_note", true);
         self.toggle_card(ui, "store_vice_city", "store_vice_city", "store_vice_city_note", true);

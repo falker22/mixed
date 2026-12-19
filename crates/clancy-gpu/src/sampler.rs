@@ -72,7 +72,12 @@ impl Fields {
                 self.bias.clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX)
             },
             MaxAnisotropy: if aniso {
-                self.anisotropy.clamp(1, 16)
+                // Mixed: `CLANCY_ANISO_16=1` raises every sampler the title
+                // already filters anisotropically to 16x (the newer Clancy's
+                // opt-in, ~3-5% on an RX 7800 XT at 1440p by its notes);
+                // plain samplers stay plain. Immediate samplers in shader
+                // code are decoded with the translation and not raised.
+                if aniso_16() { 16 } else { self.anisotropy.clamp(1, 16) }
             } else {
                 1
             },
@@ -109,6 +114,18 @@ fn address(mode: u32) -> D3D12_TEXTURE_ADDRESS_MODE {
 /// largest finite values.
 fn lod(value: f32, fallback: f32) -> f32 {
     if value.is_nan() { fallback } else { value.clamp(-D3D12_FLOAT32_MAX, D3D12_FLOAT32_MAX) }
+}
+
+/// Whether `CLANCY_ANISO_16=1` asks every anisotropic sampler up to 16x.
+fn aniso_16() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let asked = std::env::var_os("CLANCY_ANISO_16").is_some_and(|v| v == "1");
+        if asked {
+            tracing::info!("samplers: anisotropic filtering raised to 16x (CLANCY_ANISO_16)");
+        }
+        asked
+    })
 }
 
 /// Whether the host device filters anisotropically with point mips

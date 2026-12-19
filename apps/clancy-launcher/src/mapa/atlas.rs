@@ -177,9 +177,48 @@ const FILES: [(&str, &str); 4] = [
     ("pins.json", "icons/pins/index.json"),
 ];
 
+/// Mixed: the kept data is a versioned snapshot. A download writes
+/// `snapshot.txt` beside the data: one line per file, its FNV-1a hash
+/// and length, so a copy changed under the launcher (a half-finished
+/// copy over the folder, another build's data) is known as such instead
+/// of silently shown. A snapshot that does not match is not used:
+/// `cached` answers none and the caller fetches again — the declared
+/// fallback. Data kept before snapshots existed has no file and is
+/// taken as it is once; the next download pins it.
+fn snapshot_hash(body: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in body.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn snapshot_line(name: &str, body: &str) -> String {
+    format!("{name} {:016x} {}", snapshot_hash(body), body.len())
+}
+
+fn snapshot_matches(dir: &std::path::Path) -> bool {
+    let Ok(pinned) = std::fs::read_to_string(dir.join("snapshot.txt")) else {
+        return true;
+    };
+    pinned.lines().filter(|l| !l.trim().is_empty()).all(|line| {
+        let mut parts = line.split_whitespace();
+        let (Some(name), Some(hash), Some(len)) = (parts.next(), parts.next(), parts.next()) else {
+            return false;
+        };
+        std::fs::read_to_string(dir.join(name)).is_ok_and(|body| {
+            format!("{:016x}", snapshot_hash(&body)) == hash && body.len().to_string() == len
+        })
+    })
+}
+
 /// The copy kept from the last download, if there is one.
 pub fn cached() -> Option<Atlas> {
     let d = dir();
+    if !snapshot_matches(&d) {
+        return None;
+    }
     let read = |n: &str| std::fs::read_to_string(d.join(n)).ok();
     let mut atlas = parse(&read(FILES[0].0)?, &read(FILES[1].0)?, &read(FILES[2].0)?, &read(FILES[3].0).unwrap_or_default())?;
     // Fetched once if missing (this runs on the map's loading thread).
@@ -206,9 +245,11 @@ pub fn download() -> Result<Atlas> {
     // version: when a refresh brings different data, the kept tiles and pins are dropped and
     // fetched again, instead of showing last month's drawing forever.
     let changed = got.iter().any(|(name, body)| std::fs::read_to_string(d.join(name)).is_ok_and(|old| old != *body));
+    let snapshot = got.iter().map(|(name, body)| snapshot_line(name, body)).collect::<Vec<_>>().join("\n");
     for (name, body) in got {
         std::fs::write(d.join(name), body)?;
     }
+    let _ = std::fs::write(d.join("snapshot.txt"), format!("{snapshot}\n"));
     if changed {
         for sub in ["tiles", "tiles-night", "pins"] {
             let _ = std::fs::remove_dir_all(d.join(sub));
@@ -223,13 +264,13 @@ pub fn download() -> Result<Atlas> {
     Ok(atlas)
 }
 
-/// Something of the project's that the map shows: a tile or a pin (never the screenshots,
-/// which are captures of the game).
+/// Something of the project's that the map shows: a tile (never the screenshots,
+/// which are captures of the game). Pin images are gone (2026-12-18): map pins
+/// are Mixed's own loose vector glyphs, drawn in `icons`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Asset {
     /// `(night, z, x, y)`
     Tile(bool, u32, u32, u32),
-    Pin(String),
 }
 
 impl Asset {
@@ -238,10 +279,6 @@ impl Asset {
         match self {
             Asset::Tile(false, z, x, y) => (format!("{SITE}/tiles/day/{z}/{z},{y},{x}.webp"), d.join("tiles").join(format!("{z}-{y}-{x}.webp"))),
             Asset::Tile(true, z, x, y) => (format!("{SITE}/tiles/night/{z}/{z},{y},{x}.webp"), d.join("tiles-night").join(format!("{z}-{y}-{x}.webp"))),
-            // (The meteorites' own pin is a rock with no pin around it: the hidden packages' pin is
-            // taken and a meteorite drawn on it, kept apart from the site's.)
-            Asset::Pin(p) if p == "meteorite" => (format!("{SITE}/icons/pins/hidden-package.webp"), d.join("pins").join("meteorite-mixed.webp")),
-            Asset::Pin(p) => (format!("{SITE}/icons/pins/{p}.webp"), d.join("pins").join(format!("{p}.webp"))),
         }
     }
 
@@ -273,6 +310,13 @@ impl Asset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_snapshot_hash_is_stable_and_sensitive() {
+        assert_eq!(snapshot_hash(""), 0xcbf2_9ce4_8422_2325);
+        assert_ne!(snapshot_hash("a"), snapshot_hash("b"));
+        assert_eq!(snapshot_line("locations.json", "[]"), format!("locations.json {:016x} 2", snapshot_hash("[]")));
+    }
 
     #[test]
     fn the_project_data_reads() {

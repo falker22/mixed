@@ -79,8 +79,21 @@ fn draw_loose(painter: &Painter, center: Pos2, s: f32, key: &str, color: Color32
     draw_glyph_w(painter, center, s, key, color, w);
 }
 
-/// Pino do mapa: glifo solto colorido com halo, sem círculo. Pego recua
-/// apagado com selo ✔ verde; seleção/rota ganham anel ao redor do glifo.
+/// Cantos de mira ao redor do glifo (seleção/rota): quatro traços em L,
+/// nenhum círculo — o pino é o glifo solto e mais nada.
+fn draw_corners(painter: &Painter, center: Pos2, half: f32, color: Color32) {
+    let arm = half * 0.45;
+    for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let corner = center + vec2(sx * half, sy * half);
+        painter.line_segment([corner, corner - vec2(sx * arm, 0.0)], Stroke::new(2.5, color));
+        painter.line_segment([corner, corner - vec2(0.0, sy * arm)], Stroke::new(2.5, color));
+    }
+}
+
+/// Pino do mapa: UM caminho só — glifo solto colorido com halo fino, sem
+/// disco, sem borda circular, sem modo atlas/balão (removidos 2026-12-18:
+/// o estado salvo deles fazia o mapa desenhar disco colorido cheio).
+/// Pego recua apagado com ✔ verde solto; seleção/rota ganham cantos de mira.
 pub fn draw_pin(
     painter: &Painter,
     tip: Pos2,
@@ -89,7 +102,6 @@ pub fn draw_pin(
     found: bool,
     selected: bool,
     pinned_route: bool,
-    balloon: bool,
     scale: f32,
 ) -> Pos2 {
     let base = kind_color(key, fallback_rgb);
@@ -98,29 +110,26 @@ pub fn draw_pin(
     let s = (if scale >= 14.0 { 15.0 } else if scale >= 5.0 { 13.0 } else { 11.0 })
         * if found { 0.78 } else { 1.0 }
         + if selected { 2.0 } else { 0.0 };
-    let center = if balloon { tip - vec2(0.0, s + 8.0) } else { tip };
+    let center = tip;
 
     if pinned_route {
-        painter.circle_stroke(center, s + 7.0, Stroke::new(2.5, Color32::from_rgb(8, 145, 178)));
+        draw_corners(painter, center, s + 7.0, Color32::from_rgb(8, 145, 178));
     }
     if selected {
-        painter.circle_stroke(center, s + 4.5, Stroke::new(2.5, Color32::WHITE));
-    }
-    if balloon {
-        // Haste fina até o ponto, no lugar do balão cheio.
-        painter.line_segment([center + vec2(0.0, s * 0.7), tip], Stroke::new(2.0, Color32::from_white_alpha(220)));
-        painter.circle_filled(tip, 2.6, base);
+        draw_corners(painter, center, s + 4.5, Color32::WHITE);
     }
 
     let color = if found { base.gamma_multiply(0.42) } else { base };
     draw_loose(painter, center, s, key, color, found);
 
     if found {
-        let badge = center + vec2(s * 0.78, -s * 0.78);
-        painter.circle(badge, 6.0, Color32::from_rgb(22, 163, 74), Stroke::new(1.6, Color32::WHITE));
-        let t = 2.8;
-        painter.line_segment([badge + vec2(-t, 0.2), badge + vec2(-0.4, t * 0.8)], Stroke::new(1.8, Color32::WHITE));
-        painter.line_segment([badge + vec2(-0.4, t * 0.8), badge + vec2(t, -t * 0.7)], Stroke::new(1.8, Color32::WHITE));
+        // ✔ verde solto com halo branco, sem disco de selo.
+        let badge = center + vec2(s * 0.85, -s * 0.85);
+        let t = 4.2;
+        for (w, c) in [(3.6, Color32::from_white_alpha(225)), (2.2, Color32::from_rgb(22, 163, 74))] {
+            painter.line_segment([badge + vec2(-t, 0.2), badge + vec2(-0.6, t * 0.8)], Stroke::new(w, c));
+            painter.line_segment([badge + vec2(-0.6, t * 0.8), badge + vec2(t, -t * 0.7)], Stroke::new(w, c));
+        }
     }
 
     center

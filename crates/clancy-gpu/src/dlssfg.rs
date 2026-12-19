@@ -872,6 +872,8 @@ static FAILED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static NO_INPUTS: AtomicU64 = AtomicU64::new(0);
 static NO_CAMERA: AtomicU64 = AtomicU64::new(0);
 static STEPPED_ASIDE: AtomicU64 = AtomicU64::new(0);
+static GUARD_PAUSED: AtomicU64 = AtomicU64::new(0);
+static RESETS_IGNORED: AtomicU64 = AtomicU64::new(0);
 static RESETS: AtomicU64 = AtomicU64::new(0);
 static LATE: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
@@ -1429,6 +1431,10 @@ struct Presenting {
     /// Every picture [`Self::show`] presents, from the title's present (the first generated
     /// one, and the title's own when generation fails) and from [`pacer`] (the rest).
     meter: ShownMeter,
+    /// The FG guard has paused generation (base rate under 30 fps).
+    guard_paused: bool,
+    /// Title resets seen in the current one-second window, and its start.
+    reset_window: (Option<Instant>, u32),
 }
 
 // SAFETY: host objects that are free-threaded (a swap chain, a fence, lists
@@ -1467,6 +1473,8 @@ impl Presenting {
             failures: 0,
             anchor: None,
             meter: ShownMeter::new(),
+            guard_paused: false,
+            reset_window: (None, 0),
         })
     }
 
@@ -2302,6 +2310,21 @@ pub(crate) fn present(
     if plain {
         return aside(p, &STEPPED_ASIDE);
     }
+    if fg_guard() {
+        let paused = guard_step(p.guard_paused, p.interval);
+        if paused != p.guard_paused {
+            p.guard_paused = paused;
+            tracing::info!(
+                base_fps = 1.0 / p.interval.as_secs_f64(),
+                paused,
+                "frame generation: guard {} generation (CLANCY_FG_GUARD=0 disables)",
+                if paused { "paused" } else { "resumed" }
+            );
+        }
+        if p.guard_paused {
+            return aside(p, &GUARD_PAUSED);
+        }
+    }
     let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
         static SAID: AtomicBool = AtomicBool::new(false);
@@ -2357,7 +2380,26 @@ pub(crate) fn present(
         );
         return aside(p, failed);
     };
-    let reset = p.anew || inputs.reset || p.earlier.is_none();
+    let title_reset = if inputs.reset && ignore_spurious_reset() && !p.anew && p.earlier.is_some() {
+        let (start, count) = &mut p.reset_window;
+        if start.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+            *start = Some(now);
+            *count = 0;
+        }
+        *count += 1;
+        // A title resetting many times a second is not cutting the
+        // camera that often (PengVIn measured most resets spurious);
+        // honour the first few, ignore the rest of the window.
+        if *count > 4 {
+            RESETS_IGNORED.fetch_add(1, Relaxed);
+            false
+        } else {
+            true
+        }
+    } else {
+        inputs.reset
+    };
+    let reset = p.anew || title_reset || p.earlier.is_none();
     let earlier = p.earlier.unwrap_or(view);
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
     let mut made = None;
@@ -2611,6 +2653,31 @@ pub(crate) fn before_resize() {
 fn pace_from_made() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("CLANCY_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
+}
+
+/// The FG guard (`CLANCY_FG_GUARD`, on unless `0`): generation pauses
+/// while the title's own rate is under 30 fps, where generated frames
+/// mostly add ghosting and latency, and resumes above 40 (concept from
+/// PengVIn 0.3.0, lobomfz/PengVIn, GPL-3.0-or-later, commit 9293224;
+/// reimplemented here).
+fn fg_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CLANCY_FG_GUARD").map_or(true, |v| v.trim() != "0"))
+}
+
+/// Ignoring spurious title resets (`CLANCY_FG_IGNORE_SPURIOUS_RESET=1`,
+/// off by default): experiment, measured against ghosting on cuts.
+fn ignore_spurious_reset() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CLANCY_FG_IGNORE_SPURIOUS_RESET").is_ok_and(|v| v.trim() == "1"))
+}
+
+fn guard_step(paused: bool, interval: Duration) -> bool {
+    if paused {
+        interval > Duration::from_micros(25_000)
+    } else {
+        interval > Duration::from_micros(33_333)
+    }
 }
 
 /// Clamps a measured title frame step before smoothing into `Presenting::interval`.
@@ -3195,7 +3262,7 @@ impl ForStreamline {
 
 #[cfg(test)]
 mod pacing_tests {
-    use super::{Duration, anchor_wait_cap, clamp_step};
+    use super::{Duration, anchor_wait_cap, clamp_step, guard_step};
 
     #[test]
     fn clamp_step_bounds_low_fps_and_spikes() {
@@ -3204,6 +3271,14 @@ mod pacing_tests {
         assert_eq!(clamp_step(Duration::from_micros(66_667)), Duration::from_micros(66_667));
         assert_eq!(clamp_step(Duration::from_millis(120)), Duration::from_millis(120));
         assert_eq!(clamp_step(Duration::from_millis(250)), Duration::from_millis(160));
+    }
+
+    #[test]
+    fn guard_pauses_under_30_and_resumes_over_40() {
+        assert!(!guard_step(false, Duration::from_micros(16_667)));
+        assert!(guard_step(false, Duration::from_micros(40_000)));
+        assert!(guard_step(true, Duration::from_micros(30_000)));
+        assert!(!guard_step(true, Duration::from_micros(20_000)));
     }
 
     #[test]

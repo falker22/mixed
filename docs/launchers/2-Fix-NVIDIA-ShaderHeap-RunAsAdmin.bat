@@ -1,8 +1,8 @@
 @echo off
 setlocal
 title Clancy - Step 2: Fix NVIDIA Shader Heap (Run as Administrator)
-set "CLANCY_ROOT=%~dp0"
-if "%CLANCY_ROOT:~-1%"=="\" set "CLANCY_ROOT=%CLANCY_ROOT:~0,-1%"
+set "MIXED_ROOT=%~dp0"
+if "%MIXED_ROOT:~-1%"=="\" set "MIXED_ROOT=%MIXED_ROOT:~0,-1%"
 
 net session >nul 2>&1
 if errorlevel 1 (
@@ -31,11 +31,11 @@ if errorlevel 2 (
 )
 
 echo.
-echo Applying NVIDIA profile (%HEAP_MB% MiB) to "%CLANCY_ROOT%\bin\clancy.exe"...
-"%CLANCY_ROOT%\bin\clancy.exe" nv-profile --mb %HEAP_MB%
+echo Applying NVIDIA profile (%HEAP_MB% MiB) to "%MIXED_ROOT%\bin\clancy.exe"...
+"%MIXED_ROOT%\bin\clancy.exe" nv-profile --mb %HEAP_MB%
 echo.
 echo Verifying current status:
-"%CLANCY_ROOT%\bin\clancy.exe" nv-profile
+"%MIXED_ROOT%\bin\clancy.exe" nv-profile
 echo.
 echo Done! Now launch one of the Play .bat files normally (NOT as administrator).
 echo.

@@ -91,7 +91,7 @@ After the last change to `crates/clancy-shader` of the release, before tagging:
 
 1. `cargo build --locked --release -p clancy`
 2. `target\release\clancy.exe shader-manifest --check` from the repository's root (the game
-   directory from `CLANCY_GAME_DIR`, or give its path; no `CLANCY_` translator switch set). It
+   directory from `MIXED_GAME_DIR`, or give its path; no `CLANCY_` translator switch set). It
    translates the whole corpus (~26,800 containers) for every profile, twice with `--check`,
    compares each program's output with `crates/clancy-shader/translation/<profile>.digests`, gives
    every program whose output changed in any profile (or that is new to the corpus) the next

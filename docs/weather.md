@@ -1,4 +1,4 @@
-# Weather fix (game build 1.0.2.1)
+# Weather fix and rain fix (game build 1.0.2.1)
 
 The title's weather can stay on one preset (usually clear and sunny), and its season on the first chapter's
 winter, for a whole playthrough. It is the title's own behaviour, on the consoles as here, and the layer does not
@@ -8,7 +8,7 @@ cause it. The `weather_fix` option puts three things right. It is **off by defau
 
 - `F10` → *Weather fix* → on (Classic: the Picture page; New Look: Display → Weather), then restart the game, or
 - `weather_fix = on` in `data\7952987A\settings.ini`, or
-- `CLANCY_WEATHER_FIX=1` (`CLANCY_WEATHER_FIX=0` forces it off, whatever the file says).
+- `MIXED_WEATHER_FIX=1` (`MIXED_WEATHER_FIX=0` forces it off, whatever the file says).
 
 It is read once at start. `play.log` then has one line: `weather fix: on for build 1.0.2.1 ...`, or why it was left
 out. On any other game build nothing is read or changed.
@@ -26,14 +26,16 @@ authored 24-hour patterns. An in-game day is about 48 minutes. Winter is mostly 
 bring the showers and storms. So after turning the fix on, expect the sky to start changing within an in-game day
 or two, not at once.
 
-Not covered: rain falling under a clear sky, or a rainy sky with no rain. That is a different report and nothing
-here changes how weather is drawn.
+Not covered by `weather_fix`: rain falling under a clear sky, or a rainy sky with no rain. The second of those
+is the rain fix below, a separate option; nothing here changes how weather is drawn beyond it.
 
 ## What it touches
 
-- One hook at the entry of the title's weather update. Before it is placed, 23 instructions of the title that use
-  the addresses involved, and the first bytes of the four functions hooked or called, are compared with build
-  1.0.2.1's. One difference places nothing.
+- One hook at the entry of the title's weather update, shared with the rain fix below and placed at the start
+  whether either option is on or not (the rain row switches live; with both off the hook only returns). Before
+  it is placed, 23 instructions of the title that use the addresses involved, and the first bytes of the four
+  functions hooked or called, are compared with build 1.0.2.1's. One difference places nothing, and both fixes
+  are left out.
 - No file is written and no save is edited. The season and the released lock are set through the title's own
   functions, so a save made afterwards holds them as it holds any season the title sets itself. Turning the fix off
   does not take a season back.
@@ -42,6 +44,38 @@ here changes how weather is drawn.
 
 Lines in `play.log` when it acts: `weather fix: cleared an expired weather hold`, `weather fix: let go of a weather
 lock a script left behind`, `weather fix: season set to <season>, as the story stands`.
+
+## Rain fix (`rain_fix`)
+
+A different fault, and a separate option, also **off by default** and experimental: in free roam a wet weather
+type (rain, shower, thunderstorm...) can carry a preset whose rain amount is zero, so the sky is wet and no rain
+falls. `rain_fix` puts the falling rain back without touching the schedule:
+
+- `F10` → *Rain fix* → on (Classic: the Picture page; New Look: Display → Weather, beside *Weather fix*), live,
+  no restart, or
+- `rain_fix = on` in `data\7952987A\settings.ini`, or
+- `CLANCY_RAIN_FIX=1` (`CLANCY_RAIN_FIX=0` forces it off at the start, whatever the file says; the launcher's
+  Advanced → Weather toggle asks the same way). The menu can still switch it live after that.
+
+After each of the title's dynamic weather updates, the two weather types being blended are re-read. A wet type
+whose preset is dry is pointed at the working rainy preset of its kind, and the falling-rain intensity is driven
+with the blend's rain amount, so the drops follow the transition. A story mission or a cutscene atmosphere
+manager owns the weather and is never touched; a weather a script forced or froze in free roam still gets its
+rain. Turning the option off (or dry weather, or a mission starting) takes everything back out: the original
+preset pointers and the intensity override's own value are restored exactly, and only where they still hold what
+the fix wrote — a value the title or another piece put there since is left alone. No file is written and no save
+is edited; nothing of it is kept in a save.
+
+The two fixes coexist: `weather_fix` puts the schedule right (holds, locks, season) and is read at the start;
+`rain_fix` makes the weather already picked rain and switches live. They share the one hook above and write
+disjoint state — the weather fix never touches presets or the rain intensity, the rain fix never touches holds,
+locks or seasons — so either can run without the other, or both together. The rain height range that is always
+on is a third, unrelated piece (it only keeps a height map's range with its view).
+
+The rain fix's own globals have no instruction of the title's checked for them; they are range-, alignment- and
+mapping-checked at the start, and every pointer behind them is checked before it is read or written. A
+difference there leaves the rain fix out (said in `play.log` and on its menu row) and the weather fix still
+runs. Lines in `play.log` when it acts: `rain fix: driving falling rain`, `rain fix: released`.
 
 ## Credits
 
@@ -53,3 +87,6 @@ lock a script left behind`, `weather fix: season set to <season>, as the story s
   and the release through the title's own function follow it.
 - Ports to this build: boludoz (PR 4458, from lowbit's), FIocker (PR 3744: the hook, the address checks, the season
   through the title's own function), maxdoorman (PR 3715, from sov87's).
+- The rain fix: ported from VODKA 0.7.5 (`apps/larp/src/rain.rs`, GPL-3.0), adapted from @kGierek's rebase
+  (#2326, originally #1652) of Enlil's rain fix (GPL-3.0-or-later), based on KetcappDev's Larp Universal Rain
+  Fix (MIT, <https://github.com/KetcappDev/Larp-Universal-Rain-Fix>).

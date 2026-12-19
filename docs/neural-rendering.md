@@ -1,7 +1,7 @@
 # Neural Rendering (AMD) — passe aberto ativo
 
-Desligado por padrão, sem custo desligado. `CLANCY_NR=1` (ou o interruptor
-no launcher) liga o passe; `CLANCY_NR_SCALE=50|75|100` (padrão 75) é a
+Desligado por padrão, sem custo desligado. `MIXED_NR=1` (ou o interruptor
+no launcher) liga o passe; `MIXED_NR_SCALE=50|75|100` (padrão 75) é a
 escala do modelo. O passe roda **antes do upscaler**, como o runtime
 aberto foi desenhado.
 
@@ -47,7 +47,7 @@ zerada do runtime (`ZERO_OUTPUT_FALLBACK`).
 
 ## O pacote opcional `nr\`
 
-Ao lado do launcher (ou em `CLANCY_NR_PATH`):
+Ao lado do launcher (ou em `MIXED_NR_PATH`):
 
 ```
 nr\MochizukiNrRuntime.dll        (ou LmxxfNrRuntime.dll)
@@ -57,6 +57,29 @@ nr\dlssnr-amd\...                (shaders do pacote)
 
 O modelo é da NVIDIA: nunca redistribuído, nunca baixado pela Mixed. O
 jogador extrai da própria `nvngx_dlssnr.dll` (310.8.0 ou 310.9.16).
+
+**Preparador no launcher** (Avançado, seção NR; `nrpkg.rs`): estado por
+peça (runtime ok/falta, shaders ok/falta com contagem, modelo ok/falta),
+botão **Preparar pacote nr** que monta `nr\dlssnr-amd\shaders\` ao lado
+do launcher, puxa peças soltas já ao lado dele (DLL, `.pak`, modelo
+extraído, pasta `dlssnr-amd` solta) sem sobrescrever nada, e deixa
+`nr\README-NR.txt` com links oficiais, licenças e passos; botão de
+abrir a pasta e botões para as páginas oficiais. **Sem download
+direto, declarado na tela**: as releases oficiais do
+mochizuki0323/DLSSNR-AMD (MIT) trazem as rotas add-on, sem a DLL de ABI
+pública; o lmxxf (MIT) não publica releases no GitHub e o `.pak` dele
+carrega pesos; a DLL + shaders são compilados pelo host OpenNR
+(GPL-3.0) e instalados pelo OpenNR Installer a partir de um dataset
+mutável que também carrega pesos e o runtime Daniel — fonte assim não
+entra como download pinado da Mixed. Caminho guiado: instalar o runtime
+mochizuki pelo OpenNR Installer num jogo qualquer e copiar só
+`MochizukiNrRuntime.dll` + `dlssnr-amd\shaders\` para o `nr\` daqui
+(nunca o modelo que o instalador baixa); modelo extraído com
+`model-tools\dlssnr_extract_model.exe` do pacote Windows oficial do
+mochizuki, saída em `nr\dlssnr-amd` (gera `dlssnr.bin` e, da 310.9.16,
+`dlssnr-small.bin`). Se uma fonte oficial publicar a DLL ABI + shaders
+como asset de release, o download pinado por SHA-256 entra reusando o
+padrão de `deps.rs`.
 
 ## Como testar
 

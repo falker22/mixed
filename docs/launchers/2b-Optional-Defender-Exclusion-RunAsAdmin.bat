@@ -1,10 +1,10 @@
 @echo off
 setlocal
 title Clancy - Optional: exclude the pipeline cache from Windows Defender (Run as Administrator)
-set "CLANCY_ROOT=%~dp0"
-if "%CLANCY_ROOT:~-1%"=="\" set "CLANCY_ROOT=%CLANCY_ROOT:~0,-1%"
-set "PIPELINES=%CLANCY_ROOT%\cache\pipelines"
-if not "%CLANCY_PIPELINE_CACHE_DIR%"=="" set "PIPELINES=%CLANCY_PIPELINE_CACHE_DIR%"
+set "MIXED_ROOT=%~dp0"
+if "%MIXED_ROOT:~-1%"=="\" set "MIXED_ROOT=%MIXED_ROOT:~0,-1%"
+set "PIPELINES=%MIXED_ROOT%\cache\pipelines"
+if not "%MIXED_PIPELINE_CACHE_DIR%"=="" set "PIPELINES=%MIXED_PIPELINE_CACHE_DIR%"
 
 net session >nul 2>&1
 if errorlevel 1 (

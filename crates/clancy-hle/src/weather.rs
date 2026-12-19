@@ -39,6 +39,15 @@
 //! functions set here is state the title keeps in its saves as it keeps
 //! any season or weather: a save made afterwards has the chapter's season.
 //!
+//! The hook is shared with the rain fix (`crate::rain`, `rain_fix`,
+//! switched live): it is placed at the start whether either option is
+//! on or not, so the rain row can switch while the title runs; with
+//! both off it only returns. This fix's look runs before the update
+//! while `weather_fix` is on (read at the start, as before), and the
+//! update's return is taken so the rain tick runs after it while
+//! `rain_fix` is on or still has a patch of its to take back. The two
+//! write disjoint state and coexist; see `crate::rain`.
+//!
 //! Before the hook is placed every address is compared with the operand of
 //! an instruction of the title that uses it, and the hooked and called
 //! functions with their first bytes; one difference, or another build,
@@ -161,24 +170,36 @@ static ON: AtomicBool = AtomicBool::new(DEFAULT_ON);
 static BASE: AtomicUsize = AtomicUsize::new(0);
 /// How the hook stands: one of the `PLACED_*`.
 static PLACED: AtomicU8 = AtomicU8::new(PLACED_NOT_ASKED);
-const PLACED_NOT_ASKED: u8 = 0;
-const PLACED_YES: u8 = 1;
-const PLACED_OTHER_BUILD: u8 = 2;
-const PLACED_DIFFERS: u8 = 3;
+pub(crate) const PLACED_NOT_ASKED: u8 = 0;
+pub(crate) const PLACED_YES: u8 = 1;
+pub(crate) const PLACED_OTHER_BUILD: u8 = 2;
+pub(crate) const PLACED_DIFFERS: u8 = 3;
+/// The stub the weather update returns through while the rain fix
+/// needs its tick after the update (`crate::rain`); 0 where no stub
+/// could be made, and the rain fix is left out.
+static RETURN_STUB: AtomicUsize = AtomicUsize::new(0);
 /// Game saves the title has committed in this run (`modules::xgamesave`).
 static SAVES: AtomicU64 = AtomicU64::new(0);
 
 static STATE: Mutex<State> = Mutex::new(State::new());
 
 /// The option's value as the run starts (`crate::settings`: the file, or
-/// `CLANCY_WEATHER_FIX`, which wins); `None` is its default. The hook is
-/// placed at start only, so a change in the menu is for the next start.
+/// `CLANCY_WEATHER_FIX`, which wins); `None` is its default. The value
+/// is read at the start only, so a change in the menu is for the next
+/// start (the shared hook itself is always placed, for the rain fix's
+/// live switch).
 pub fn set(on: Option<bool>) {
     ON.store(on.unwrap_or(DEFAULT_ON), Relaxed);
 }
 
 pub fn on() -> bool {
     ON.load(Relaxed)
+}
+
+/// How the shared hook stands (one of the `PLACED_*`), for the rain
+/// fix's menu line (`crate::rain::status`).
+pub(crate) fn placed() -> u8 {
+    PLACED.load(Relaxed)
 }
 
 /// The option's line in the menu.
@@ -207,35 +228,49 @@ pub fn saved(container: &str) {
 }
 
 /// Hooks the weather update of the image (BLAKE3 `blake3_hex`, `size` bytes
-/// at `base`) when the option is on and the image is the retail build with
-/// every checked byte as expected. One line in the log either way; on
-/// another build nothing is read or written.
+/// at `base`) when the image is the retail build with every checked byte
+/// as expected, whether `weather_fix` or `rain_fix` is on or not: the
+/// rain row switches live, and with both off the hook only returns. One
+/// line in the log either way; on another build nothing is read or
+/// written.
 ///
 /// # Safety
 /// `base` is the mapped title image of `size` bytes; no title thread runs
 /// yet.
 pub unsafe fn install(blake3_hex: &str, base: usize, size: usize) {
     // SAFETY: the caller's promise.
-    PLACED.store(unsafe { place(on(), blake3_hex, base, size) }, Relaxed);
+    PLACED.store(unsafe { place(blake3_hex, base, size) }, Relaxed);
 }
 
-/// [`install`] with the option's value given; how the hook stands after
+/// [`install`]'s work; how the hook stands after
 /// (one of the `PLACED_*`).
 ///
 /// # Safety
 /// As [`install`].
-unsafe fn place(wanted: bool, blake3_hex: &str, base: usize, size: usize) -> u8 {
-    if !wanted {
-        tracing::debug!("weather fix: off (the weather_fix option or CLANCY_WEATHER_FIX=1 turns it on), nothing placed");
-        return PLACED_NOT_ASKED;
-    }
+unsafe fn place(blake3_hex: &str, base: usize, size: usize) -> u8 {
     if !blake3_hex.eq_ignore_ascii_case(RETAIL_BUILD) {
-        tracing::info!("weather fix: not for this game build (1.0.2.1 only), nothing placed");
+        tracing::info!(
+            "weather fix: not for this game build (1.0.2.1 only), nothing placed; the rain fix is left out too"
+        );
+        crate::rain::set_available(false);
         return PLACED_OTHER_BUILD;
     }
+    // The rain fix's own globals, checked before the hook: a difference
+    // leaves the rain fix out, not this one.
+    let rain_ok = crate::rain::ranges_ok(base, size);
     // SAFETY: the caller's image.
     let placed = unsafe { checks(base, size) }.and_then(|()| {
         BASE.store(base, Relaxed);
+        // The return stub the rain tick runs through; without one the
+        // weather fix still runs and the rain fix is left out.
+        let stub = match callhook::after_stub(on_update_returned) {
+            Ok(stub) => stub,
+            Err(e) => {
+                tracing::warn!("rain fix: left out, no return stub: {e}");
+                0
+            }
+        };
+        RETURN_STUB.store(stub, Relaxed);
         // SAFETY: the title's mapped code, its first bytes compared in
         // `checks` (whole instructions, position independent); no title
         // thread runs yet.
@@ -244,13 +279,24 @@ unsafe fn place(wanted: bool, blake3_hex: &str, base: usize, size: usize) -> u8 
     });
     match placed {
         Ok(()) => {
+            let rain_available = rain_ok && RETURN_STUB.load(Relaxed) != 0;
+            crate::rain::set_available(rain_available);
+            if !rain_ok {
+                tracing::warn!(
+                    "rain fix: left out, the game's rain globals are not as expected; the weather fix is unaffected"
+                );
+            }
             tracing::info!(
-                "weather fix: on for build 1.0.2.1 (expired weather holds, weather locks left behind, the season of the story's chapter); weather_fix = off or CLANCY_WEATHER_FIX=0 turns it off"
+                weather_fix = on(),
+                rain_fix = crate::rain::on(),
+                rain_available,
+                "weather/rain hook: placed for build 1.0.2.1 (weather_fix read at the start, rain_fix switches live in F10); CLANCY_WEATHER_FIX / CLANCY_RAIN_FIX or the menu rows turn them on"
             );
             PLACED_YES
         }
         Err(why) => {
-            tracing::warn!("weather fix: left out, nothing placed: {why}");
+            crate::rain::set_available(false);
+            tracing::warn!("weather fix: left out, nothing placed (the rain fix too): {why}");
             PLACED_DIFFERS
         }
     }
@@ -662,20 +708,53 @@ unsafe fn at<T: Copy>(rva: usize) -> T {
     unsafe { std::ptr::read_volatile((BASE.load(Relaxed) + rva) as *const T) }
 }
 
-unsafe extern "C" fn on_update(_regs: *mut Regs) {
-    if !on() {
-        return;
+thread_local! {
+    /// The weather updates under way on this thread whose return was
+    /// taken for the rain tick, innermost last.
+    static RETURNS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// At the entry of the title's weather update: this fix's look before
+/// it while `weather_fix` is on, and its return taken for the rain
+/// tick after it while the rain fix needs one. With both off, only
+/// the two switches are read.
+unsafe extern "C" fn on_update(regs: *mut Regs) {
+    if on() {
+        // The update's own thread only; a second one would find it taken.
+        if let Ok(mut state) = STATE.try_lock() {
+            let now = Instant::now();
+            if !state.idle && !state.next.is_some_and(|next| now < next) {
+                state.next = Some(now + POLL);
+                // SAFETY: the hook is placed, on the thread that runs the
+                // title's weather update.
+                unsafe { look(&mut state) };
+            }
+        }
     }
-    // The update's own thread only; a second one would find it taken.
-    let Ok(mut state) = STATE.try_lock() else { return };
-    let now = Instant::now();
-    if state.idle || state.next.is_some_and(|next| now < next) {
-        return;
+    let stub = RETURN_STUB.load(Relaxed);
+    if stub != 0 && crate::rain::needs_tick() {
+        // SAFETY: `callhook`'s saved registers, whose `ret` may be
+        // replaced with a stub of its own.
+        let regs = unsafe { &mut *regs };
+        RETURNS.with(|returns| returns.borrow_mut().push(regs.ret));
+        regs.ret = stub as u64;
     }
-    state.next = Some(now + POLL);
-    // SAFETY: the hook is placed, on the thread that runs the title's
-    // weather update.
-    unsafe { look(&mut state) };
+}
+
+/// The weather update returned: the rain tick, then on to its caller
+/// with its registers as it left them.
+unsafe extern "C" fn on_update_returned(_rax: u64, slot: *mut u64) {
+    let Some(ret) = RETURNS.with(|returns| returns.borrow_mut().pop()) else {
+        crate::hook_return_lost("the weather/rain hook (weather)");
+    };
+    // SAFETY: the after stub's return-address slot on the stack.
+    unsafe { *slot = ret };
+    // A panic in the tick must not unwind into the title.
+    let _ = std::panic::catch_unwind(|| {
+        // SAFETY: the hook is placed (`BASE` the checked image), on the
+        // thread of the title's weather update, just after it.
+        unsafe { crate::rain::tick(BASE.load(Relaxed)) };
+    });
 }
 
 /// One look at the title's weather, and what the fix does about it.
@@ -1088,14 +1167,16 @@ mod tests {
             // An image too small to hold the code is not read past its end.
             assert!(checks(image.as_ptr() as usize, 16).is_err());
         }
-        // Another build: nothing read, nothing placed, and said so. Off: the same.
-        // SAFETY: nothing is read for another build's hash, or with the option off.
+        // Another build: nothing read, nothing placed, and said so. The
+        // hook is placed whether the options are on or not (the rain
+        // row switches live), so the retail hash over other bytes is
+        // refused by the checks either way.
+        // SAFETY: nothing is read for another build's hash.
         unsafe {
-            assert_eq!(place(true, "00", 0, 0), PLACED_OTHER_BUILD);
-            assert_eq!(place(false, RETAIL_BUILD, 0, 0), PLACED_NOT_ASKED);
-            // The retail build's hash over other bytes: the checks say no.
-            assert_eq!(place(true, RETAIL_BUILD, image.as_ptr() as usize, image.len()), PLACED_DIFFERS);
+            assert_eq!(place("00", 0, 0), PLACED_OTHER_BUILD);
+            assert_eq!(place(RETAIL_BUILD, image.as_ptr() as usize, image.len()), PLACED_DIFFERS);
         }
+        assert!(!crate::rain::needs_tick(), "no hook, no rain tick");
         assert_eq!(BASE.load(Relaxed), 0);
         assert_eq!(status_of(PLACED_OTHER_BUILD, true), "not for this game build (1.0.2.1 only)");
         assert_eq!(status_of(PLACED_NOT_ASKED, true), "on from the next start");

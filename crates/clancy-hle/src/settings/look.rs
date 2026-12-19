@@ -73,6 +73,15 @@ pub(super) enum Item {
     RayRegen,
     /// Mixed: Simple/Advanced (also F6), kept in the menu's file.
     Level,
+    /// Mixed: a layer shortcut of the registry (`mixed_keys::ACTIONS`
+    /// by index): Enter listens for its new chord, X/Space restores
+    /// its default. The same file the launcher's Da Mixed writes.
+    LayerKey(usize),
+}
+
+/// Mixed: a layer shortcut's label key, by registry index.
+fn layer_key_label(i: usize) -> &'static str {
+    ["look.key.menu", "look.key.hud", "look.key.nr", "look.key.nr_scale"][i]
 }
 
 struct Section {
@@ -97,7 +106,7 @@ pub(super) const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.effects", &["vignette", "film_grain", "lens_flares", "depth_of_field"]),
             ("look.section.fov", &["fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
             ("look.section.language", &["language"]),
-            ("look.section.weather", &["weather_fix"]),
+            ("look.section.weather", &["weather_fix", "rain_fix"]),
             ("look.section.population", &["crowd_density", "traffic_density"]),
             ("look.section.output", &["+stretch"]),
             ("look.section.menu", &["*level", "*style", "*see", "*text", "*export", "*import", "*restart"]),
@@ -110,6 +119,8 @@ pub(super) const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.camera", &["first_person", "+vehicle_auto_center"]),
             ("look.section.vehicle", &["*keyboard_driving"]),
             ("look.section.pad", &["+controls", "+prompts", "+ds_triggers", "+ds_trigger_strength", "+ds_lightbar", "+ds_haptics", "+haptics_gain"]),
+            // Mixed: the layer's own shortcuts, mirroring the launcher.
+            ("look.section.mixed_keys", &["*key0", "*key1", "*key2", "*key3"]),
         ],
     ),
     (
@@ -145,7 +156,7 @@ pub(super) const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.frames",
         &[
-            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend"]),
+            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_guard", "+fg_backend"]),
             ("look.section.compat", &["+mfg_unlocker"]),
             ("look.section.latency", &["reflex", "reflex_warp", "antilag2"]),
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
@@ -216,7 +227,7 @@ fn item_simple(s: &State, item: &Item) -> bool {
             "output" | "display_mode" | "sensitivity" | "invert_y" | "controls" | "prompts" | "ds_triggers"
                 | "perf_overlay" | "graphics_preset"
         ),
-        Item::Console | Item::Level | Item::Style | Item::RayRegen | Item::KeyboardDriving => true,
+        Item::Console | Item::Level | Item::Style | Item::RayRegen | Item::KeyboardDriving | Item::LayerKey(_) => true,
         _ => false,
     }
 }
@@ -250,6 +261,7 @@ fn item_matches(s: &State, item: &Item, query: &str) -> bool {
         }
         Item::RayRegen => (t("look.rayregen.label").to_owned(), t("look.rayregen.about").to_owned(), "rayregen"),
         Item::Level => (t("look.level.label").to_owned(), t("look.level.about").to_owned(), "level"),
+        Item::LayerKey(i) => (t(layer_key_label(i)).to_owned(), t("look.key.about").to_owned(), "mixed_keys"),
         _ => return false,
     };
     folded(&format!("{label} {about} {key}")).contains(query)
@@ -345,6 +357,9 @@ fn tabs(s: &State) -> Vec<Tab> {
                             }
                             if k == "*level" {
                                 return Some(Item::Level);
+                            }
+                            if let Some(n) = k.strip_prefix("*key").and_then(|n| n.parse::<usize>().ok()).filter(|n| *n < 4) {
+                                return Some(Item::LayerKey(n));
                             }
                             if k == "*rayregen" {
                                 return (shown == clancy_gpu::amdgen::GpuVendor::Amd).then_some(Item::RayRegen);
@@ -491,7 +506,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart | Item::Export | Item::Import | Item::RayRegen => {}
+        Item::Restart | Item::Export | Item::Import | Item::RayRegen | Item::LayerKey(_) => {}
     }
 }
 
@@ -574,6 +589,13 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     } else if act & (LEFT | RIGHT | CONFIRM | RESET) != 0 {
         let back = act & LEFT != 0;
         match list.get(at) {
+            Some(&Item::LayerKey(i)) => {
+                if act & RESET != 0 {
+                    menu::set_layer_key(s, i, clancy_core::mixed_keys::ACTIONS[i].default);
+                } else {
+                    menu::start_layer_capture(s, i);
+                }
+            }
             Some(Item::Level) => {
                 menu::set_value(s, "level", Some(if simple(s) { "advanced" } else { "simple" }));
             }
@@ -851,23 +873,26 @@ fn badges_of(s: &State, item: &Item) -> Vec<String> {
         }
         Item::Heap | Item::RayRegen => vec![badge("look.badge.fixed")],
         Item::KeyboardDriving => vec![badge("look.badge.start")],
+        Item::LayerKey(_) => vec![badge("look.badge.now")],
         _ => Vec::new(),
     }
 }
 
 /// Mixed: the NR button in the header, outside the rows: its state and
-/// scale, and the Home key that moves it. AMD shown only.
+/// scale, and the shortcut that moves it (Home by default, from the
+/// registry). AMD shown only.
 fn nr_button() -> Option<String> {
     if super::vendor_shown() != clancy_gpu::amdgen::GpuVendor::Amd {
         return None;
     }
     let ready = matches!(clancy_gpu::nr::package(), clancy_gpu::nr::Package::Ready { .. });
+    let key = clancy_core::mixed_keys::chord(clancy_core::mixed_keys::Action::Nr).name();
     Some(if !ready {
-        t("look.nr.unavailable").to_owned()
+        clancy_core::i18n::format("look.nr.unavailable", &[&key])
     } else if clancy_gpu::nr::wanted() {
-        clancy_core::i18n::format("look.nr.on", &[&clancy_gpu::nr::scale()])
+        clancy_core::i18n::format("look.nr.on", &[&clancy_gpu::nr::scale(), &key])
     } else {
-        t("look.nr.off").to_owned()
+        clancy_core::i18n::format("look.nr.off", &[&key])
     })
 }
 
@@ -952,6 +977,17 @@ fn view(s: &mut State) -> View {
                     dim: false,
                     pending: false, badges: Vec::new(), accent: false,
                 },
+                Item::LayerKey(i) => {
+                    let chord = clancy_core::mixed_keys::chords()[i];
+                    Line::Row {
+                        label: t(layer_key_label(i)).to_owned(),
+                        value: chord.name(),
+                        values: vec![chord.name()],
+                        control: Control::Choice,
+                        dim: false,
+                        pending: false, badges: Vec::new(), accent: i >= 2,
+                    }
+                }
                 Item::RayRegen => Line::Row {
                     label: t("look.rayregen.label").to_owned(),
                     value: t(super::rayregen_state()).to_owned(),
@@ -1102,6 +1138,12 @@ fn view(s: &mut State) -> View {
                 (t("look.level.advanced").to_owned(), !simple(s)),
                 (t("look.level.simple").to_owned(), simple(s)),
             ],
+            Vec::new(),
+        ),
+        Some(&Item::LayerKey(i)) => (
+            t(layer_key_label(i)).to_owned(),
+            clancy_core::i18n::format("look.key.about", &[&clancy_core::mixed_keys::ACTIONS[i].default.name()]),
+            vec![(clancy_core::mixed_keys::chords()[i].name(), true)],
             Vec::new(),
         ),
         Some(Item::RayRegen) => (
@@ -1256,7 +1298,7 @@ fn view(s: &mut State) -> View {
                 clancy_gpu::amdgen::GpuVendor::Nvidia => "NVIDIA",
                 clancy_gpu::amdgen::GpuVendor::Other => t("look.vendor.other"),
             };
-            clancy_core::i18n::format("look.foot.vendor", &[&shown])
+            format!("Mixed {} · {}", include_str!("../../../../MIXED_VERSION").trim(), clancy_core::i18n::format("look.foot.vendor", &[&shown]))
         },
         text: text_size(s).2,
         words: Words {
@@ -2397,10 +2439,19 @@ pub(super) mod tests {
     fn the_display_tab_has_the_weather_fix_row_and_it_is_an_option() {
         let display = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.display").expect("display tab");
         let section = display.1.iter().find(|(title, _)| *title == "look.section.weather").map(|(_, keys)| *keys);
-        assert_eq!(section, Some(&["weather_fix"][..]));
-        assert!(clancy_game::settings::SETTINGS.iter().any(|s| s.key == "weather_fix"), "weather_fix is no option");
-        // Its strings are in the catalog (every locale has every English key: `clancy_core::i18n`).
-        for key in ["look.section.weather", "setting.weather_fix.label", "setting.weather_fix.about"] {
+        // The stuck-weather fix and, beside it, the live rain fix.
+        assert_eq!(section, Some(&["weather_fix", "rain_fix"][..]));
+        for option in ["weather_fix", "rain_fix"] {
+            assert!(clancy_game::settings::SETTINGS.iter().any(|s| s.key == option), "{option} is no option");
+        }
+        // Their strings are in the catalog (every locale has every English key: `clancy_core::i18n`).
+        for key in [
+            "look.section.weather",
+            "setting.weather_fix.label",
+            "setting.weather_fix.about",
+            "setting.rain_fix.label",
+            "setting.rain_fix.about",
+        ] {
             assert_ne!(clancy_core::i18n::text(key), key, "{key} has no text");
         }
     }

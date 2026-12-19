@@ -19,7 +19,7 @@ DLSS frame generation does not start on RTX 20/30 cards: NVIDIA's DLSS-G needs a
 
 ## Mixed: which vendor's technologies show
 
-The launcher's **Your graphics card** choice (Automatic, AMD, NVIDIA; Configurar PC) decides which technologies the launcher and the F10 menu show. Automatic follows the detected card. Downloads and presets always follow the real card: choosing NVIDIA on an AMD card shows DLSS/Reflex in F10, but they do not turn on there and nothing for them is downloaded (and the reverse for AMD's Neural Rendering, Anti-Lag 2 and FSR Ray Regeneration). XeSS, MVFG and DittoSR are neutral and show for both. FSR and DittoSR generate at most 2x; XeSS 2x off Intel cards (3x/4x on Intel). XeSS switches live in F10 where its swap chain presents (chosen in the launcher at Play); chosen in a run without it, it takes effect at the next start. The FG guard pauses generation under a 30 fps base on every generator, XeSS included, and says so on screen while it lasts.
+The launcher's **Your graphics card** choice (Automatic, AMD, NVIDIA; Configurar PC) decides which technologies the launcher and the F10 menu show. Automatic follows the detected card. Downloads and presets always follow the real card: choosing NVIDIA on an AMD card shows DLSS/Reflex in F10, but they do not turn on there and nothing for them is downloaded (and the reverse for AMD's Neural Rendering, Anti-Lag 2 and FSR Ray Regeneration). XeSS, MVFG and DittoSR are neutral and show for both. FSR and DittoSR generate at most 2x; XeSS 2x off Intel cards (3x/4x on Intel). XeSS switches live in F10 where its swap chain presents (chosen in the launcher at Play); chosen in a run without it, it takes effect at the next start. The FG guard is off by default: generation runs whenever it is on, even at this title's usual 16-31 fps base (it was on by default at 30/40 and made generation unusable here -- paused at a 16 fps base, it needed over 40 to resume). Switched on in F10 (Frames tab, live and kept) or with `CLANCY_FG_GUARD=1`, it pauses generation under a 20 fps base on every generator, XeSS included, resumes above 25, and says so on screen while it lasts.
 
 | Shown vendor | Upscaler | Denoise | Latency | Generation |
 |---|---|---|---|---|
@@ -96,8 +96,8 @@ On v1.3.0 and older, also turn on F10 → Frames → **MFG Unlocker** (under *Co
 To keep clancy from doing this, put one of these in `Clancy\user.ps1` where your build has that file (updates keep it), else in `Clancy\bin\launch.ps1`:
 
 ```powershell
-$env:CLANCY_MFG_UNLOCKER = '0'    # do not use an unlocker found in clancy's folder
-$env:CLANCY_FG_BACKEND   = 'ngx'  # keep clancy's own frame generation path
+$env:MIXED_MFG_UNLOCKER = '0'    # do not use an unlocker found in clancy's folder
+$env:MIXED_FG_BACKEND   = 'ngx'  # keep clancy's own frame generation path
 ```
 
 ### Removing it

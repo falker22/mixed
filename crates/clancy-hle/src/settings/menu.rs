@@ -32,9 +32,13 @@ pub const RESET: u32 = 0x400;
 pub const RESET_ALL: u32 = 0x800;
 /// Mixed: Simple/Advanced in the new look (F6).
 pub const LEVEL: u32 = 0x1000;
-/// Mixed: Neural Rendering on/off live (Home; Shift+Home its scale).
-/// F10 opens the menu, Home never does: the two cannot collide.
+/// Mixed: Neural Rendering on/off live (its shortcut, Home by default;
+/// the scale chord, Shift+Home by default, is [`NR_SCALE`]). The menu
+/// shortcut opens the menu, these never do: the registry keeps every
+/// chord distinct (`clancy_core::mixed_keys`).
 pub const NR_TOGGLE: u32 = 0x2000;
+/// Mixed: Neural Rendering's scale cycled live (see [`NR_TOGGLE`]).
+pub const NR_SCALE: u32 = 0x4000;
 
 /// Whether the last press came from a pad (the new look shows its buttons).
 pub fn from_pad(pad: bool) {
@@ -163,6 +167,9 @@ pub(super) struct Menu {
     edit: Option<usize>,
     /// While waiting for the user to press a key to rebind.
     rebind: Option<Rebind>,
+    /// Mixed: while waiting for a layer shortcut's new chord (the
+    /// registry index, and whether the starting press is still held).
+    layer_capture: Option<(usize, bool)>,
     /// Ignore navigation keys until the bound key is released after a rebind finishes.
     rebind_swallow: Option<Swallow>,
     /// After the import's file dialog closed: `(started, until)` — the menu and
@@ -215,9 +222,13 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     }
 }
 
-/// Whether the classic panel is shown: it is unless the menu file asks for the new look.
+/// Whether the classic panel is shown: only where the menu file asks
+/// for it by name. Mixed: the new look is the default -- it was the
+/// other way round, so Fernando's build 24 still opened the old
+/// near-full-screen panel because his saved menu_style.ini had no
+/// style (or an old one) and nothing ever asked for the new look.
 pub(super) fn classic(s: &State) -> bool {
-    value(s, "style").as_deref() != Some("new")
+    value(s, "style").as_deref() == Some("classic")
 }
 
 /// The console chosen for the next start (true: Series S).
@@ -274,7 +285,7 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
     let mut list: Vec<usize> = (0..s.opts.len())
         .filter(|&i| s.opts[i].def.page == target && super::opt_visible(s.opts[i].def.key, shown))
         .collect();
-    // The first page ends with the menu's style (the way to the new look) and
+    // The first page ends with the menu's style (the way back to classic) and
     // the export and import of the settings.
     if page == TAB_PICTURE {
         list.extend([STYLE_ROW, EXPORT_ROW, IMPORT_ROW]);
@@ -404,6 +415,44 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         s.menu.held = held;
         return true;
     }
+    // Mixed: while listening for a layer shortcut's chord, capture it.
+    // Escape (or B on a pad) cancels; a fixed or already-taken chord is
+    // refused by name and the old one stays — swapping is the
+    // launcher's Trocar, declared in the row's help.
+    if s.menu.open
+        && let Some((i, wait_release)) = s.menu.layer_capture
+    {
+        if wait_release {
+            if raw_vks.is_empty() && held & CONFIRM == 0 {
+                s.menu.layer_capture = Some((i, false));
+            }
+            s.menu.held = held;
+            return true;
+        }
+        let pressed = held & !s.menu.held;
+        let is_modifier = |vk: u8| matches!(vk, 0x10..=0x12 | 0xA0..=0xA5);
+        let main = raw_vks.iter().copied().find(|vk| !is_modifier(*vk));
+        if pressed & BACK != 0 && main.is_none() {
+            s.menu.layer_capture = None;
+            s.menu.note = Some(clancy_core::i18n::text("look.key.cancelled").to_owned());
+            s.menu.held = held;
+            show(s);
+            return true;
+        }
+        if let Some(vk) = main {
+            s.menu.layer_capture = None;
+            s.menu.rebind_swallow = Some(Swallow::start(held, pad_buttons, raw_vks, now));
+            s.menu.held = held;
+            if vk == 0x1B {
+                s.menu.note = Some(clancy_core::i18n::text("look.key.cancelled").to_owned());
+            } else {
+                let chord = clancy_core::mixed_keys::Chord::new(clancy_core::mixed_keys::mods_of(raw_vks), vk);
+                set_layer_key(s, i, chord);
+            }
+            show(s);
+        }
+        return true;
+    }
     // While listening for a keybind press, capture the next keyboard key.
     if s.menu.open
         && let Some(mut rb) = s.menu.rebind
@@ -421,14 +470,18 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         // if multiple keys are held at once, while still allowing standalone
         // Shift / Ctrl / Alt bindings.
         let is_modifier = |vk: u8| matches!(vk, 0x10..=0x12 | 0xA0..=0xA5);
+        // Mixed: a layer shortcut's plain key is not captured for a game
+        // binding: it would fire both. The capture keeps waiting.
+        let layer = clancy_core::mixed_keys::chords();
+        let is_layer = |vk: u8| layer.iter().any(|c| c.is_plain() && c.vk == vk);
         let key_vk = mouse::take_rebind_mouse_vk()
             .or_else(|| {
                 raw_vks
                     .iter()
                     .copied()
-                    .find(|&vk| vk != 0x79 && !is_modifier(vk))
+                    .find(|&vk| !is_layer(vk) && !is_modifier(vk))
             })
-            .or_else(|| raw_vks.iter().copied().find(|&vk| vk != 0x79));
+            .or_else(|| raw_vks.iter().copied().find(|&vk| !is_layer(vk)));
         if let Some(vk) = key_vk {
             s.menu.rebind = None;
             mouse::set_capturing_rebind(false);
@@ -514,6 +567,16 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
         return true;
     }
+    // Mixed: the NR shortcuts toggle NR live, menu open or not, with
+    // the state said on screen. They never open the menu; its own
+    // shortcut does. A key also bound in controls.ini still reaches
+    // the title while the menu is closed, as every key does.
+    if pressed & (NR_TOGGLE | NR_SCALE) != 0 {
+        super::nr_home(s, pressed & NR_SCALE != 0);
+        if s.menu.open {
+            show(s);
+        }
+    }
     if !s.menu.open {
         let snapshot = s.menu.swallow.as_ref().map(|sw| (sw.actions, sw.pad_buttons));
         let (block, expired_while_held) = post_close_step(&mut s.menu.swallow, held, pad_buttons, raw_vks, now);
@@ -527,18 +590,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
         return block;
     }
-    // Mixed: Home toggles NR live, menu open or not (Shift+Home cycles
-    // its scale), with the state said on screen. It never opens the
-    // menu; F10 does. A Home bound in controls.ini still reaches the
-    // title while the menu is closed, as every key does.
-    if pressed & NR_TOGGLE != 0 {
-        let shift = raw_vks.iter().any(|vk| matches!(vk, 0x10 | 0xA0 | 0xA1));
-        super::nr_home(s, shift);
-        if s.menu.open {
-            show(s);
-        }
-    }
-    let mut act = pressed & !NR_TOGGLE;
+    let mut act = pressed & !(NR_TOGGLE | NR_SCALE);
     // Mixed: the new look's search typing (Ctrl+F or /): while it is
     // open the letters type instead of acting.
     if !classic(s) {
@@ -571,6 +623,7 @@ pub(super) fn close(s: &mut State) {
     super::set_menu_open(false);
     s.menu.edit = None;
     s.menu.rebind = None;
+    s.menu.layer_capture = None;
     s.menu.rebind_swallow = None;
     s.menu.dialog_release = None;
     mouse::set_capturing_rebind(false);
@@ -583,6 +636,29 @@ pub(super) fn close(s: &mut State) {
         Instant::now(),
     ));
     overlay::hide();
+}
+
+/// Mixed: a layer shortcut's row chosen in the Controls tab: listen
+/// for its new chord (the note says so on the panel).
+pub(super) fn start_layer_capture(s: &mut State, i: usize) {
+    s.menu.layer_capture = Some((i, true));
+    s.menu.note = Some(clancy_core::i18n::text("look.key.press").to_owned());
+}
+
+/// Mixed: layer shortcut `i` set to `chord` and `mixed-keys.ini`
+/// written (the registry refuses a fixed or duplicated chord, and the
+/// refusal is the note; the old chord stays).
+pub(super) fn set_layer_key(s: &mut State, i: usize, chord: clancy_core::mixed_keys::Chord) {
+    let mut next = clancy_core::mixed_keys::chords();
+    if next[i] == chord {
+        s.menu.note = Some(clancy_core::i18n::format("look.key.saved", &[&chord.name()]));
+        return;
+    }
+    next[i] = chord;
+    s.menu.note = Some(match clancy_core::mixed_keys::set_all(next) {
+        Ok(_) => clancy_core::i18n::format("look.key.saved", &[&chord.name()]),
+        Err(why) => clancy_core::i18n::format("look.key.refused", &[&chord.name(), &why]),
+    });
 }
 
 fn keep_cursor_in_view(s: &mut State) {

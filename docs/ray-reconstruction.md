@@ -33,7 +33,7 @@ instructions). The title names every program, so each effect and its denoiser ca
    as `clancy-shader`'s rules by hash already pick programs), the traced reflection goes to the
    reflection target the game composites (upscaled to it the plain way), and the composed frame
    reaches Ray Reconstruction in place of DLSS Super Resolution.
-2. **Guide buffers.** Find, with the pass recorder (`CLANCY_RECORD`, `clancy-gpu/src/passrec.rs`),
+2. **Guide buffers.** Find, with the pass recorder (`MIXED_RECORD`, `clancy-gpu/src/passrec.rs`),
    which of the G-buffer targets the lighting passes (`deferred_tiled`) read hold normals,
    roughness, base colour and metalness; specular albedo is made from them by a small compute
    pass of ours (the usual split-sum approximation). Depth and motion vectors are the ones DLSS

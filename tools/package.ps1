@@ -1,10 +1,10 @@
 <#
   Makes a folder ready to play from a release build of this repository:
 
-    <Out>\Mixed Launcher.exe           target\release\clancy-launcher.exe (the launcher)
+    <Out>\Mixed Launcher.exe           target\release\mixed-launcher.exe (the launcher)
     <Out>\Clancy.cmd                    opens it (launcher\; older launchers reopen by it)
     <Out>\nvidia-shader-heap.cmd        launcher\
-    <Out>\bin\clancy.exe                 target\release\clancy.exe
+    <Out>\bin\mixed.exe                  target\release\mixed.exe
     <Out>\bin\shader-replace\            target\shader-replace (both heap sizes)
     <Out>\bin\D3D12\                     to fill: the Agility SDK (below)
     <Out>\bin\fsr\                       optional: AMD FidelityFX (below)
@@ -14,7 +14,7 @@
   to fill get a note of where their files come from.
 
   Usage:  cargo build --release -p clancy -p clancy-launcher
-          powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Out C:\Games\Clancy
+          powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Out C:\Games\Mixed
 
   -Approved <folder>: a folder of launchers already shipped and found clean by antivirus
   programs, each named <key>.exe. The key is of the launcher's sources (apps\clancy-launcher,
@@ -29,8 +29,8 @@ param([Parameter(Mandatory = $true)][string]$Out, [string]$Approved)
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$exe = Join-Path $repo 'target\release\clancy.exe'
-$launcher = Join-Path $repo 'target\release\clancy-launcher.exe'
+$exe = Join-Path $repo 'target\release\mixed.exe'
+$launcher = Join-Path $repo 'target\release\mixed-launcher.exe'
 $replace = Join-Path $repo 'target\shader-replace'
 if (-not (Test-Path -LiteralPath $exe)) { throw "no ${exe}: run 'cargo build --release -p clancy' first" }
 if (-not (Test-Path -LiteralPath $launcher)) { throw "no ${launcher}: run 'cargo build --release -p clancy-launcher' first" }
@@ -60,11 +60,18 @@ if ($Approved) {
 $bin = Join-Path $Out 'bin'
 New-Item -ItemType Directory -Force $bin, (Join-Path $bin 'D3D12'), (Join-Path $bin 'fsr') | Out-Null
 Copy-Item -LiteralPath $exe -Destination $bin -Force
+# Compatibilidade: workflow antigo no GitHub ainda procura clancy.exe/clancy-avx2.exe.
+# Copias do mesmo binario; launcher prefere mixed.exe. Remover quando workflow atualizar.
+Copy-Item -LiteralPath $exe -Destination (Join-Path $bin 'clancy.exe') -Force
+$v3mixed = Join-Path $repo 'target-v3\release\mixed.exe'
+if (Test-Path -LiteralPath $v3mixed) {
+    Copy-Item -LiteralPath $v3mixed -Destination (Join-Path $repo 'target-v3\release\clancy.exe') -Force
+}
 $target = Join-Path $bin 'shader-replace'
 if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
 Copy-Item -LiteralPath $replace -Destination $target -Recurse
 Copy-Item -LiteralPath $launcher -Destination (Join-Path $Out 'Mixed Launcher.exe') -Force
-$launcherFiles = 'Clancy.cmd', 'nvidia-shader-heap.cmd' | ForEach-Object { Join-Path $repo "launcher\$_" }
+$launcherFiles = 'Mixed.cmd', 'Clancy.cmd', 'nvidia-shader-heap.cmd' | ForEach-Object { Join-Path $repo "launcher\$_" }
 Copy-Item -LiteralPath $launcherFiles -Destination $Out -Force
 # The license (GPL-3.0-or-later) and where the code came from, with every copy.
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE'), (Join-Path $repo 'NOTICE'), (Join-Path $repo 'VERSION'), (Join-Path $repo 'MIXED_VERSION') -Destination $Out -Force
@@ -104,7 +111,7 @@ Mixed (built on Clancy) runs the Xbox Series game on Windows, using YOUR copy of
 
 2. NVIDIA cards only (GeForce GTX / RTX) - DO NOT SKIP:
    right-click  nvidia-shader-heap.cmd  > Run as administrator, once.
-   It raises the driver's shader heap for clancy.exe to 2048 MB. Without it
+   It raises the driver's shader heap for mixed.exe to 2048 MB. Without it
    the game closes after a while with "Device Lost" (0x887A0005).
    AMD and Intel cards skip this step.
 

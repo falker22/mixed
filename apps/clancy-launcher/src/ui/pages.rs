@@ -186,7 +186,7 @@ impl App {
             (
                 if pt_br { "ALÉM DO CONSOLE" } else { "BEYOND CONSOLE" },
                 self.t("prof_beyond").to_owned(),
-                if pt_br { "Nativo · textura cheia · RT ultra · sem promessa de FPS".into() } else { "Native · full textures · ultra RT · no FPS promised".into() },
+                if pt_br { "FSR Qualidade · textura cheia · RT ultra · sem promessa de FPS".into() } else { "FSR Quality · full textures · ultra RT · no FPS promised".into() },
                 Some(system::Profile::BeyondConsole),
             ),
         ];

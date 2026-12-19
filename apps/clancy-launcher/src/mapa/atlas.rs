@@ -78,11 +78,63 @@ pub struct Atlas {
     pub labels: Vec<Label>,
     /// The pins the project draws, by name.
     pub pins: Vec<String>,
+    /// Index over `locs`, built by [`Atlas::reindex`] when the atlas is
+    /// parsed and after GTAVIMap's points are merged in. The map page
+    /// asks per UI frame (counts by kind, a pin by id); scanning all
+    /// 7,333 locs for each answer is what made the map feel heavy.
+    pub(super) by_id: std::collections::HashMap<String, usize>,
+    pub(super) by_kind: std::collections::HashMap<String, Vec<usize>>,
+    /// `locs.len()` when the index was built; `None` until [`Atlas::reindex`].
+    pub(super) indexed_len: Option<usize>,
 }
 
 impl Atlas {
     pub fn kind(&self, key: &str) -> Option<&Kind> {
         self.kinds.iter().find(|k| k.key == key)
+    }
+
+    /// Rebuild the index over `locs`. Call after `locs` changes.
+    pub fn reindex(&mut self) {
+        self.by_id.clear();
+        self.by_kind.clear();
+        for (i, l) in self.locs.iter().enumerate() {
+            self.by_id.entry(l.id.clone()).or_insert(i);
+            self.by_kind.entry(l.kind.clone()).or_default().push(i);
+        }
+        self.indexed_len = Some(self.locs.len());
+    }
+
+    fn indexed(&self) -> bool {
+        // A hand-built atlas (tests) or one whose locs changed without
+        // reindexing falls back to scanning, never to a wrong answer.
+        self.indexed_len == Some(self.locs.len())
+    }
+
+    /// The loc with this id, if there is one.
+    pub fn loc(&self, id: &str) -> Option<&Loc> {
+        if self.indexed() {
+            self.by_id.get(id).map(|&i| &self.locs[i])
+        } else {
+            self.locs.iter().find(|l| l.id == id)
+        }
+    }
+
+    /// The locs of one kind, in atlas order.
+    pub fn kind_locs(&self, kind: &str) -> Vec<&Loc> {
+        if self.indexed() {
+            self.by_kind.get(kind).map_or_else(Vec::new, |idx| idx.iter().map(|&i| &self.locs[i]).collect())
+        } else {
+            self.locs.iter().filter(|l| l.kind == kind).collect()
+        }
+    }
+
+    /// How many locs one kind has.
+    pub fn kind_count(&self, kind: &str) -> usize {
+        if self.indexed() {
+            self.by_kind.get(kind).map_or(0, Vec::len)
+        } else {
+            self.locs.iter().filter(|l| l.kind == kind).count()
+        }
     }
 }
 
@@ -145,7 +197,9 @@ pub fn parse(categories: &str, locations: &str, labels: &str, pins: &str) -> Opt
         .collect();
     let labels = parse_json(labels)?.arr().iter().filter_map(|l| Some(Label { name: text(l, "name"), x: num(l, "x")?, y: num(l, "y")? })).collect();
     let pins = parse_json(pins).map(|p| p.arr().iter().filter_map(|s| s.str().map(str::to_owned)).collect()).unwrap_or_default();
-    Some(Atlas { moved: Vec::new(), groups, kinds, locs, labels, pins })
+    let mut atlas = Atlas { moved: Vec::new(), groups, kinds, locs, labels, pins, ..Atlas::default() };
+    atlas.reindex();
+    Some(atlas)
 }
 
 /// A description's "; Label: value" parts as rows, after the text before them.
@@ -247,9 +301,9 @@ pub fn download() -> Result<Atlas> {
     let changed = got.iter().any(|(name, body)| std::fs::read_to_string(d.join(name)).is_ok_and(|old| old != *body));
     let snapshot = got.iter().map(|(name, body)| snapshot_line(name, body)).collect::<Vec<_>>().join("\n");
     for (name, body) in got {
-        std::fs::write(d.join(name), body)?;
+        crate::atomic::write_atomic(&d.join(name), body)?;
     }
-    let _ = std::fs::write(d.join("snapshot.txt"), format!("{snapshot}\n"));
+    let _ = crate::atomic::write_atomic(&d.join("snapshot.txt"), format!("{snapshot}\n"));
     if changed {
         for sub in ["tiles", "tiles-night", "pins"] {
             let _ = std::fs::remove_dir_all(d.join(sub));
@@ -333,5 +387,32 @@ mod tests {
         let (t, rows) = facts(&a.locs[0].description);
         assert_eq!(t, "On a bench");
         assert_eq!(rows, vec![("Take value".to_owned(), "$100".to_owned())]);
+        // The index answers what a scan would.
+        assert_eq!(a.loc("card-012").map(|l| l.kind.as_str()), Some("card"));
+        assert!(a.loc("card-999").is_none());
+        assert_eq!(a.kind_count("card"), 1);
+        assert_eq!(a.kind_count("nope"), 0);
+        assert_eq!(a.kind_locs("shop").len(), 1);
+    }
+
+    #[test]
+    fn an_unindexed_atlas_still_answers_by_scanning() {
+        let loc = |id: &str, kind: &str| Loc {
+            id: id.into(),
+            key: String::new(),
+            kind: kind.into(),
+            x: 0.0,
+            y: 0.0,
+            name: String::new(),
+            what: String::new(),
+            description: String::new(),
+            screenshot: None,
+            area: String::new(),
+            ultimate: false,
+            community: false,
+        };
+        let a = Atlas { locs: vec![loc("a-1", "card"), loc("b-1", "shop")], ..Atlas::default() };
+        assert_eq!(a.loc("b-1").map(|l| l.kind.as_str()), Some("shop"));
+        assert_eq!(a.kind_count("card"), 1);
     }
 }

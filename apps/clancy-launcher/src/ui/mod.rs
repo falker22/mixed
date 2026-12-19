@@ -18,7 +18,6 @@ use crate::update::{self, Progress, Release};
 use crate::{cachesize, keymap, nativekeys, deps, donors, mods, optiscaler, options, play, services};
 
 mod art;
-mod brand;
 mod theme;
 mod widgets;
 mod frame;
@@ -614,7 +613,7 @@ impl App {
     fn start_check(&mut self) {
         // Mixed: never check Clancy's releases; installing one would put
         // Clancy back over Mixed and erase the Map and Achievements pages.
-        if crate::paths::MIXED {
+        if !crate::paths::upstream_services() {
             self.check = Check::Dev;
             return;
         }
@@ -646,7 +645,7 @@ impl App {
         self.offer_saves();
         self.offer_crash();
         // Mixed: no update check (Clancy's update would put Clancy back over it).
-        if self.s.get("update_check") == "on" && !crate::paths::MIXED {
+        if self.s.get("update_check") == "on" && crate::paths::upstream_services() {
             self.start_check();
             let (tx, rx) = channel();
             std::thread::spawn(move || {
@@ -1561,7 +1560,7 @@ impl App {
 
     fn on_update(&mut self) {
         // Mixed: see start_check. No Clancy release is ever installed.
-        if crate::paths::MIXED {
+        if !crate::paths::upstream_services() {
             return;
         }
         let Check::New(rel) = &self.check else {

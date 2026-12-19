@@ -5,6 +5,15 @@ no launcher) liga o passe; `CLANCY_NR_SCALE=50|75|100` (padrão 75) é a
 escala do modelo. O passe roda **antes do upscaler**, como o runtime
 aberto foi desenhado.
 
+**Dentro do jogo (menu Home/F10, aba de upscaling):** "Neural Rendering
+(AMD, runtime aberto)" liga/desliga ao vivo e "Escala do modelo"
+troca 50/75/100, os dois do próximo dispatch, sem reiniciar e sem
+sessão nova. O launcher manda no estado inicial de cada abertura; o
+menu manda durante a sessão. Sem o pacote `nr\`, a linha mostra
+indisponível com o motivo e a imagem não muda; pacote colocado com o
+jogo aberto só entra na próxima abertura (a sonda é lembrada). Sessão
+que falhou ao subir pode ser tentada de novo desligando e ligando.
+
 ## Os três runtimes (correção de premissa, 18/12/2026)
 
 - **lmxxf / Mochizuki C ABI** (`LmxxfNrGetApi`, ABI 1, negociação por

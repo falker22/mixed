@@ -62,3 +62,63 @@ fn no_replacement_keeps_a_function_out_of_line() {
         assert!(!code, "{}", path.display());
     }
 }
+
+/// DXR leaves a committed hit's getters (but status and ray t) undefined
+/// on a miss, and on RDNA 4 such a read can end the device (VODKA #3699):
+/// in the guarded form of every replacement (`CLANCY_RQ_HIT_GUARD`, the
+/// `#else` form is the old reads for measuring them), each such getter
+/// stands inside a hit test's block.
+#[test]
+fn committed_getters_stand_behind_the_hit_test() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    let sources: Vec<_> = shader_sources::source_files(&dir)
+        .unwrap()
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|e| e == "hlsl" || e == "hlsli"))
+        .collect();
+    assert!(!sources.is_empty());
+    for path in sources {
+        let source = std::fs::read_to_string(&path).unwrap();
+        let mut depth = 0i32;
+        let mut guarded: Vec<i32> = Vec::new();
+        let mut old_form = false;
+        for (at, line) in source.lines().enumerate() {
+            let code = line.split("//").next().unwrap().trim();
+            if code == "#else" {
+                old_form = true;
+                continue;
+            }
+            if code == "#endif" {
+                old_form = false;
+                continue;
+            }
+            if old_form || code.starts_with('#') {
+                continue;
+            }
+            let hit_test = code.contains("CommittedStatus() == COMMITTED_TRIANGLE_HIT")
+                || (code.starts_with("if (") && (code.contains("_hit)") || code.contains(" == 1u)")));
+            for ch in code.chars() {
+                match ch {
+                    '{' => {
+                        depth += 1;
+                        if hit_test {
+                            guarded.push(depth);
+                        }
+                    }
+                    '}' => {
+                        guarded.retain(|&d| d != depth);
+                        depth -= 1;
+                    }
+                    _ => {}
+                }
+            }
+            for getter in code.match_indices(".Committed") {
+                let name = &code[getter.0 + 1..];
+                if name.starts_with("CommittedStatus") || name.starts_with("CommittedRayT") {
+                    continue;
+                }
+                assert!(!guarded.is_empty(), "{}:{}: {code}", path.display(), at + 1);
+            }
+        }
+    }
+}

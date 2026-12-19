@@ -17,7 +17,10 @@ from PengVIn 0.3.0 (lobomfz/PengVIn, GPL-3.0-or-later, commit 9293224), as are
 the frame-generation guard (CLANCY_FG_GUARD) and the dynamic kept-mip ceiling
 (CLANCY_KEPT_DYNAMIC). The submission planner's reused scratch buffers
 (CLANCY_SUBMIT_CACHE) reimplement a concept from VODKA
-(https://github.com/skuza-oss/vodka, GPL-3.0-or-later). Everything
+(https://github.com/skuza-oss/vodka, GPL-3.0-or-later), as does the
+bounded sharded texture-layout cache (CLANCY_TEXTURE_LAYOUT_CACHE),
+a concept from PengVIn (joshdude/PengVIn, GPL-3.0-or-later) by way of
+VODKA 0.8. Everything
 else is Clancy's, credited below. The ray-traced passes' counters
 in the card's memory (CLANCY_RT_COUNTS) are Clancy 1.9.4's, commit 74c44eef,
 following Darner (https://git.gtahub.st/TrustNo1/Darner, commit aff4765 by
@@ -62,6 +65,31 @@ behind its own switch, credited where they land below.
   mapping kept behind the switch for same-spot measurement. Parking a
   contending reader on the stripe address (CLANCY_DESCRIPTOR_PARK, off
   by default for the experiment) is the same pull request's other half.
+
+Build 23 round (19/12/2026):
+
+- Committed-hit guard: a replacement shader's committed-hit getters read
+  only behind the hit test (CLANCY_RQ_HIT_GUARD, on by default, =0 runs
+  the old reads) follows VODKA (https://github.com/skuza-oss/vodka,
+  GPL-3.0-or-later) pull request #3699 by Vados2343, with LiquidChrist's
+  analysis there (every hit-only getter, not only the instance index),
+  and VODKA-RDNA (https://github.com/VGLALALA/vodka-rdna, GPL-3.0) pull
+  request #349 by VGLALALA, which ported it to twelve replacement
+  shaders. The translator's side of the same guard is VODKA pull
+  request #2060 by FrancescoGrazioso, after slashkeyvalue via
+  vodka-rdna (commit 18c57226); this tree's translator already branches
+  that way, so no translator change was taken.
+- Ray-walk replacements off on AMD: the seven hand-written
+  CS_TraceShadowRays_* replacement shaders are not used on AMD cards,
+  their programs running the normal translation instead
+  (CLANCY_RT_WALK_REPLACE=1 brings them back), is ka1qux's, from
+  Clancy 1.10 (ka1qux/clancy-larp, GPL-3.0-or-later), where it costs
+  about 3% of frame rate with ray tracing on the author's RX 7800 XT.
+  A program that does not translate keeps its replacement here.
+- Crash reports: warm-bad.txt, the list of pipelines left out, is
+  carried in the logs zip, as in Clancy 1.10 (ka1qux/clancy-larp,
+  GPL-3.0-or-later); the file itself and the one-second card-loss
+  report were already here.
 
 Clancy: origin of the code and notices
 ======================================

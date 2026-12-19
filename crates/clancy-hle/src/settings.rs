@@ -406,8 +406,16 @@ fn env_with(
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::DlssRr | Target::NvapiCvv | Target::HdrOutput | Target::Vignette | Target::FilmGrain | Target::LensFlares | Target::DepthOfField | Target::VSync => {
+        Target::DlssRr | Target::NeuralRendering | Target::NvapiCvv | Target::HdrOutput | Target::Vignette | Target::FilmGrain | Target::LensFlares | Target::DepthOfField | Target::VSync => {
             switch_value(&text)
+        }
+        // One of the option's own values, by its text (`75%`) or number.
+        Target::NeuralRenderingScale => {
+            let t = text.trim().trim_end_matches('%').trim();
+            s.choices
+                .iter()
+                .find(|c| c.text.trim_end_matches('%').eq_ignore_ascii_case(t))
+                .map(|c| c.value)
         }
         Target::TitleDenoisers => match text.trim().to_ascii_lowercase().as_str() {
             "on" | "1" | "true" | "yes" => Some(0.0),
@@ -477,6 +485,12 @@ fn ours(target: Target, value: Option<f64>) {
         }
         Target::Upscaler => clancy_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::DlssRr => clancy_gpu::dlssd::set(value == Some(1.0)),
+        // Mixed: NR live from the menu; `None` (the file's default) is
+        // the launcher's starting state, seeded at load, so it is off.
+        Target::NeuralRendering => clancy_gpu::nr::set(value == Some(1.0)),
+        Target::NeuralRenderingScale => {
+            clancy_gpu::nr::set_scale(value.map_or(75, |v| v as u32))
+        }
         Target::TitleDenoisers => {
             TITLE_DENOISERS.store(value.map_or(0, |v| (v as u32).min(3)), Ordering::Relaxed);
         }
@@ -556,6 +570,7 @@ fn ours_status(target: Target) -> String {
         Target::FrameGeneration => clancy_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => clancy_gpu::dlss::status(),
         Target::DlssRr => clancy_gpu::dlssd::status(),
+        Target::NeuralRendering | Target::NeuralRenderingScale => clancy_gpu::nr::status(),
         Target::Sharpening => clancy_gpu::sharpen::status(),
         Target::Exposure => clancy_gpu::planes::exposure_status(),
         Target::Borderless => clancy_gpu::borderless_status(),
@@ -801,6 +816,30 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
     None
 }
 
+/// Mixed: NR's starting state is the launcher's (`CLANCY_NR` /
+/// `CLANCY_NR_SCALE`, handed over at Play, always set by the launcher),
+/// so it seeds the menu rows over whatever a past menu change wrote to
+/// the file; the menu then moves them live for this session. Without
+/// the variables (the exe run directly) the file's value stands.
+fn seed_neural_rendering(o: &mut Opt) {
+    let pick = match o.def.target {
+        Target::NeuralRendering => std::env::var("CLANCY_NR").ok().map(|v| {
+            usize::from(v.trim() == "1")
+        }),
+        Target::NeuralRenderingScale => std::env::var("CLANCY_NR_SCALE").ok().map(|v| {
+            match v.trim() {
+                "50" => 0,
+                "100" => 2,
+                _ => 1,
+            }
+        }),
+        _ => None,
+    };
+    if let Some(i) = pick {
+        o.wanted = Some(i);
+    }
+}
+
 pub fn load(path: PathBuf) {
     let text = match read_text(&path) {
         Ok(text) => text,
@@ -882,6 +921,7 @@ pub fn load(path: PathBuf) {
         }
     }
     for o in &mut opts {
+        seed_neural_rendering(o);
         o.running = o.wanted;
         if o.def.target != Target::Language || o.written().is_some() {
             ours(o.def.target, o.written());
@@ -1181,6 +1221,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::AntiLag2
             | Target::Upscaler
             | Target::DlssRr
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
             | Target::TitleDenoisers
             | Target::Sharpening
             | Target::HudPlacement
@@ -1247,6 +1289,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::AntiLag2
             | Target::Upscaler
             | Target::DlssRr
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
             | Target::TitleDenoisers
             | Target::Sharpening
             | Target::HudPlacement

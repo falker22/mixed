@@ -1,6 +1,6 @@
 //! The Map page: the map of Leonida and its points from Open GTA 6 Map ([`atlas`]), ready on
 //! first open: tiles that stay sharp at any zoom (wheel, drag, double click), the points in groups
-//! with their pins, grouped into bubbles when zoomed out, a card with the description and photo
+//! with their pins, decluttered by zoom level into discreet clusters, a card with the description and photo
 //! of the one clicked, what was found ticked and counted; plus points the person adds, with
 //! chapters, and the test that will link the map to the game.
 
@@ -216,6 +216,48 @@ enum Mark {
     Bubble(Pos2, usize),
 }
 
+/// Nível de zoom da despoluição do mapa limpo (mockup 2026-12-19): longe
+/// (a ilha inteira, escala do enquadramento ~1,8), médio (caçando
+/// colecionável) e perto (rua a rua; o zoom do jogador é 10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZoomTier {
+    Far,
+    Mid,
+    Near,
+}
+
+fn zoom_tier(scale: f32) -> ZoomTier {
+    if scale < 3.5 {
+        ZoomTier::Far
+    } else if scale < 9.0 {
+        ZoomTier::Mid
+    } else {
+        ZoomTier::Near
+    }
+}
+
+/// Categorias principais do mockup: longe, são as únicas que desenham
+/// soltas (loja, garagem/casa, veículo, ponte, rampa/salto, câmera); todo o
+/// resto vira número em cluster até aproximar.
+fn is_main_kind(kind: &str) -> bool {
+    matches!(kind, "store" | "shop" | "safehouse" | "vehicle" | "bridge" | "stunt" | "waink")
+}
+
+/// A categoria dominante de um cluster (a do anel): a mais numerosa, empate
+/// pela ordem das categorias do atlas — determinística, sem piscar ao arrastar.
+fn dominant_kind<'a>(kinds: impl Iterator<Item = &'a str>, order: &HashMap<&str, i32>) -> &'a str {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for kind in kinds {
+        *counts.entry(kind).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .max_by(|(ka, na), (kb, nb)| {
+            na.cmp(nb).then(order.get(kb).copied().unwrap_or(i32::MAX).cmp(&order.get(ka).copied().unwrap_or(i32::MAX)))
+        })
+        .map_or("", |(kind, _)| kind)
+}
+
 impl Hub {
     fn save_map(&mut self) {
         if let Err(e) = map::save(&self.mapv.map) {
@@ -261,9 +303,10 @@ impl Hub {
                             (l.x, l.y) = (x, y);
                         }
                     }
-                    if !self.mapv.map.defaults_set {
-                        self.mapv.map.hidden.extend(a.kinds.iter().filter(|k| !map::shown_at_first(&k.key, &k.group)).map(|k| k.key.clone()));
-                        self.mapv.map.defaults_set = true;
+                    // Mapa limpo: abre em Colecionáveis, uma vez só, mesmo
+                    // com um "Tudo" salvo de antes; depois a escolha da
+                    // pessoa fica (inclusive voltar para "Tudo").
+                    if !a.kinds.is_empty() && map::open_on_collectibles(&mut self.mapv.map, a.kinds.iter().map(|k| (k.key.as_str(), k.group.as_str()))) {
                         let _ = map::save(&self.mapv.map);
                     }
                     self.mapv.atlas = Some(Arc::new(a));
@@ -664,7 +707,7 @@ impl Hub {
         });
         // What the game counts and the map has not ticked: found before the map was following.
         let Some(a) = self.mapv.atlas.clone() else { return };
-        let ticked = |kind: &str| a.locs.iter().filter(|l| l.kind == kind && self.is_taken(&l.id)).count() as u32;
+        let ticked = |kind: &str| a.kind_locs(kind).iter().filter(|l| self.is_taken(&l.id)).count() as u32;
         let mut missing = Vec::new();
         if let Some((_, pct)) = snap.achievements.iter().find(|(id, _)| id == "30") {
             let game = (f64::from(*pct) * 0.89).round() as u32;
@@ -674,7 +717,7 @@ impl Hub {
         }
         if let Some((_, v)) = snap.stats.iter().find(|(n, _)| n == "HERO_STAT_4") {
             let game = (v * 0.8).round() as u32;
-            let cars = a.locs.iter().filter(|l| l.kind == "vehicle" && l.what == "Standout vehicle" && self.is_taken(&l.id)).count() as u32;
+            let cars = a.kind_locs("vehicle").iter().filter(|l| l.what == "Standout vehicle" && self.is_taken(&l.id)).count() as u32;
             if game > cars {
                 missing.push(("vehicle", game - cars, tr!("carros de coleção", "collection cars")));
             }
@@ -711,7 +754,7 @@ impl Hub {
                     "In the game open Pause → Progress → Collections and tick here what shows as found. With no readable save, the map ticks by proximity while you play."
                 )
             });
-            let kinds: Vec<_> = a.kinds.iter().filter(|k| k.found && a.locs.iter().any(|l| l.kind == k.key)).collect();
+            let kinds: Vec<_> = a.kinds.iter().filter(|k| k.found && a.kind_count(&k.key) > 0).collect();
             egui::ComboBox::from_id_salt("lista-tipo")
                 .selected_text(kinds.iter().find(|k| k.key == self.mapv.check_kind).map(|k| format!("{} {}", k.icon, crate::mapa::achievements::kind_name(&k.key, &k.name))).unwrap_or_default())
                 .show_ui(ui, |ui| {
@@ -721,13 +764,13 @@ impl Hub {
                 });
             let kind = self.mapv.check_kind.clone();
             let mut groups: std::collections::BTreeMap<String, Vec<&Loc>> = Default::default();
-            for l in a.locs.iter().filter(|l| l.kind == kind) {
+            for l in a.kind_locs(&kind) {
                 groups.entry(if l.what.is_empty() { tr!("Outros", "Others").to_string() } else { crate::mapa::achievements::type_name(&l.what) }).or_default().push(l);
             }
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label(tr!("Região inteira:", "Whole region:"));
-                let mut areas: Vec<String> = a.locs.iter().filter(|l| l.kind == kind && !l.area.is_empty()).map(|l| l.area.clone()).collect();
+                let mut areas: Vec<String> = a.kind_locs(&kind).iter().filter(|l| !l.area.is_empty()).map(|l| l.area.clone()).collect();
                 areas.sort();
                 areas.dedup();
                 egui::ComboBox::from_id_salt("lista-area").selected_text(if self.mapv.check_area.is_empty() { tr!("escolha…", "choose…").to_string() } else { self.mapv.check_area.clone() }).show_ui(ui, |ui| {
@@ -736,7 +779,7 @@ impl Hub {
                     }
                 });
                 if ui.add_enabled(!self.mapv.check_area.is_empty(), egui::Button::new(tr!("Marcar tudo de lá", "Tick all there"))).clicked() {
-                    for l in a.locs.iter().filter(|l| l.kind == kind && l.area == self.mapv.check_area) {
+                    for l in a.kind_locs(&kind).iter().filter(|l| l.area == self.mapv.check_area) {
                         changed |= self.mapv.map.taken.insert(l.id.clone());
                     }
                 }
@@ -968,7 +1011,7 @@ impl Hub {
         let Some(id) = self.mapv.ask_found.clone() else { return };
         let Some(a) = self.mapv.atlas.clone() else { return };
         // Gone, or already ticked (by the game's own counter, say): nothing left to ask.
-        let Some(l) = a.locs.iter().find(|l| l.id == id && !self.is_taken(&l.id)) else {
+        let Some(l) = a.loc(&id).filter(|l| !self.is_taken(&l.id)) else {
             self.mapv.ask_found = None;
             return;
         };
@@ -1166,20 +1209,55 @@ impl Hub {
                     outlined(painter, at, spaced.trim_end(), label_size, Color32::from_white_alpha(label_alpha));
                 }
             }
-            // Bubbles while zoomed out: the pins in a cell of the screen counted as one.
-            // The grid is fixed to the map, in steps of a power of two, so moving the map never
-            // regroups the pins (which made them flicker); only zooming does.
-            // Each kind is grouped apart (as IGN's map shows each collection with its own icon):
-            // a card never hides a flamingo in a bubble of cards.
-            // Mixed phase 3: cluster at every zoom. Street zoom used to stop
-            // clustering, so dense collections (doubloons) drew as an overlapping
-            // mass of pins; a ~40 px cell keeps one circle per collection cell.
-            let px = if self.mapv.scale < 5.0 { 52.0 } else if self.mapv.scale < 14.0 { 42.0 } else { 30.0 };
-            let cell = if px > 0.0 { 2f32.powf((px / self.mapv.scale).log2().round()) } else { 0.0 };
+            // Despoluição por zoom (mockup do mapa limpo, 2026-12-19). Três
+            // níveis, cada um mostrando só o que dá pra ler nele:
+            // - longe: categorias principais soltas; o resto (colecionável
+            //   miúdo incluso) vira cluster discreto com contagem;
+            // - médio: colecionáveis sólidos com respiro; atividades, crime
+            //   e lugares seguem agrupados em cluster maior;
+            // - perto: tudo do filtro ativo, ícone maior; colisão na tela
+            //   vira cluster pequeno em vez de empilhar.
+            // Agrupamento em duas passadas estáveis ao arrastar (só o zoom
+            // reagrupa, senão pisca): primeiro células fixas no mapa, em
+            // passos de potência de dois, cruzando categorias (o anel do
+            // cluster leva a cor da categoria dominante); depois uma fusão
+            // por colisão entre centros vizinhos, para o respiro valer
+            // também na fronteira entre células. Item isolado na célula
+            // desenha solto em qualquer nível (o dobrão sozinho no mar).
+            // Selecionado e destino da rota nunca entram em cluster.
+            let tier = zoom_tier(self.mapv.scale);
             let wide = rect.expand(160.0);
-            let mut cells: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
             let kind_no: HashMap<&str, i32> = a.kinds.iter().enumerate().map(|(n, k)| (k.key.as_str(), n as i32)).collect();
+            let selected = match &self.mapv.selected {
+                Some(Sel::Loc(id)) => Some(id.clone()),
+                _ => None,
+            };
+            let pinned = match &self.mapv.pinned_route {
+                Some(Sel::Loc(id)) => Some(id.clone()),
+                _ => None,
+            };
+            // (célula em px na tela, classe do balde): classe negativa agrupa
+            // cruzando categorias; longe, categoria principal agrupa só com
+            // ela mesma, em célula menor, para continuar legível solta.
+            let bucket = |group: &str, kind: &str| -> (f32, i32) {
+                match tier {
+                    ZoomTier::Far if is_main_kind(kind) => (40.0, kind_no.get(kind).copied().unwrap_or(-1)),
+                    ZoomTier::Far => (64.0, -1),
+                    ZoomTier::Mid if group == "Collectibles" => (40.0, -2),
+                    ZoomTier::Mid => (64.0, -1),
+                    ZoomTier::Near => (30.0, -3),
+                }
+            };
+            struct Entry {
+                locs: Vec<usize>,
+                /// Centro em unidades do mapa (centroide do balde).
+                center: Pos2,
+                /// 3 selecionado, 2 rota, 1 tem item por pegar, 0 tudo pego.
+                priority: u8,
+            }
+            let mut cells: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
             let mut order = Vec::new();
+            let mut entries: Vec<Entry> = Vec::new();
             for (i, l) in a.locs.iter().enumerate() {
                 if !self.loc_shown(a, l) {
                     continue;
@@ -1188,45 +1266,105 @@ impl Hub {
                 if !wide.contains(at) {
                     continue;
                 }
-                let kind = kind_no.get(l.kind.as_str()).copied().unwrap_or(-1);
-                let key = if cell > 0.0 { ((l.x / cell).floor() as i32, (l.y / cell).floor() as i32, kind) } else { (i as i32, -1, kind) };
+                let priority = if selected.as_deref() == Some(l.id.as_str()) {
+                    3
+                } else if pinned.as_deref() == Some(l.id.as_str()) {
+                    2
+                } else {
+                    0
+                };
+                if priority > 0 {
+                    entries.push(Entry { locs: vec![i], center: pos2(l.x, l.y), priority });
+                    continue;
+                }
+                let group = a.kind(&l.kind).map_or("", |k| k.group.as_str());
+                let (px, class) = bucket(group, &l.kind);
+                let cell = 2f32.powf((px / self.mapv.scale).log2().round());
+                let key = ((l.x / cell).floor() as i32, (l.y / cell).floor() as i32, class);
                 let e = cells.entry(key).or_default();
                 if e.is_empty() {
                     order.push(key);
                 }
                 e.push(i);
             }
-            let selected = match &self.mapv.selected {
-                Some(Sel::Loc(id)) => Some(id.clone()),
-                _ => None,
-            };
             for key in order {
-                let list = &cells[&key];
-                if list.len() > 1 {
-                    let mid = list.iter().fold(Vec2::ZERO, |s, i| s + vec2(a.locs[*i].x, a.locs[*i].y)) / list.len() as f32;
-                    let at = self.to_screen(rect, mid.to_pos2());
-                    if !inside.contains(at) {
+                let list = cells.remove(&key).unwrap_or_default();
+                let mid = list.iter().fold(Vec2::ZERO, |s, i| s + vec2(a.locs[*i].x, a.locs[*i].y)) / list.len().max(1) as f32;
+                let priority = u8::from(list.iter().any(|i| !self.is_taken(&a.locs[*i].id)));
+                entries.push(Entry { locs: list, center: mid.to_pos2(), priority });
+            }
+            // Fusão por colisão: centros mais perto que o respiro do nível
+            // viram um cluster só (o de trás entra no da frente). Ordem
+            // determinística — prioridade, tamanho, primeiro item — para o
+            // arrastar não trocar quem fica solto. Nada funde para dentro do
+            // selecionado/rota: eles ficam sempre visíveis.
+            let sep = match tier {
+                ZoomTier::Far => 48.0,
+                ZoomTier::Mid => 42.0,
+                ZoomTier::Near => 40.0,
+            };
+            entries.sort_by(|x, y| {
+                y.priority.cmp(&x.priority).then(y.locs.len().cmp(&x.locs.len())).then(x.locs.first().cmp(&y.locs.first()))
+            });
+            let mut placed: Vec<Entry> = Vec::new();
+            let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+            for entry in entries {
+                let at = self.to_screen(rect, entry.center);
+                let cell = ((at.x / sep).floor() as i32, (at.y / sep).floor() as i32);
+                let mut host = None;
+                if entry.priority < 2 {
+                    'search: for dx in -1..=1 {
+                        for dy in -1..=1 {
+                            for &n in grid.get(&(cell.0 + dx, cell.1 + dy)).into_iter().flatten() {
+                                if placed[n].priority < 2 && self.to_screen(rect, placed[n].center).distance(at) < sep {
+                                    host = Some(n);
+                                    break 'search;
+                                }
+                            }
+                        }
+                    }
+                }
+                match host {
+                    Some(n) => {
+                        placed[n].priority = placed[n].priority.max(entry.priority);
+                        placed[n].locs.extend(entry.locs);
+                    }
+                    None => {
+                        grid.entry(cell).or_default().push(placed.len());
+                        placed.push(entry);
+                    }
+                }
+            }
+            // Cluster embaixo, pino solto por cima.
+            for pass in 0..2 {
+                for entry in &placed {
+                    if (entry.locs.len() > 1) != (pass == 0) {
                         continue;
                     }
-                    let first = &a.locs[list[0]];
-                    let fallback_rgb = a.kind(&first.kind).map_or([180, 180, 180], |k| k.colour);
-                    let all_taken = list.iter().all(|i| self.is_taken(&a.locs[*i].id));
-                    icons::draw_cluster(painter, at, list.len(), &first.kind, fallback_rgb, all_taken);
-                    marks.push((at, Mark::Bubble(at, list.len())));
-                } else {
-                    let i = list[0];
-                    let l = &a.locs[i];
-                    let tip = self.to_screen(rect, pos2(l.x, l.y));
-                    let found = self.is_taken(&l.id);
-                    let kind = a.kind(&l.kind);
-                    let fallback_rgb = kind.map_or([180, 180, 180], |k| k.colour);
-                    let is_selected = selected.as_deref() == Some(l.id.as_str());
-                    let is_pinned = self.mapv.pinned_route.as_ref() == Some(&Sel::Loc(l.id.clone()));
-                    // UM caminho só (2026-12-18): glifo solto. Os modos
-                    // atlas/balão foram removidos — nenhum estado salvo
-                    // desenha disco colorido atrás do pino.
-                    let head = icons::draw_pin(painter, tip, &l.kind, fallback_rgb, found, is_selected, is_pinned, self.mapv.scale);
-                    marks.push((head, Mark::Loc(i)));
+                    if entry.locs.len() > 1 {
+                        let at = self.to_screen(rect, entry.center);
+                        if !inside.contains(at) {
+                            continue;
+                        }
+                        let kind = dominant_kind(entry.locs.iter().map(|i| a.locs[*i].kind.as_str()), &kind_no);
+                        let fallback_rgb = a.kind(kind).map_or([180, 180, 180], |k| k.colour);
+                        let all_taken = entry.locs.iter().all(|i| self.is_taken(&a.locs[*i].id));
+                        icons::draw_cluster(painter, at, entry.locs.len(), kind, fallback_rgb, all_taken);
+                        marks.push((at, Mark::Bubble(at, entry.locs.len())));
+                    } else if let Some(&i) = entry.locs.first() {
+                        let l = &a.locs[i];
+                        let tip = self.to_screen(rect, pos2(l.x, l.y));
+                        if !inside.contains(tip) {
+                            continue;
+                        }
+                        let found = self.is_taken(&l.id);
+                        let fallback_rgb = a.kind(&l.kind).map_or([180, 180, 180], |k| k.colour);
+                        let is_selected = selected.as_deref() == Some(l.id.as_str());
+                        let is_pinned = pinned.as_deref() == Some(l.id.as_str());
+                        // UM caminho só: glifo sólido solto, sem disco atrás.
+                        let head = icons::draw_pin(painter, tip, &l.kind, fallback_rgb, found, is_selected, is_pinned, self.mapv.scale);
+                        marks.push((head, Mark::Loc(i)));
+                    }
                 }
             }
         }
@@ -1304,7 +1442,7 @@ impl Hub {
     fn draw_pinned_route(&self, painter: &egui::Painter, rect: Rect) {
         let Some(pin) = &self.mapv.pinned_route else { return };
         let target_u = match pin {
-            Sel::Loc(id) => self.mapv.atlas.as_ref().and_then(|a| a.locs.iter().find(|l| &l.id == id)).map(|l| pos2(l.x, l.y)),
+            Sel::Loc(id) => self.mapv.atlas.as_ref().and_then(|a| a.loc(id)).map(|l| pos2(l.x, l.y)),
             Sel::Point(id) => self.mapv.map.points.iter().find(|p| &p.id == id).map(|p| pos2(p.x * 1024.0, p.y * 1024.0)),
         };
         let Some(tu) = target_u else { return };
@@ -1519,7 +1657,7 @@ impl Hub {
 
     fn loc_card(&mut self, ui: &mut egui::Ui, id: &str) -> bool {
         let Some(a) = self.mapv.atlas.clone() else { return false };
-        let Some(l) = a.locs.iter().find(|l| l.id == id) else { return false };
+        let Some(l) = a.loc(id) else { return false };
         let kind = a.kind(&l.kind);
         let mut changed = false;
         ui.label(egui::RichText::new(crate::mapa::tradu::name(&l.name)).size(18.0).strong().color(Color32::WHITE));
@@ -1997,5 +2135,40 @@ pub(crate) fn group_name(g: &str) -> &str {
         "Places" => tr!("🏙 Lugares", "🏙 Places"),
         "Other" => tr!("❓ Outros", "❓ Other"),
         _ => g,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_tiers_match_the_clean_map_mockup() {
+        // Enquadramento da ilha (~1,8) é longe; jogador (10) é perto.
+        assert_eq!(zoom_tier(1.84), ZoomTier::Far);
+        assert_eq!(zoom_tier(3.49), ZoomTier::Far);
+        assert_eq!(zoom_tier(3.5), ZoomTier::Mid);
+        assert_eq!(zoom_tier(8.99), ZoomTier::Mid);
+        assert_eq!(zoom_tier(9.0), ZoomTier::Near);
+        assert_eq!(zoom_tier(PLAYER_SCALE), ZoomTier::Near);
+    }
+
+    #[test]
+    fn only_main_kinds_draw_loose_far_away() {
+        for kind in ["store", "shop", "safehouse", "vehicle", "bridge", "stunt", "waink"] {
+            assert!(is_main_kind(kind), "{kind}");
+        }
+        for kind in ["card", "doubloon", "flamingo", "loot", "gang", "food"] {
+            assert!(!is_main_kind(kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn cluster_ring_takes_the_dominant_kind() {
+        let order: HashMap<&str, i32> = [("card", 0), ("doubloon", 1), ("flamingo", 2)].into_iter().collect();
+        assert_eq!(dominant_kind(["card", "doubloon", "doubloon"].into_iter(), &order), "doubloon");
+        // Empate: ordem do atlas, determinística.
+        assert_eq!(dominant_kind(["flamingo", "card"].into_iter(), &order), "card");
+        assert_eq!(dominant_kind([].into_iter(), &order), "");
     }
 }

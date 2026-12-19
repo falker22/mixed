@@ -7,6 +7,7 @@
 //! there); `--get-deps` (no window: the DLLs a new folder is offered, fetched and checked).
 #![windows_subsystem = "windows"]
 
+mod atomic;
 mod cachesize;
 mod deps;
 #[cfg(test)]
@@ -54,7 +55,7 @@ fn main() -> eframe::Result<()> {
     if args.iter().any(|a| a == "--update") {
         // Mixed: --update would install the latest Clancy release over
         // Mixed, erasing the Map and Achievements pages. Refuse.
-        if paths::MIXED {
+        if !paths::upstream_services() {
             eprintln!("Mixed does not update from Clancy releases; get a new Mixed build instead.");
             std::process::exit(1);
         }

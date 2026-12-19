@@ -205,7 +205,7 @@ impl Settings {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        std::fs::write(path, self.text())
+        crate::atomic::write_atomic(path, self.text())
     }
 
     /// The choices back to their defaults, but the game folder (`game_dir`) and what

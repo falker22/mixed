@@ -920,19 +920,18 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
             set(&mut e, var, value.into());
         }
     }
-    // Mixed: Neural Rendering's probe and handshake, asked for by its switch
-    // (the pass is not wired yet; absence or refusal changes no picture).
-    if s.on("mx_nr") {
-        set(&mut e, "CLANCY_NR", "1".into());
-        let scale = match s.get("mx_nr_scale") {
-            "50" => "50",
-            "100" => "100",
-            _ => "75",
-        };
-        set(&mut e, "CLANCY_NR_SCALE", scale.into());
-        if let (_, Some(dir)) = nr_package(layer) {
-            set(&mut e, "CLANCY_NR_PATH", dir.display().to_string());
-        }
+    // Mixed: Neural Rendering's starting state, always handed over (on or
+    // off) so the F10 menu opens where the launcher left it and can then
+    // switch it live in game; absence or refusal changes no picture.
+    set(&mut e, "CLANCY_NR", if s.on("mx_nr") { "1" } else { "0" }.into());
+    let scale = match s.get("mx_nr_scale") {
+        "50" => "50",
+        "100" => "100",
+        _ => "75",
+    };
+    set(&mut e, "CLANCY_NR_SCALE", scale.into());
+    if let (_, Some(dir)) = nr_package(layer) {
+        set(&mut e, "CLANCY_NR_PATH", dir.display().to_string());
     }
     if s.get("pipeline_wait") != "off" {
         set(&mut e, "CLANCY_PIPELINE_WAIT_MS", s.get("pipeline_wait").into());

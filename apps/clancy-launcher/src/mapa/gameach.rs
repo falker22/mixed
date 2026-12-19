@@ -236,7 +236,7 @@ pub fn text(state: &State) -> String {
 
 pub fn save(state: &State) -> std::io::Result<()> {
     std::fs::create_dir_all(crate::mapa::map::dir())?;
-    std::fs::write(file(), text(state))
+    crate::atomic::write_atomic(&file(), text(state))
 }
 
 #[cfg(test)]

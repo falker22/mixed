@@ -920,6 +920,25 @@ void comp_main()
                         {
                             uint _1071 = _1010.CommittedStatus();
                             float _1073 = _1010.CommittedRayT();
+                            #if CLANCY_RQ_HIT_GUARD
+                            bool _1074 = false;
+                            float2 _1075 = float2(0.0, 0.0);
+                            float2 _1077 = float2(0.0, 0.0);
+                            uint _1079 = 0u;
+                            uint _1080 = 0u;
+                            uint _1081 = 0u;
+                            uint _1083 = 0u;
+                            if (_1071 == 1u)
+                            {
+                                _1074 = _1010.CommittedTriangleFrontFace();
+                                _1075 = _1010.CommittedTriangleBarycentrics();
+                                _1077 = _1010.CommittedTriangleBarycentrics();
+                                _1079 = _1010.CommittedInstanceContributionToHitGroupIndex();
+                                _1080 = _1010.CommittedInstanceIndex();
+                                _1081 = _1010.CommittedGeometryIndex();
+                                _1083 = _1010.CommittedPrimitiveIndex();
+                            }
+                            #else
                             bool _1074 = _1010.CommittedTriangleFrontFace();
                             float2 _1075 = _1010.CommittedTriangleBarycentrics();
                             float2 _1077 = _1010.CommittedTriangleBarycentrics();
@@ -927,6 +946,7 @@ void comp_main()
                             uint _1080 = _1010.CommittedInstanceIndex();
                             uint _1081 = _1010.CommittedGeometryIndex();
                             uint _1083 = _1010.CommittedPrimitiveIndex();
+                            #endif
                             _1084 = _1071 == 1u;
                             _1085 = _1073;
                             _1086 = _1074;
@@ -1841,6 +1861,25 @@ void comp_main()
                                 {
                                     uint _1670 = _1611.CommittedStatus();
                                     float _1672 = _1611.CommittedRayT();
+                                    #if CLANCY_RQ_HIT_GUARD
+                                    bool _1673 = false;
+                                    float2 _1674 = float2(0.0, 0.0);
+                                    float2 _1676 = float2(0.0, 0.0);
+                                    uint _1678 = 0u;
+                                    uint _1679 = 0u;
+                                    uint _1680 = 0u;
+                                    uint _1682 = 0u;
+                                    if (_1670 == 1u)
+                                    {
+                                        _1673 = _1611.CommittedTriangleFrontFace();
+                                        _1674 = _1611.CommittedTriangleBarycentrics();
+                                        _1676 = _1611.CommittedTriangleBarycentrics();
+                                        _1678 = _1611.CommittedInstanceContributionToHitGroupIndex();
+                                        _1679 = _1611.CommittedInstanceIndex();
+                                        _1680 = _1611.CommittedGeometryIndex();
+                                        _1682 = _1611.CommittedPrimitiveIndex();
+                                    }
+                                    #else
                                     bool _1673 = _1611.CommittedTriangleFrontFace();
                                     float2 _1674 = _1611.CommittedTriangleBarycentrics();
                                     float2 _1676 = _1611.CommittedTriangleBarycentrics();
@@ -1848,6 +1887,7 @@ void comp_main()
                                     uint _1679 = _1611.CommittedInstanceIndex();
                                     uint _1680 = _1611.CommittedGeometryIndex();
                                     uint _1682 = _1611.CommittedPrimitiveIndex();
+                                    #endif
                                     _1683 = _1670 == 1u;
                                     _1684 = _1672;
                                     _1685 = _1673;

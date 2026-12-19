@@ -184,7 +184,7 @@ impl Shader {
                 // output.
                 match &mut done {
                     Ok(t) => {
-                        let applied = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
+                        let applied = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host, !without);
                         t.replaced = applied.is_some();
                         if without && applied.is_none() {
                             done = Err("it does not translate, and its replacement was refused".to_owned());

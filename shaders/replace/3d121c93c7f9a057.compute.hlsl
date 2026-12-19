@@ -754,6 +754,25 @@ void comp_main()
                                 {
                                     uint _796 = _736.CommittedStatus();
                                     float _798 = _736.CommittedRayT();
+                                    #if CLANCY_RQ_HIT_GUARD
+                                    bool _799 = false;
+                                    float2 _801 = float2(0.0, 0.0);
+                                    float2 _803 = float2(0.0, 0.0);
+                                    uint _805 = 0u;
+                                    uint _806 = 0u;
+                                    uint _807 = 0u;
+                                    uint _809 = 0u;
+                                    if (_796 == 1u)
+                                    {
+                                        _799 = _736.CommittedTriangleFrontFace();
+                                        _801 = _736.CommittedTriangleBarycentrics();
+                                        _803 = _736.CommittedTriangleBarycentrics();
+                                        _805 = _736.CommittedInstanceContributionToHitGroupIndex();
+                                        _806 = _736.CommittedInstanceIndex();
+                                        _807 = _736.CommittedGeometryIndex();
+                                        _809 = _736.CommittedPrimitiveIndex();
+                                    }
+                                    #else
                                     bool _799 = _736.CommittedTriangleFrontFace();
                                     float2 _801 = _736.CommittedTriangleBarycentrics();
                                     float2 _803 = _736.CommittedTriangleBarycentrics();
@@ -761,6 +780,7 @@ void comp_main()
                                     uint _806 = _736.CommittedInstanceIndex();
                                     uint _807 = _736.CommittedGeometryIndex();
                                     uint _809 = _736.CommittedPrimitiveIndex();
+                                    #endif
                                     _810 = _796 == 1u;
                                     _811 = _798;
                                     _812 = _799;

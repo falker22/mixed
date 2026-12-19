@@ -136,7 +136,7 @@ impl App {
                 act = "page";
             }
         });
-        if !paths::MIXED { card(ui, self.t("t_donate"), self.t("t_donate_note"), true, |ui| {
+        if paths::upstream_services() { card(ui, self.t("t_donate"), self.t("t_donate_note"), true, |ui| {
             if button(ui, self.t("b_donate"), false, bw, 32.0).clicked() {
                 act = "donate";
             }
@@ -144,7 +144,7 @@ impl App {
                 act = "pix";
             }
         }); }
-        if !paths::MIXED {
+        if paths::upstream_services() {
             let note = format!(
                 "{}{}",
                 fmt(self.t("upd_current"), &[&self.root.version]),

@@ -1,7 +1,10 @@
 //! AMD Neural Rendering, the open runtime: an active pre-upscaler pass.
 //!
 //! Opt-in (`CLANCY_NR=1`, off by default with zero overhead when off;
-//! `CLANCY_NR_SCALE=50|75|100`, default 75, is the model scale). Three
+//! `CLANCY_NR_SCALE=50|75|100`, default 75, is the model scale; the
+//! launcher hands both over at Play and the F10 menu switches them live
+//! through [`set`]/[`set_scale`], taking effect at the next dispatch).
+//! Three
 //! runtimes share the DLSSNR-AMD name and only one has a public ABI: the
 //! lmxxf/Mochizuki C ABI (`LmxxfNrGetApi`, ABI version 1, `struct_size`
 //! negotiation; lmxxf MIT, mochizuki0323/DLSSNR-AMD MIT, the OpenNR host
@@ -26,21 +29,72 @@
 //! 310.9.16) into `nr\dlssnr-amd\` (see docs/neural-rendering.md).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-/// Whether `CLANCY_NR=1` was set in the process environment.
+/// The live switch the F10 menu moves: 0 = not moved yet (the launcher's
+/// `CLANCY_NR` decides), 1 = off, 2 = on. Read at every dispatch, so a
+/// change lands on the next frame the upscaler is dispatched; a job
+/// already prepared finishes through enqueue/retire as before.
+static LIVE: AtomicU32 = AtomicU32::new(0);
+/// The live model scale the menu chose (50, 75 or 100); 0 = not chosen
+/// yet (`CLANCY_NR_SCALE` decides). It rides each frame's `model_scale`,
+/// so a change needs no new session.
+static LIVE_SCALE: AtomicU32 = AtomicU32::new(0);
+
+/// Whether NR is asked for right now: the menu's switch once moved, else
+/// `CLANCY_NR=1` from the launcher.
 pub fn wanted() -> bool {
-    std::env::var_os("CLANCY_NR").is_some_and(|v| v == "1")
+    match LIVE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => std::env::var_os("CLANCY_NR").is_some_and(|v| v == "1"),
+    }
 }
 
-/// The model scale asked for (`CLANCY_NR_SCALE` 50, 75 or 100; 75 else),
-/// as the runtime's `model_scale` fraction.
-pub fn scale() -> u32 {
-    match std::env::var("CLANCY_NR_SCALE").ok().as_deref().map(str::trim) {
-        Some("50") => 50,
-        Some("100") => 100,
+/// The menu's switch: on or off from the next dispatch, no restart.
+/// Turning it on probes the package and says in the log why it cannot
+/// run when it cannot; a session that failed to start is retried once
+/// per switch-on. Turning it off leaves the session standing, unused.
+pub fn set(on: bool) {
+    LIVE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    if on {
+        DISABLED.store(false, Ordering::Relaxed);
+        match package() {
+            Package::Ready { .. } => {
+                tracing::info!(scale = scale(), "neural rendering: on")
+            }
+            other => tracing::warn!(
+                "neural rendering: asked on but {}; picture unchanged",
+                other.why()
+            ),
+        }
+    } else {
+        tracing::info!("neural rendering: off");
+    }
+}
+
+/// The menu's model scale (50, 75 or 100; anything else is 75), from the
+/// next dispatch.
+pub fn set_scale(pct: u32) {
+    let pct = match pct {
+        50 | 100 => pct,
         _ => 75,
+    };
+    LIVE_SCALE.store(pct, Ordering::Relaxed);
+    tracing::info!(scale = pct, "neural rendering: model scale set");
+}
+
+/// The model scale asked for right now: the menu's once chosen, else
+/// `CLANCY_NR_SCALE` (50, 75 or 100; 75 else).
+pub fn scale() -> u32 {
+    match LIVE_SCALE.load(Ordering::Relaxed) {
+        pct @ (50 | 75 | 100) => pct,
+        _ => match std::env::var("CLANCY_NR_SCALE").ok().as_deref().map(str::trim) {
+            Some("50") => 50,
+            Some("100") => 100,
+            _ => 75,
+        },
     }
 }
 
@@ -57,12 +111,13 @@ fn package_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(|d| d.join("nr"))
 }
 
-/// What the probe found, for the log.
+/// What the probe found, for the log and the menu's status line. Probed
+/// whether the switch is on or not, so the menu can say why NR is
+/// unavailable before it is ever switched on; the probe is remembered,
+/// so a package put in place mid-game is taken at the next start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Package {
-    /// Switch off: nothing probed.
-    Off,
-    /// Switch on, no `nr\` folder.
+    /// No `nr\` folder.
     Missing,
     /// Folder there, backend DLL absent.
     NoBackend,
@@ -72,10 +127,21 @@ pub enum Package {
     Ready { dir: PathBuf, backend: &'static str },
 }
 
-fn probe() -> Package {
-    if !wanted() {
-        return Package::Off;
+impl Package {
+    /// Why it cannot run, for the log and the menu; empty when ready.
+    fn why(&self) -> &'static str {
+        match self {
+            Package::Missing => "no nr\\ package beside the launcher",
+            Package::NoBackend => "nr\\ has no MochizukiNrRuntime.dll/LmxxfNrRuntime.dll",
+            Package::NoModel => {
+                "nr\\ has the backend but no user-extracted model (dlssnr-amd\\dlssnr.bin)"
+            }
+            Package::Ready { .. } => "",
+        }
     }
+}
+
+fn probe() -> Package {
     let Some(dir) = package_dir() else {
         return Package::Missing;
     };
@@ -97,24 +163,37 @@ pub fn package() -> &'static Package {
     static PACKAGE: OnceLock<Package> = OnceLock::new();
     PACKAGE.get_or_init(|| {
         let found = probe();
-        match &found {
-            Package::Off => {}
-            Package::Missing => tracing::info!("neural rendering: CLANCY_NR=1 but no nr\\ package; off"),
-            Package::NoBackend => tracing::info!(
-                "neural rendering: nr\\ has no MochizukiNrRuntime.dll/LmxxfNrRuntime.dll; off"
-            ),
-            Package::NoModel => tracing::info!(
-                "neural rendering: nr\\ has the backend but no user-extracted model (dlssnr-amd\\dlssnr.bin); off"
-            ),
-            Package::Ready { dir, backend } => tracing::info!(
-                backend,
-                scale = scale(),
-                "neural rendering: package ready in {}; the pass runs before the upscaler on the first dispatch",
-                dir.display()
-            ),
+        // Only an asked-for NR logs its absence; the menu's status line
+        // carries the reason either way.
+        if wanted() {
+            match &found {
+                Package::Ready { dir, backend } => tracing::info!(
+                    backend,
+                    scale = scale(),
+                    "neural rendering: package ready in {}; the pass runs before the upscaler on the first dispatch",
+                    dir.display()
+                ),
+                other => tracing::info!("neural rendering: {}; off", other.why()),
+            }
         }
         found
     })
+}
+
+/// How NR stands, for the F10 menu's status line: unavailable with its
+/// reason when the package is incomplete, else the switch and scale.
+pub fn status() -> String {
+    match package() {
+        Package::Ready { .. } if DISABLED.load(Ordering::Relaxed) => {
+            "unavailable: the session failed to start (see the log); switch it off and on to retry"
+                .to_owned()
+        }
+        Package::Ready { .. } if wanted() => {
+            format!("on, model scale {}%, before the upscaler (FSR path)", scale())
+        }
+        Package::Ready { .. } => "package ready, off".to_owned(),
+        other => format!("unavailable: {}", other.why()),
+    }
 }
 
 // The public C ABI (lmxxf/Mochizuki, ABI 1). Layouts follow the published
@@ -646,9 +725,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn off_by_default() {
+    fn off_by_default_and_the_menu_switch_wins() {
         // The test process does not set CLANCY_NR; wanted() must say no.
         assert!(!wanted() || std::env::var_os("CLANCY_NR").is_some());
+        // The live state the menu moves, without set()'s probe and log.
+        LIVE.store(2, Ordering::Relaxed);
+        assert!(wanted());
+        LIVE.store(1, Ordering::Relaxed);
+        assert!(!wanted());
+        LIVE.store(0, Ordering::Relaxed);
+        LIVE_SCALE.store(50, Ordering::Relaxed);
+        assert_eq!(scale(), 50);
+        LIVE_SCALE.store(0, Ordering::Relaxed);
     }
 
     #[test]

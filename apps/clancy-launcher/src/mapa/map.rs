@@ -83,6 +83,10 @@ pub struct Map {
     pub only_checked: bool,
     /// The clean starting filters were put in once (later, the person's own choice stays).
     pub defaults_set: bool,
+    /// The clean-map filter was applied once: the map opens on Collectibles
+    /// (mockup 2026-12-19), even for a saved "show everything"; after that
+    /// one reset the person's own choice stays, including "Tudo".
+    pub clean_filter: bool,
     /// No "you are at an item" window outside the launcher (on top of the game).
     pub no_popup: bool,
     /// Hide items already marked as found (remembered across sessions).
@@ -97,6 +101,21 @@ pub struct Map {
 /// parked cars, so the map starts clean; the rest is one tick away in the filters.
 pub fn shown_at_first(kind: &str, group: &str) -> bool {
     group == "Collectibles" && kind != "loot"
+}
+
+/// Open the map on Collectibles, once (clean-map mockup, 2026-12-19): every
+/// kind that is not a collectible starts hidden, the person's own point
+/// categories keep their state, and the reset never runs again — choosing
+/// "Tudo" afterwards sticks. Returns whether the reset ran.
+pub fn open_on_collectibles<'a>(map: &mut Map, kinds: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
+    if map.clean_filter {
+        return false;
+    }
+    map.hidden.retain(|k| k.starts_with("meus:"));
+    map.hidden.extend(kinds.filter(|(kind, group)| !shown_at_first(kind, group)).map(|(kind, _)| kind.to_owned()));
+    map.defaults_set = true;
+    map.clean_filter = true;
+    true
 }
 
 const HEADER: &str = "# Build Hub, mapa v1: id\tcategoria\tnome\tx\ty\tnota\tjogo\tdesde\tate";
@@ -204,7 +223,7 @@ pub fn load() -> Map {
         hidden: read("filtros.txt").lines().map(str::trim).filter(|l| {
             !l.is_empty()
                 && !l.starts_with("edicao=")
-                && !matches!(*l, "so-confirmados" | "filtros-iniciais" | "icones=baloes" | "icones2=baloes" | "aviso-fora=nao" | "esconder-pegos" | "mapa=noite" | "painel=escondido" | "icones=atlas" | "icones2=atlas")
+                && !matches!(*l, "so-confirmados" | "filtros-iniciais" | "filtro=colecionaveis" | "icones=baloes" | "icones2=baloes" | "aviso-fora=nao" | "esconder-pegos" | "mapa=noite" | "painel=escondido" | "icones=atlas" | "icones2=atlas")
         }).map(str::to_owned).collect(),
         // Mixed (2026-12-18): os modos atlas/balão foram REMOVIDOS — o pino é
         // sempre o glifo solto. As chaves icones=/icones2= antigas no
@@ -215,6 +234,7 @@ pub fn load() -> Map {
         night_map: read("filtros.txt").lines().any(|l| l.trim() == "mapa=noite"),
         panel_hidden: read("filtros.txt").lines().any(|l| l.trim() == "painel=escondido"),
         defaults_set: read("filtros.txt").lines().any(|l| l.trim() == "filtros-iniciais"),
+        clean_filter: read("filtros.txt").lines().any(|l| l.trim() == "filtro=colecionaveis"),
         wrong: read("nao-estava.txt").lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect(),
         fixed: read("posicoes-corrigidas.txt")
             .lines()
@@ -232,9 +252,9 @@ pub fn load() -> Map {
 pub fn save(map: &Map) -> Result<()> {
     let d = dir();
     std::fs::create_dir_all(&d).with_context(|| trf!("criando {}", "creating {}", d.display()))?;
-    std::fs::write(d.join("pontos.tsv"), points_text(&map.points))?;
+    crate::atomic::write_atomic(&d.join("pontos.tsv"), points_text(&map.points))?;
     let taken: Vec<&str> = map.taken.iter().map(String::as_str).collect();
-    std::fs::write(d.join("pegos.txt"), taken.join("\r\n"))?;
+    crate::atomic::write_atomic(&d.join("pegos.txt"), taken.join("\r\n"))?;
     let mut filters: Vec<&str> = map.hidden.iter().map(String::as_str).collect();
     if map.standard {
         filters.push("edicao=padrao");
@@ -257,12 +277,15 @@ pub fn save(map: &Map) -> Result<()> {
     if map.defaults_set {
         filters.push("filtros-iniciais");
     }
+    if map.clean_filter {
+        filters.push("filtro=colecionaveis");
+    }
     let wrong: Vec<&str> = map.wrong.iter().map(String::as_str).collect();
-    std::fs::write(d.join("nao-estava.txt"), wrong.join("\r\n"))?;
+    crate::atomic::write_atomic(&d.join("nao-estava.txt"), wrong.join("\r\n"))?;
     let fixed: Vec<String> = map.fixed.iter().map(|(id, (x, y))| format!("{id}\t{x}\t{y}")).collect();
-    std::fs::write(d.join("posicoes-corrigidas.txt"), fixed.join("\r\n"))?;
-    std::fs::write(d.join("filtros.txt"), filters.join("\r\n"))?;
-    std::fs::write(d.join("capitulo.txt"), map.chapter.to_string())?;
+    crate::atomic::write_atomic(&d.join("posicoes-corrigidas.txt"), fixed.join("\r\n"))?;
+    crate::atomic::write_atomic(&d.join("filtros.txt"), filters.join("\r\n"))?;
+    crate::atomic::write_atomic(&d.join("capitulo.txt"), map.chapter.to_string())?;
     Ok(())
 }
 
@@ -422,5 +445,22 @@ mod tests {
         assert_eq!(back[0].until, 3);
         let old = parse_points("p1\tCat\tNome\t0.5\t0.5\tnota\t");
         assert_eq!((old[0].from, old[0].until), (0, 0));
+    }
+
+    #[test]
+    fn the_map_opens_on_collectibles_once_and_then_the_choice_sticks() {
+        let kinds = [("card", "Collectibles"), ("loot", "Collectibles"), ("vehicle", "Activities"), ("store", "Crime")];
+        let mut map = Map::default();
+        // Saved "show everything" from before the clean map, plus an own category.
+        map.hidden.insert("meus:casa".into());
+        map.defaults_set = true;
+        assert!(open_on_collectibles(&mut map, kinds.into_iter()));
+        assert!(!map.hidden.contains("card"));
+        assert!(map.hidden.contains("loot") && map.hidden.contains("vehicle") && map.hidden.contains("store"));
+        assert!(map.hidden.contains("meus:casa"), "own categories keep their state");
+        // The person then chooses "Tudo": the reset must not run again.
+        map.hidden.retain(|k| k.starts_with("meus:"));
+        assert!(!open_on_collectibles(&mut map, kinds.into_iter()));
+        assert!(!map.hidden.contains("vehicle"));
     }
 }

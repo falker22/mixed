@@ -6,6 +6,17 @@ use std::path::{Path, PathBuf};
 
 /// Mixed (Clancy with the live map), a fan test: no donations, no Discord, no updates over it.
 pub const MIXED: bool = true;
+
+/// The one gate for Clancy's own services: the release updater (which
+/// would install Clancy over Mixed, erasing the Map and Achievements
+/// pages) and the donors list/fetch. Every path to them asks here --
+/// a gate in six places is six chances for a seventh path to appear,
+/// as the reachable update card already proved once. The code itself
+/// stays in the tree for now; removing it is Fernando's decision, not
+/// a cleanup to do silently (it widens the delta against upstream).
+pub const fn upstream_services() -> bool {
+    !MIXED
+}
 pub const REPO_URL: &str = "https://github.com/ka1qux/clancy-larp";
 /// Where a player can support the project (a PIX donation page, LivePix).
 pub const DONATE_URL: &str = "https://livepix.gg/ka1qux";
@@ -531,6 +542,14 @@ pub fn stamp_now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_never_reaches_clancys_updater_or_donors() {
+        // The single gate every updater/donors path asks. If this ever
+        // flips, Mixed would offer to install Clancy over itself.
+        assert!(MIXED);
+        assert!(!upstream_services());
+    }
 
     #[test]
     fn bytes_and_thousands() {

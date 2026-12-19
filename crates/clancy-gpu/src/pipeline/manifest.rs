@@ -92,7 +92,7 @@ fn cross_build() -> bool {
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging and this switch itself.
-const RUNTIME_ONLY: [&str; 116] = [
+const RUNTIME_ONLY: [&str; 121] = [
     "CLANCY_GEOMETRY_WHOLE",
     // Where the ray-tracing counters lie (`crate::rt`): the buffer's memory,
     // not how a pipeline is made.
@@ -240,6 +240,19 @@ const RUNTIME_ONLY: [&str; 116] = [
     "CLANCY_OPT_FENCE_WAIT",
     "CLANCY_FAST_HEAP_TABLES",
     "CLANCY_SUBMIT_CACHE",
+    // The frame-generation guard and its notice (`crate::dlssfg`): when
+    // generated frames are shown, not how a pipeline is made; in the
+    // identity, an A/B of the guard recompiled everything.
+    "CLANCY_FG_GUARD",
+    "CLANCY_FG_GUARD_NOTICE",
+    "CLANCY_FG_IGNORE_SPURIOUS_RESET",
+    // The texture-layout cache (`crate::resource`): the same layouts,
+    // remembered; no pipeline's description changes.
+    "CLANCY_TEXTURE_LAYOUT_CACHE",
+    // Which host queue the title's compute submissions run on
+    // (`crate::queues`): scheduling, not a pipeline's description; in
+    // the identity, the one-queue A/B recompiled everything first.
+    "CLANCY_ONE_QUEUE",
     "CLANCY_PSO_PROFILE",
     // When placed textures, heaps, host copies and ray tracing's structures
     // that are let go of are released (`crate::host::retire_as`).

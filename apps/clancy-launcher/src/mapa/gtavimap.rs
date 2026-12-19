@@ -210,7 +210,7 @@ pub fn download() -> Option<Vec<String>> {
         got.push(body);
     }
     for (f, body) in FILES.iter().zip(&got) {
-        let _ = std::fs::write(d.join(format!("{f}.json")), body);
+        let _ = crate::atomic::write_atomic(&d.join(format!("{f}.json")), body);
     }
     Some(got)
 }
@@ -269,6 +269,7 @@ pub fn merge(atlas: &mut Atlas, files: &[String], moved: &mut Vec<(String, Strin
             });
         }
     }
+    atlas.reindex();
 }
 
 #[cfg(test)]

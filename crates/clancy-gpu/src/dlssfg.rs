@@ -2314,12 +2314,14 @@ pub(crate) fn present(
         let paused = guard_step(p.guard_paused, p.interval);
         if paused != p.guard_paused {
             p.guard_paused = paused;
+            let base_fps = 1.0 / p.interval.as_secs_f64();
             tracing::info!(
-                base_fps = 1.0 / p.interval.as_secs_f64(),
+                base_fps,
                 paused,
                 "frame generation: guard {} generation (CLANCY_FG_GUARD=0 disables)",
                 if paused { "paused" } else { "resumed" }
             );
+            guard_notice(paused, base_fps);
         }
         if p.guard_paused {
             return aside(p, &GUARD_PAUSED);
@@ -2670,6 +2672,37 @@ fn fg_guard() -> bool {
 fn ignore_spurious_reset() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("CLANCY_FG_IGNORE_SPURIOUS_RESET").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// The guard's on-screen notice (`CLANCY_FG_GUARD_NOTICE`, on unless
+/// `0`): a panel at the top of the frame for a few seconds on each
+/// pause and resume, with the title's base rate, so a paused generator
+/// is never mistaken for one that failed to turn on (Fernando's
+/// build-22 session: guard-paused at a 21 fps base, nothing on screen
+/// said so). The log line stands either way.
+fn guard_notice(paused: bool, base_fps: f64) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("CLANCY_FG_GUARD_NOTICE").map_or(true, |v| v.trim() != "0")) {
+        return;
+    }
+    use crate::overlay::{Band, Panel, Row, Span, Tone};
+    static NOTICE: AtomicU64 = AtomicU64::new(0);
+    let mine = NOTICE.fetch_add(1, Relaxed) + 1;
+    let key = if paused { "overlay.fg_guard_paused" } else { "overlay.fg_guard_resumed" };
+    let text = clancy_core::i18n::format(key, &[&format!("{base_fps:.0}")]);
+    let columns = (clancy_core::i18n::display_width(&text) as u16).clamp(24, 72);
+    crate::overlay::show_at_top(Panel {
+        columns,
+        rows: vec![Row { band: Band::Plain, spans: vec![Span { column: 0, text, tone: Tone::Text }] }],
+    });
+    // Taken away after a few seconds, unless a newer notice (or the
+    // pipelines' progress, which shares the top place) replaced it.
+    let _ = std::thread::Builder::new().name("fg-guard-notice".into()).spawn(move || {
+        std::thread::sleep(Duration::from_secs(4));
+        if NOTICE.load(Relaxed) == mine {
+            crate::overlay::hide_top();
+        }
+    });
 }
 
 fn guard_step(paused: bool, interval: Duration) -> bool {

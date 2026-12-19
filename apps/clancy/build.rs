@@ -185,6 +185,7 @@ fn compile(
     profile: &str,
     heap_size: Option<u32>,
     opt_flag: &str,
+    rq_guard: Option<bool>,
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let mut command = Command::new(dxc);
@@ -193,6 +194,12 @@ fn compile(
         // No -validator-version pin: dxc 1.8 (the current Windows SDK) rejects
         // 1.9, and the DXIL it emits is what every existing replacement uses.
         command.arg(format!("-DCLANCY_VIEW_HEAP_SIZE={size}u"));
+    }
+    if let Some(guard) = rq_guard {
+        // The committed-hit guard (`CLANCY_RQ_HIT_GUARD` in shader_replace):
+        // the guarded build is the replacement itself, the unguarded one a
+        // variant folder for measuring the old reads.
+        command.arg(format!("-DCLANCY_RQ_HIT_GUARD={}", u8::from(guard)));
     }
     let run = command
         .arg(from)
@@ -261,7 +268,7 @@ fn replacements() {
         include = include.max(modified(&compiler));
     }
     let mut failed: Vec<String> = Vec::new();
-    let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static str)> = Vec::new();
+    let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static str, Option<bool>)> = Vec::new();
     for path in &files {
         let (Some(name), Some(kind)) =
             (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
@@ -301,23 +308,31 @@ fn replacements() {
             line.trim_start().starts_with("#include") && line.contains("view_heap_layout.hlsli")
         });
         let needs_nvidia_od = name == "191ecaed66eea3b1.compute";
-        let variants: Vec<(PathBuf, Option<u32>, &str)> = [
-            (out.clone(), uses_layout.then_some(1_000_000), "-O3"),
+        // A source with committed-hit getters behind the guard: built
+        // guarded, and unguarded into `rq-unguarded/` for
+        // `CLANCY_RQ_HIT_GUARD=0`.
+        let rq = source.contains("CLANCY_RQ_HIT_GUARD").then_some(true);
+        let variants: Vec<(PathBuf, Option<u32>, &str, Option<bool>)> = [
+            (out.clone(), uses_layout.then_some(1_000_000), "-O3", rq),
         ]
         .into_iter()
-        .chain(uses_layout.then(|| (out.join("heap-2097152"), Some(2_097_152), "-O3")))
-        .chain(needs_nvidia_od.then(|| (out.join("nvidia-od"), uses_layout.then_some(1_000_000), "-Od")))
+        .chain(uses_layout.then(|| (out.join("heap-2097152"), Some(2_097_152), "-O3", rq)))
+        .chain(needs_nvidia_od.then(|| (out.join("nvidia-od"), uses_layout.then_some(1_000_000), "-Od", rq)))
         .chain((needs_nvidia_od && uses_layout).then(|| {
-            (out.join("nvidia-od").join("heap-2097152"), Some(2_097_152), "-Od")
+            (out.join("nvidia-od").join("heap-2097152"), Some(2_097_152), "-Od", rq)
+        }))
+        .chain(rq.map(|_| (out.join("rq-unguarded"), uses_layout.then_some(1_000_000), "-O3", Some(false))))
+        .chain((rq.is_some() && uses_layout).then(|| {
+            (out.join("rq-unguarded").join("heap-2097152"), Some(2_097_152), "-O3", Some(false))
         }))
         .collect();
-        for (dir, heap_size, opt_flag) in variants {
+        for (dir, heap_size, opt_flag, rq_guard) in variants {
             std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
             let to = dir.join(format!("{name}.dxil"));
             if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
                 continue;
             }
-            jobs.push((path.as_path(), to, profile, heap_size, opt_flag));
+            jobs.push((path.as_path(), to, profile, heap_size, opt_flag, rq_guard));
         }
     }
     if !jobs.is_empty() {
@@ -332,10 +347,10 @@ fn replacements() {
                 scope.spawn(|| {
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(from, ref to, profile, heap_size, opt_flag)) = jobs.get(index) else {
+                        let Some(&(from, ref to, profile, heap_size, opt_flag, ref rq_guard)) = jobs.get(index) else {
                             break;
                         };
-                        if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag) {
+                        if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag, *rq_guard) {
                             compile_failed.lock().unwrap().push((index, e));
                         }
                     }

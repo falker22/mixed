@@ -89,7 +89,15 @@ pub(crate) fn for_kind(kind: u32) -> usize {
 
 /// `CLANCY_ONE_QUEUE=1`: the title's compute queues' submissions run on
 /// the graphics host queue too, in the order they are submitted, to tell
-/// whether a fault needs the two queues.
+/// whether a fault needs the two queues. Mixed: also the declared A/B
+/// for queue serialization — Fernando's logs show the compute queue
+/// standing at a wait for the graphics queue 19-110 ms a frame in the
+/// Beyond-the-console preset, and one queue removes every cross-queue
+/// fence wait at the price of compute no longer overlapping graphics.
+/// Off by default until measured: same spot, no frame-rate cap,
+/// average and 1% low frame time and the host line's other-queue waits,
+/// `CLANCY_ONE_QUEUE=1` against unset. The switch is in the manifest's
+/// RUNTIME_ONLY, so the A/B keeps the warm cache.
 fn parse_one_queue(value: Option<&str>) -> bool {
     value.is_some_and(|value| value.trim() == "1")
 }

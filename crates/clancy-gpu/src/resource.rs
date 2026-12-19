@@ -159,7 +159,65 @@ pub(crate) fn element(format: u32) -> Option<(u64, u64)> {
 /// A texture's layout in console memory, as the console's layout library
 /// gives it (`clancy-hle`'s `xg` serves the same): the description's
 /// layout field is `0x100 | swizzle mode`, 1 linear, 0 the library's pick.
+///
+/// Mixed: answered from a bounded sharded cache
+/// (`CLANCY_TEXTURE_LAYOUT_CACHE`, on unless `0`): the same descriptions
+/// are asked for again and again while streaming (every footprint, size
+/// query and texture event recomputed the layout), and the answer is a
+/// pure function of the description. 64 shards by a hash of the fields
+/// the layout follows from, at most 256 entries a shard; a full shard is
+/// cleared rather than grown, so the cache is bounded at 16,384 entries
+/// and a miss costs only the recomputation it replaces. Concept from
+/// PengVIn (joshdude/PengVIn, GPL-3.0-or-later) by way of VODKA 0.8
+/// (skuza-oss/vodka, GPL-3.0-or-later), reimplemented. Measure:
+/// submitting-thread CPU and p99 frame time in a streaming-heavy stretch
+/// (fast drive through the city), same spot, on/off.
 pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Key = (u32, u64, u32, u16, u16, u32, u32, u32, u32);
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| {
+        let on = std::env::var("CLANCY_TEXTURE_LAYOUT_CACHE").map_or(true, |v| v.trim() != "0");
+        tracing::info!(on, "texture layouts: bounded sharded cache (CLANCY_TEXTURE_LAYOUT_CACHE)");
+        on
+    }) {
+        return texture_layout_uncached(desc);
+    }
+    const SHARDS: usize = 64;
+    const PER_SHARD: usize = 256;
+    static CACHE: OnceLock<Vec<Mutex<HashMap<Key, Option<texture::Texture>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect());
+    let key: Key = (
+        desc.dimension,
+        desc.width,
+        desc.height,
+        desc.depth_or_array_size,
+        desc.mip_levels,
+        desc.format,
+        desc.sample_count,
+        desc.layout,
+        desc.flags,
+    );
+    // FNV-1a over the key's fields: enough to spread descriptions over
+    // the shards; the map itself compares the whole key.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for word in [u64::from(key.0), key.1, u64::from(key.2), u64::from(key.3), u64::from(key.4), u64::from(key.5), u64::from(key.6), u64::from(key.7), u64::from(key.8)] {
+        hash = (hash ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let mut shard = cache[(hash as usize) % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(hit) = shard.get(&key) {
+        return hit.clone();
+    }
+    let made = texture_layout_uncached(desc);
+    if shard.len() >= PER_SHARD {
+        shard.clear();
+    }
+    shard.insert(key, made.clone());
+    made
+}
+
+fn texture_layout_uncached(desc: &ResourceDesc) -> Option<texture::Texture> {
     use texture::{Dimension, Swizzle, TextureDesc};
     const TEXTURE_1D: u32 = 2;
     const TEXTURE_2D: u32 = 3;

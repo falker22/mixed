@@ -598,7 +598,7 @@ pub fn text(got: &BTreeMap<String, String>) -> String {
 
 pub fn save(got: &BTreeMap<String, String>) -> std::io::Result<()> {
     std::fs::create_dir_all(crate::mapa::map::dir())?;
-    std::fs::write(file(), text(got))
+    crate::atomic::write_atomic(&file(), text(got))
 }
 
 /// Today, `yyyy-mm-dd` (UTC is close enough for a day).
@@ -674,6 +674,7 @@ mod tests {
             locs,
             labels: vec![],
             pins: vec![],
+            ..Atlas::default()
         }
     }
 

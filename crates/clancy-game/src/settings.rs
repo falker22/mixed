@@ -42,6 +42,12 @@ pub enum Target {
     Upscaler,
     /// NVIDIA DLSS Ray Reconstruction (`clancy_gpu::dlssd`): 0 off, 1 on.
     DlssRr,
+    /// Mixed: AMD Neural Rendering, the open runtime's pre-upscaler pass
+    /// (`clancy_gpu::nr`): 0 off, 1 on. The launcher's switch is the
+    /// starting state; this one moves it live in the menu.
+    NeuralRendering,
+    /// Mixed: the NR model scale (`clancy_gpu::nr`): 50, 75 or 100.
+    NeuralRenderingScale,
     /// Title RT denoiser patch mode (`clancy_hle::settings::title_denoisers`):
     /// 0 on (default), 1 reflections (spatial filters off), 2 reflections raw
     /// (reflection filters + reflection temporal history off, GI preserved),
@@ -124,6 +130,8 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::DlssRr => Some("off"),
+            Target::NeuralRendering => Some("off"),
+            Target::NeuralRenderingScale => Some("75%"),
             Target::TitleDenoisers => Some("on"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
@@ -162,6 +170,8 @@ impl Target {
             | Target::AntiLag2
             | Target::Upscaler
             | Target::DlssRr
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
             | Target::TitleDenoisers
             | Target::Sharpening
             | Target::HudPlacement
@@ -459,6 +469,29 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("CLANCY_DLSS_RR"),
+    },
+    Setting {
+        key: "neural_rendering",
+        page: Page::Picture,
+        label: "Neural Rendering (AMD, open runtime)",
+        about: "Mixed: the open DLSSNR-AMD runtime's neural pass before the upscaler (FSR path), from the optional nr package beside the launcher (backend DLL plus the model you extracted from your own DLL; never downloaded). The launcher's switch is the starting state; this switches it live, from the next frame, with no restart. Without the package it stays unavailable and the picture is unchanged.",
+        target: Target::NeuralRendering,
+        choices: SWITCH,
+        when: When::Now,
+        // No env: CLANCY_NR is the launcher's starting state, handed over
+        // at Play, and must not lock this row (the settings seed from it
+        // at load, `clancy_hle::settings`).
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_scale",
+        page: Page::Picture,
+        label: "Neural Rendering model scale",
+        about: "Mixed: the model scale of the Neural Rendering pass: 50% is cheapest, 100% the full model. The launcher's choice is the starting state; this changes it live, from the next frame, with no restart and no new session.",
+        target: Target::NeuralRenderingScale,
+        choices: &[c("50%", 50.0), c("75%", 75.0), c("100%", 100.0)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "title_denoisers",

@@ -13,14 +13,55 @@
 //! surrounding double quotes (`set CLANCY_X="0"` stores `"0"`), as the config
 //! paths in [`crate::config`] do.
 
-use std::ffi::OsStr;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::sync::{Mutex, OnceLock};
+
+/// Raw values already read, by name. A switch is fixed for the session:
+/// the launcher and the start of the run set the environment before any
+/// thread reads it, and a switch that changed its answer mid-session
+/// would be a behaviour nobody could reproduce. Reading the environment
+/// again on every call also costs on Windows, and some callers ask per
+/// draw. A live toggle (the NR switch in the F10 menu) keeps its own
+/// state and does not go through here.
+fn cached(name: &str) -> Option<OsString> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<OsString>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .entry(name.to_owned())
+        .or_insert_with(|| std::env::var_os(name))
+        .clone()
+}
+
+/// Names already warned about, so a bad value warns once per session
+/// instead of once per call.
+fn first_warning(name: &str) -> bool {
+    static WARNED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let warned = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
+    warned
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(name.to_owned())
+}
 
 /// Read the switch `name` from the environment: off when unset or an off
-/// word, on for an on word, and on with a warning for any other value. Each
-/// call reads the variable again and warns again, so a caller that needs a
-/// fixed answer caches it.
+/// word, on for an on word, and on with a warning for any other value.
+/// The value is read once per name and cached for the session; the
+/// warning is said once.
 pub fn on(name: &str) -> bool {
-    value_on(name, std::env::var_os(name).as_deref())
+    let value = cached(name);
+    match said(value.as_deref()) {
+        Said::Unset | Said::Off => false,
+        Said::On => true,
+        Said::Unknown(_) | Said::NonUtf8(_) => {
+            if first_warning(name) {
+                value_on(name, value.as_deref())
+            } else {
+                matches!(said(value.as_deref()), Said::Unknown(_))
+            }
+        }
+    }
 }
 
 /// Read a switch from a value already read, as [`on`] does; `name` is only
@@ -42,10 +83,33 @@ fn value_on(name: &str, value: Option<&OsStr>) -> bool {
 
 /// Read the word variable `name` from the environment: the one of `words`
 /// it is set to, `None` when unset or empty, and `None` with a warning for
-/// any other value (the caller decides what `None` means). Each call reads the variable again and warns again, so
-/// a caller that needs a fixed answer caches it.
+/// any other value (the caller decides what `None` means). The value is
+/// read once per name and cached for the session; the warning is said
+/// once.
 pub fn word<'a>(name: &str, words: &[&'a str]) -> Option<&'a str> {
-    word_in(name, std::env::var_os(name).as_deref(), words)
+    let value = cached(name);
+    let found = word_in_quiet(value.as_deref(), words);
+    if found.is_none()
+        && value
+            .as_deref()
+            .is_some_and(|v| !v.to_string_lossy().trim().is_empty())
+        && first_warning(name)
+    {
+        // Said once, through the same wording as `word_in`.
+        let _ = word_in(name, value.as_deref(), words);
+    }
+    found
+}
+
+/// [`word_in`] without the warning.
+fn word_in_quiet<'a>(value: Option<&OsStr>, words: &[&'a str]) -> Option<&'a str> {
+    let raw = value?;
+    let lossy = raw.to_string_lossy();
+    let said = lossy.trim();
+    if said.is_empty() {
+        return None;
+    }
+    words.iter().copied().find(|w| w.eq_ignore_ascii_case(said))
 }
 
 /// Read a word variable from a value already read, as [`word`] does; `name`
@@ -69,7 +133,18 @@ pub fn word_in<'a>(name: &str, value: Option<&OsStr>, words: &[&'a str]) -> Opti
 /// disable it; case and surrounding whitespace are ignored, and unknown
 /// values are ignored with a warning.
 pub fn exact_on(name: &str, word: &str) -> bool {
-    exact_on_in(name, std::env::var_os(name).as_deref(), word)
+    let value = cached(name);
+    let accepted = [word, "0", "off", "false", "no"];
+    let found = word_in_quiet(value.as_deref(), &accepted);
+    if found.is_none()
+        && value
+            .as_deref()
+            .is_some_and(|v| !v.to_string_lossy().trim().is_empty())
+        && first_warning(name)
+    {
+        let _ = exact_on_in(name, value.as_deref(), word);
+    }
+    found.is_some_and(|found| found.eq_ignore_ascii_case(word))
 }
 
 fn exact_on_in(name: &str, value: Option<&OsStr>, word: &str) -> bool {
@@ -315,5 +390,23 @@ mod tests {
     #[test]
     fn word_with_no_words_reads_everything_as_unset() {
         assert_eq!(word_in("CLANCY_TEST", Some(OsStr::new("fast")), &[]), None);
+    }
+
+    #[test]
+    fn a_switch_is_read_once_and_fixed_for_the_session() {
+        // A variable of this test's own, so no other test or the user's
+        // environment can race it.
+        const VAR: &str = "CLANCY_TEST_SWITCH_CACHE_23";
+        // SAFETY: only this test reads or writes this variable.
+        unsafe { std::env::set_var(VAR, "1") };
+        assert!(super::on(VAR));
+        // SAFETY: as above. Changing it now must not change the answer:
+        // the session's switches are fixed at first read.
+        unsafe { std::env::set_var(VAR, "0") };
+        assert!(super::on(VAR), "cached answer, not a re-read");
+        assert_eq!(super::word(VAR, &["0", "1"]), Some("1"));
+        assert!(super::exact_on(VAR, "1"));
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(VAR) };
     }
 }

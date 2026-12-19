@@ -608,12 +608,19 @@ pub enum Profile {
     /// The look of the console's PS5 Pro version: its graphics options
     /// ([`PS5_PRO`]) at 60 FPS, the upscaler at quality.
     Ps5Pro,
-    /// Mixed: beyond the console — the Series X as the base, drawn at the
-    /// native size with full textures, the ultra quality switch on (the
-    /// game's own options, ray tracing among them, at their ultra level),
-    /// detail and distant textures farther, mild sharpening. The console's
-    /// own post-processing stays as the title draws it. No frame rate is
-    /// promised: the cap is 60 and a strong card is assumed.
+    /// Mixed: beyond the console — the Series X as the base, full textures,
+    /// the ultra quality switch on (the game's own options, ray tracing
+    /// among them, at their ultra level), detail and distant textures
+    /// farther, mild sharpening, drawn at the upscaler's quality size.
+    /// Recalibrated from Fernando's build-22 log (RX 9070 XT, 1440p): at
+    /// the native size with detail 1.5 the world ran 15-17 fps with card
+    /// memory past its budget (15 GB used, 14 GB budget) and a 3.7 s hitch,
+    /// so native rendering is what the preset gives up — quality size is
+    /// about 45 % of the pixels, which is where ray tracing and lighting
+    /// are paid — and detail comes back to 1.25 to keep streaming inside
+    /// a 16 GB card's budget. The console's own post-processing stays as
+    /// the title draws it. No frame rate is promised: the cap is 60 and a
+    /// strong card is assumed.
     BeyondConsole,
 }
 
@@ -724,9 +731,11 @@ pub fn profile(hw: &Hardware, profile: Profile) -> (Choices, Choices) {
             false,
         ),
         Profile::Ps5Pro => ("quality", "60", if known && v < 9.0 { "1 level down" } else { "full" }, "series-x", false),
-        // Native size and full textures whatever the card: the card's own
-        // note says a strong PC, and the dialog lists every change.
-        Profile::BeyondConsole => ("native", "60", "full", "series-x", false),
+        // Quality size and full textures whatever the card: native size
+        // past the card budget on a 16 GB card at 1440p (see the variant's
+        // note); the card's own note says a strong PC, and the dialog
+        // lists every change.
+        Profile::BeyondConsole => ("quality", "60", "full", "series-x", false),
     };
     let mut ours = vec![
         ("upscaler", format!("{by} {upscaler}")),
@@ -750,7 +759,7 @@ pub fn profile(hw: &Hardware, profile: Profile) -> (Choices, Choices) {
         Profile::SeriesX => ("1.25", "1", "1", "100%"),
         Profile::High => ("1.5", "1", "1", "100%"),
         Profile::Ps5Pro => ("1", "1", "1", "100%"),
-        Profile::BeyondConsole => ("1.5", "1", "1.5", "100%"),
+        Profile::BeyondConsole => ("1.25", "1", "1.25", "100%"),
     };
     let mut game = vec![
         ("object_detail_distance", render.to_owned()),
@@ -1049,17 +1058,17 @@ mod tests {
     }
 
     #[test]
-    fn the_beyond_console_profile_is_native_full_and_ultra() {
+    fn the_beyond_console_profile_is_quality_full_and_ultra() {
         let get = |list: &[(&str, String)], k: &str| list.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
         let (ours, game) = profile(&hw("AMD Radeon RX 9070 XT", 16.0, 2560, 1440, 240), Profile::BeyondConsole);
-        assert_eq!(get(&ours, "upscaler").unwrap(), "fsr native");
+        assert_eq!(get(&ours, "upscaler").unwrap(), "fsr quality");
         assert_eq!(get(&ours, "console").unwrap(), "series-x");
         assert_eq!(get(&ours, "texture_detail").unwrap(), "full");
         assert_eq!(get(&ours, "quality_ultra").unwrap(), "on");
         assert_eq!(get(&ours, "sharpening").unwrap(), "0.2");
         assert_eq!(get(&ours, "frame_generation").unwrap(), "off");
-        assert_eq!(get(&game, "object_detail_distance").unwrap(), "1.5");
-        assert_eq!(get(&game, "texture_distance_all").unwrap(), "1.5");
+        assert_eq!(get(&game, "object_detail_distance").unwrap(), "1.25");
+        assert_eq!(get(&game, "texture_distance_all").unwrap(), "1.25");
     }
 
     fn hw(gpu: &str, vram: f64, w: u32, h: u32, hz: u32) -> Hardware {

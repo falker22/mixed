@@ -164,6 +164,9 @@ struct File {
     wide: Option<Box<File>>,
     /// Sidecar `-Od` build for drivers whose compiler OOMs on the `-O3` binary.
     od: Option<Box<File>>,
+    /// The same replacement with its committed-hit getters read before the
+    /// hit test (`rq-unguarded/`), for `CLANCY_RQ_HIT_GUARD=0`.
+    unguarded: Option<Box<File>>,
 }
 
 /// The usable files of the folder, or why the folder was not read.
@@ -189,6 +192,13 @@ static READ_IDENTITY: OnceLock<[u8; 32]> = OnceLock::new();
 pub(crate) fn identity() -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&[u8::from(switched_off())]);
+    // Which committed-hit form the replacements run in
+    // (`CLANCY_RQ_HIT_GUARD`): a pipeline made from one is not the other's.
+    hash.update(&[u8::from(rq_hit_guard())]);
+    // Whether the hand-written ray-walk replacements run
+    // (`CLANCY_RT_WALK_REPLACE`, and the card being AMD's).
+    hash.update(&[u8::from(rt_walk_replace())]);
+    hash.update(&[u8::from(clancy_shader::emit::host_is_amd_now())]);
     // The hashes `read` leaves to the translated game shaders.
     let native = std::env::var("CLANCY_NATIVE_SHADERS").unwrap_or_default();
     let mut native: Vec<&str> = native.split_ascii_whitespace().collect();
@@ -224,7 +234,7 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
         hash.update(bytes);
     };
     part(dir.as_os_str().as_encoded_bytes());
-    for sub in ["", "heap-2097152", "nvidia-od", "nvidia-od/heap-2097152"] {
+    for sub in ["", "heap-2097152", "nvidia-od", "nvidia-od/heap-2097152", "rq-unguarded", "rq-unguarded/heap-2097152"] {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
             part(format!("{sub}: none").as_bytes());
@@ -566,6 +576,18 @@ fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>
             .map(Box::new);
             file.od = Some(Box::new(od));
         }
+        if let Some(mut unguarded) =
+            load_variant(&dir.join("rq-unguarded").join(&fname), file, "rq-unguarded", refused)
+        {
+            unguarded.wide = load_variant(
+                &dir.join("rq-unguarded").join("heap-2097152").join(&fname),
+                file,
+                "rq-unguarded wide",
+                refused,
+            )
+            .map(Box::new);
+            file.unguarded = Some(Box::new(unguarded));
+        }
     }
 }
 
@@ -779,6 +801,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         interface: None,
         wide: None,
         od: None,
+        unguarded: None,
     };
     Ok(((hash, stage), file))
 }
@@ -976,12 +999,77 @@ fn nvidia_shadow_policy(
     NvidiaShadowPolicy::UseO3
 }
 
+/// Whether a replacement's committed-hit getters are read only behind the
+/// hit test (`CLANCY_RQ_HIT_GUARD`, on unless `=0`): DXR leaves them
+/// undefined on a miss, and on RDNA 4 such a read can end the device
+/// (VODKA #3699, VODKA-RDNA #349; the translator's own queries already
+/// branch, `emit::rayquery`). `=0` runs the `rq-unguarded/` build of the
+/// same source, for measuring the old reads in the same spot.
+fn rq_hit_guard() -> bool {
+    !matches!(
+        std::env::var("CLANCY_RQ_HIT_GUARD").ok().as_deref().map(str::trim),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+/// The seven hand-written ray-walk replacements (`CS_TraceShadowRays_*`,
+/// the other lights' shadow rays): tied to card stops and page faults on
+/// RX 7000 and RX 9000, so on AMD they are not used and the programs run
+/// their normal translation (Clancy 1.10, ka1qux/clancy-larp, GPL-3.0-or-
+/// later; about 3% of frame rate with ray tracing on the author's
+/// RX 7800 XT). `CLANCY_RT_WALK_REPLACE=1` brings them back, `=0` leaves
+/// them out on every card. A program that does not translate keeps its
+/// replacement: there is no translation to fall back to.
+const RT_WALK_REPLACEMENTS: [&str; 7] = [
+    "002e93a6cc2aa355", // CS_TraceShadowRays_Half
+    "07c93bfb77fecebb", // CS_TraceShadowRays_Full
+    "0e64f14fae060d04", // CS_TraceShadowRays_Quarter
+    "4e816e1ef600ddcf", // TraceShadowRays_Fullres
+    "559d9f0184e15fe3", // CS_TraceShadowRays_Checkerboard
+    "96ccb14ef981fd85", // CS_TraceShadowRays_Eighth
+    "dbdbf36298727135", // TraceShadowRays_FullAdaptive
+];
+
+/// Whether the ray-walk replacements run: `asked` is
+/// `CLANCY_RT_WALK_REPLACE` as set, `amd` the card being AMD's.
+fn rt_walk_replace_for(asked: Option<&str>, amd: bool) -> bool {
+    match asked.map(str::trim) {
+        Some("1" | "on" | "true" | "yes") => true,
+        Some("0" | "off" | "false" | "no") => false,
+        _ => !amd,
+    }
+}
+
+fn rt_walk_replace() -> bool {
+    rt_walk_replace_for(
+        std::env::var("CLANCY_RT_WALK_REPLACE").ok().as_deref(),
+        clancy_shader::emit::host_is_amd_now(),
+    )
+}
+
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
-pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
+/// `translated`: `host` is the translation's, not an interface made for a
+/// program that does not translate ([`RT_WALK_REPLACEMENTS`]).
+pub fn apply(hash: &str, stage: &str, host: &mut HostShader, translated: bool) -> Option<&'static Path> {
+    if translated && RT_WALK_REPLACEMENTS.contains(&hash) && !rt_walk_replace() {
+        tracing::info!(
+            hash,
+            stage,
+            "shader replacement not used: a hand-written ray-walk shader, left out on AMD              (CLANCY_RT_WALK_REPLACE=1 brings it back); the translation runs"
+        );
+        return None;
+    }
     let base = entry(hash, stage)?;
-    let o3_variant = pick_heap_variant(hash, stage, base);
+    let o3_variant = if rq_hit_guard() {
+        pick_heap_variant(hash, stage, base)
+    } else {
+        match base.unguarded.as_deref().and_then(|f| pick_heap_variant(hash, stage, f)) {
+            Some(file) => Some(file),
+            None => pick_heap_variant(hash, stage, base),
+        }
+    };
     let od_variant = base.od.as_deref().and_then(|f| pick_heap_variant(hash, stage, f));
     let env = std::env::var("CLANCY_NVIDIA_SHADOW_REPLACE").ok();
     let file = if stage == "compute" && hash == "191ecaed66eea3b1" {
@@ -1269,7 +1357,18 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
-    use super::{NvidiaShadowPolicy, nvidia_shadow_policy};
+    use super::{NvidiaShadowPolicy, nvidia_shadow_policy, rt_walk_replace_for};
+
+    #[test]
+    fn ray_walk_replacements_are_left_out_on_amd_unless_asked_back() {
+        assert!(!rt_walk_replace_for(None, true));
+        assert!(rt_walk_replace_for(None, false));
+        assert!(rt_walk_replace_for(Some("1"), true));
+        assert!(!rt_walk_replace_for(Some("0"), false));
+        assert!(!rt_walk_replace_for(Some(" off "), false));
+        assert!(rt_walk_replace_for(Some("banana"), false));
+        assert!(!rt_walk_replace_for(Some("banana"), true));
+    }
 
     #[test]
     fn replacement_folder_is_looked_for_beside_the_exe_then_in_both_build_tree_layouts() {

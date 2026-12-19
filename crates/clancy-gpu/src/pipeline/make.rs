@@ -2327,6 +2327,9 @@ fn progress() {
         let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
         let mut shown: Option<(u64, u64, bool)> = None;
+        // The top panel's number while the progress shows there: the FG
+        // guard's notice shares the top, and neither hides the other's.
+        let mut shown_panel: u64 = 0;
         let started = Instant::now();
         let mut warm_at: Option<Instant> = None;
         let mut last_commit_sample = Instant::now();
@@ -2473,7 +2476,7 @@ fn progress() {
                     batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
                     batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
                     if shown.take().is_some() {
-                        crate::overlay::hide_top();
+                        crate::overlay::hide_top_if(shown_panel);
                     }
                     continue;
                 }
@@ -2482,7 +2485,7 @@ fn progress() {
             }
             if (hold || of >= SHOWN_FROM) && shown != Some((made, of, loading_cache)) {
                 shown = Some((made, of, loading_cache));
-                crate::overlay::show_at_top(progress_panel(made, of, loading_cache));
+                shown_panel = crate::overlay::show_at_top(progress_panel(made, of, loading_cache));
             }
         }
     });

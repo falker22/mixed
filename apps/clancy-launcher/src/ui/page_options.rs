@@ -11,6 +11,8 @@ impl App {
     fn options_ready(&mut self, ui: &egui::Ui) -> Result<(options::Catalog, options::Files), Option<&'static str>> {
         let Some(layer) = self.root.layer.clone() else { return Err(Some("opt_no_layer")) };
         let lang = self.lang;
+        // Mixed: the catalogue is the shown vendor's, cached by both.
+        let key = (lang, self.vendor_shown());
         let o = &mut self.opts;
         if let Some((l, rx)) = &o.rx
             && let Ok(cat) = rx.try_recv()
@@ -19,18 +21,19 @@ impl App {
             o.rx = None;
             o.read = None;
         }
-        if o.cat.as_ref().is_none_or(|(l, _)| *l != lang) && o.rx.as_ref().is_none_or(|(l, _)| *l != lang) {
+        if o.cat.as_ref().is_none_or(|(l, _)| *l != key) && o.rx.as_ref().is_none_or(|(l, _)| *l != key) {
             let (tx, rx) = channel();
             let code = lang.code();
+            let vendor = key.1;
             let asked = layer.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(options::load(&asked, code));
+                let _ = tx.send(options::load(&asked, code, vendor));
             });
-            o.rx = Some((lang, rx));
+            o.rx = Some((key, rx));
         }
         let cat = match &o.cat {
-            Some((l, Some(cat))) if *l == lang => cat.clone(),
-            Some((l, None)) if *l == lang => return Err(Some("opt_unavailable")),
+            Some((l, Some(cat))) if *l == key => cat.clone(),
+            Some((l, None)) if *l == key => return Err(Some("opt_unavailable")),
             _ => {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                 return Err(None);

@@ -162,14 +162,17 @@ impl App {
         } else {
             rows.push(("st_fsr", Dot::Warn, self.t("fsr_missing").to_owned(), String::new(), Some(deps::Set::Fsr)));
         }
-        if self.has_nvidia {
+        // Mixed: the shown vendor's rows; the download action only
+        // where the real card is NVIDIA's.
+        if self.vendor_shown() == "nvidia" {
+            let get = self.has_nvidia.then_some(deps::Set::Dlss);
             if play::has_dlss_all(l) {
                 rows.push(("st_dlss", Dot::Good, found.clone(), l.map(|l| l.bin.join("dlss").display().to_string()).unwrap_or_default(), None));
             } else if play::has_dlss(l) {
                 // A folder from before 1.9: upscaling here, Ray Reconstruction not.
-                rows.push(("st_dlss", Dot::Warn, self.t("dlss_no_rr").to_owned(), String::new(), Some(deps::Set::Dlss)));
+                rows.push(("st_dlss", Dot::Warn, self.t("dlss_no_rr").to_owned(), String::new(), get));
             } else {
-                rows.push(("st_dlss", Dot::Warn, self.t("dlss_missing").to_owned(), String::new(), Some(deps::Set::Dlss)));
+                rows.push(("st_dlss", Dot::Warn, self.t("dlss_missing").to_owned(), String::new(), get));
             }
         }
         if play::has_xess(l) {
@@ -178,11 +181,11 @@ impl App {
             rows.push(("st_xess", Dot::Warn, self.t("xess_missing").to_owned(), String::new(), Some(deps::Set::Xess)));
         }
         // Streamline: NVIDIA cards only (DLSS frame generation's other backend, OptiScaler's way in).
-        if self.has_nvidia {
+        if self.vendor_shown() == "nvidia" {
             if play::has_streamline(l) {
                 rows.push(("st_streamline", Dot::Good, found.clone(), l.map(|l| l.bin.join("streamline").display().to_string()).unwrap_or_default(), None));
             } else {
-                rows.push(("st_streamline", Dot::Warn, self.t("streamline_missing").to_owned(), String::new(), Some(deps::Set::Streamline)));
+                rows.push(("st_streamline", Dot::Warn, self.t("streamline_missing").to_owned(), String::new(), self.has_nvidia.then_some(deps::Set::Streamline)));
             }
         }
         if self.s.on("sdl_pads") {

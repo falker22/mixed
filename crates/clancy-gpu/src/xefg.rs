@@ -152,6 +152,31 @@ pub(crate) fn on() -> bool {
     asked() > 0
 }
 
+/// The multiplier asked for live (Mixed: the F10 generator and count
+/// rows): 0 off, else 2 to 4. `u32::MAX` until first asked: the
+/// launcher's `CLANCY_XESS_FG` decides, as before.
+static LIVE_EACH: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The multiplier generating now, asked live or by the launcher.
+pub(crate) fn live_each() -> u32 {
+    match LIVE_EACH.load(Relaxed) {
+        u32::MAX => asked(),
+        each => each,
+    }
+}
+
+/// Asks XeSS to generate `each` pictures to each of the title's (0:
+/// off), live, from the F10 rows. Only where its swap chain presents
+/// (made at the start where the launcher chose XeSS): in a run without
+/// it this is remembered and the status says it takes the next start,
+/// when the launcher hands the choice over by variable.
+pub(crate) fn ask_live(each: u32) {
+    LIVE_EACH.store(each.min(4), Relaxed);
+    if each == 0 {
+        crate::dlssfg::guard_clear();
+    }
+}
+
 /// Intel's swap chain presents in this run (made at the swap chain's creation). Read without [`RUNNING`]'s lock: the
 /// presenting thread holds it through XeLL's wait ([`sleep`]), and other threads ask this each frame.
 pub(crate) fn presents() -> bool {
@@ -257,6 +282,18 @@ struct Running {
     /// The frame id last given to `xellSleep`.
     slept: Option<u32>,
     meter: Meter,
+    /// Interpolated frames set on the context, and the most the card
+    /// offers: a live multiplier change sets it again in [`tag`].
+    interpolated: u32,
+    most_interpolated: u32,
+    /// The FG guard on this path too (Mixed): the smoothed time between
+    /// tagged frames, the last tag, and whether generation is paused by
+    /// it (base under 30 fps), as `crate::dlssfg`'s guard does for the
+    /// other generators. XeSS had no guard at all: it generated at any
+    /// base rate, and nothing could say it had paused.
+    interval: std::time::Duration,
+    last_tag: Option<std::time::Instant>,
+    guard_paused: bool,
 }
 
 /// What a log line every 5 s says of the presents through Intel's swap chain: the times between them, the pictures
@@ -411,7 +448,7 @@ pub(crate) fn swap_chain(
             "XeSS frame generation: 3x and 4x are Intel's on its own cards only; this card gets 2x from Intel's library"
         );
     }
-    *held() = Some(Running { fg, xell, id: 0, flags, enabled: false, tagged: false, slept: None, meter: Meter::new() });
+    *held() = Some(Running { fg, xell, id: 0, flags, enabled: false, tagged: false, slept: None, meter: Meter::new(), interpolated, most_interpolated: props.max_supported_interpolations.max(1), interval: std::time::Duration::from_micros(33_333), last_tag: None, guard_paused: false });
     PRESENTS.store(true, Relaxed);
     SHOWN_EACH.store(0, Relaxed);
     // SAFETY: the SDK hands out an IDXGISwapChain4 with a reference for us.
@@ -456,6 +493,51 @@ pub(crate) fn tag(
         }
     }
     r.tagged = false;
+    // Asked off live (the F10 rows chose another generator or no
+    // generation): Intel's swap chain presents the title's frames as
+    // they are, and the layer's own generators may present through it.
+    let live = live_each();
+    if live == 0 {
+        set_enabled(api, r, false);
+        return None;
+    }
+    let want_interpolated = (live - 1).min(r.most_interpolated);
+    if want_interpolated != r.interpolated {
+        // SAFETY: a live context.
+        unsafe { (api.set_interpolated)(r.fg, want_interpolated) };
+        r.interpolated = want_interpolated;
+        tracing::info!(multiplier = want_interpolated + 1, "XeSS frame generation: multiplier set live");
+    }
+    // The FG guard (Mixed), as on the other generators' path: paused
+    // under a 30 fps base, resumed above 40, said on screen while it
+    // lasts (`crate::dlssfg::guard_notice`).
+    if crate::dlssfg::fg_guard() {
+        let now = std::time::Instant::now();
+        if let Some(last) = r.last_tag.replace(now) {
+            let step = now.duration_since(last).clamp(std::time::Duration::from_millis(4), std::time::Duration::from_millis(160));
+            r.interval = (r.interval + step) / 2;
+        }
+        let paused = crate::dlssfg::guard_step(r.guard_paused, r.interval);
+        let changed = paused != r.guard_paused;
+        r.guard_paused = paused;
+        let base_fps = 1.0 / r.interval.as_secs_f64();
+        if changed {
+            tracing::info!(
+                base_fps,
+                paused,
+                "frame generation: guard {} generation (XeSS; CLANCY_FG_GUARD=0 disables)",
+                if paused { "paused" } else { "resumed" }
+            );
+        }
+        crate::dlssfg::guard_state(paused, base_fps);
+        if paused {
+            crate::dlssfg::guard_notice(true, base_fps);
+            set_enabled(api, r, false);
+            return None;
+        } else if changed {
+            crate::dlssfg::guard_notice(false, base_fps);
+        }
+    }
     let Some(input) = crate::dlssfg::take_for_xefg() else {
         r.meter.untagged += 1;
         set_enabled(api, r, false);

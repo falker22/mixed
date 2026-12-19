@@ -67,14 +67,20 @@ impl App {
         let dlss = play::has_dlss(self.root.layer.as_ref());
         let chosen = self.s.get("upscaler").to_owned();
         let upscaled = if chosen.starts_with("dlss ") { dlss || fsr } else { chosen.starts_with("fsr ") && fsr };
-        self.picker_card(ui, "fsr_version", "fsr_version", "fsr_version_note", uses_fsr);
+        // Mixed: each vendor's version row only for the shown vendor.
+        if self.vendor_shown() != "nvidia" {
+            self.picker_card(ui, "fsr_version", "fsr_version", "fsr_version_note", uses_fsr);
+        }
         // The DLSS upscaler's version, where DLSS is here and asked for; an older one is fetched
         // when picked.
-        if dlss {
+        if self.vendor_shown() == "nvidia" && (dlss || !self.has_nvidia) {
             let was = self.s.get("dlss_version").to_owned();
             self.picker_card(ui, "dlss_version", "dlss_version", "dlss_version_note", chosen.starts_with("dlss ") && self.task.is_none());
             let now = self.s.get("dlss_version").to_owned();
+            // The download follows the real card: a manual NVIDIA
+            // choice on an AMD card fetches nothing.
             if now != was
+                && self.has_nvidia
                 && let Some(n) = deps::DLSS_OLDER.iter().position(|(v, _)| *v == now)
                 && play::dlss_older_dir(self.root.layer.as_ref(), &now).is_none()
                 && self.task.is_none()
@@ -93,8 +99,8 @@ impl App {
         self.picker_card(ui, "frame_generation", "framegen", "framegen_note", upscaled);
         // DLSS frame generation's backend: Streamline only on an NVIDIA card with it fetched and
         // DLSS's frames asked for; otherwise the picker is off and Clancy's own is used.
-        if self.has_nvidia {
-            let usable = play::streamline_usable(&self.s, self.root.layer.as_ref());
+        if self.vendor_shown() == "nvidia" {
+            let usable = self.has_nvidia && play::streamline_usable(&self.s, self.root.layer.as_ref());
             self.picker_card(ui, "fg_backend", "fg_backend", "fg_backend_note", usable);
         }
         let up = self.s.get("upscaler");

@@ -33,6 +33,10 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("even_pacing", "off"),
     ("hdr", "off"),
     ("exposure", "0"),
+    // Mixed: which vendor's technologies the launcher and the F10 menu
+    // show: auto (the detected card), amd or nvidia. Presentation only:
+    // downloads and presets always follow the real card.
+    ("gpu_vendor", "auto"),
     ("upscaler", "fsr native"),
     ("fsr_version", "newest"),
     ("dlss_version", "newest"),

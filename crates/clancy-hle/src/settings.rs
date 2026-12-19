@@ -35,7 +35,7 @@ use clancy_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, s
 
 pub use catalogue::text as catalogue;
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, LEVEL, NEXT_PAGE, NR_TOGGLE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
     input_with_state, is_open,
 };
 #[cfg(test)]
@@ -145,7 +145,7 @@ impl Opt {
     }
 }
 
-struct State {
+pub(crate) struct State {
     path: PathBuf,
     file: file::File,
     opts: Vec<Opt>,
@@ -356,6 +356,7 @@ fn env_with(
             "2" => Some(2.0),
             "3" => Some(3.0),
             "4" if s.target == Target::FrameGenerator => Some(4.0),
+            "5" if s.target == Target::FrameGenerator => Some(5.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
@@ -562,7 +563,140 @@ fn display_choice(target: Target, text: &str) -> String {
 
 /// How one of the layer's own options stands, where it can say: a line
 /// for the menu, empty with nothing to say.
+/// Mixed: the vendor whose technologies the menu shows: the launcher's
+/// choice (`CLANCY_GPU_VENDOR` at Play), else the detected card
+/// (`clancy_gpu::amdgen::chosen_vendor`). Presentation only: a hidden
+/// row's saved value is kept, and the engine still refuses what the
+/// real card cannot do.
+pub(super) fn vendor_shown() -> clancy_gpu::amdgen::GpuVendor {
+    clancy_gpu::amdgen::chosen_vendor()
+}
+
+/// The vendor an option belongs to, where it is one vendor's own:
+/// DLSS Ray Reconstruction, Reflex, Frame Warp and the NVAPI CVV are
+/// NVIDIA's; Neural Rendering and Anti-Lag 2 are AMD's. The neutral
+/// set (XeSS, MVFG, DittoSR, the title's denoisers...) belongs to
+/// neither and shows for both.
+pub(super) fn vendor_of_key(key: &str) -> Option<clancy_gpu::amdgen::GpuVendor> {
+    use clancy_gpu::amdgen::GpuVendor;
+    match key {
+        "dlss_rr" | "reflex" | "reflex_warp" | "nvapi_cvv" => Some(GpuVendor::Nvidia),
+        "neural_rendering" | "neural_rendering_scale" | "antilag2" => Some(GpuVendor::Amd),
+        _ => None,
+    }
+}
+
+/// Whether an option row shows for `shown`.
+pub(super) fn opt_visible(key: &str, shown: clancy_gpu::amdgen::GpuVendor) -> bool {
+    vendor_of_key(key).is_none_or(|v| v == shown)
+}
+
+/// Whether a choice of an option shows for `shown`: the upscaler's and
+/// the generator's DLSS values are NVIDIA's, their FSR values AMD's;
+/// XeSS, MVFG and DittoSR are neutral and stay.
+pub(super) fn choice_visible(key: &str, text: &str, shown: clancy_gpu::amdgen::GpuVendor) -> bool {
+    use clancy_gpu::amdgen::GpuVendor;
+    match (key, text) {
+        ("upscaler" | "frame_generator", "dlss") => shown == GpuVendor::Nvidia,
+        ("upscaler" | "frame_generator", "fsr") => shown != GpuVendor::Nvidia,
+        _ => true,
+    }
+}
+
+/// Whether a start option shows for `shown`: the MFG Unlocker is
+/// NVIDIA's; the FG backend row stays for both (its Streamline value
+/// is NVIDIA's, `start_value_visible`).
+pub(super) fn start_visible(key: &str, shown: clancy_gpu::amdgen::GpuVendor) -> bool {
+    key != "mfg_unlocker" || shown == clancy_gpu::amdgen::GpuVendor::Nvidia
+}
+
+/// Whether a start option's value shows for `shown`.
+pub(super) fn start_value_visible(key: &str, kept: &str, shown: clancy_gpu::amdgen::GpuVendor) -> bool {
+    !(key == "fg_backend" && kept == "streamline") || shown == clancy_gpu::amdgen::GpuVendor::Nvidia
+}
+
+/// The wrong-vendor line for a status: the shown vendor is a choice
+/// the detected card disagrees with, so this vendor's pieces show but
+/// do not turn on here. Empty where they agree.
+fn vendor_wrong(target: Target) -> String {
+    use clancy_gpu::amdgen::GpuVendor;
+    let owner = match target {
+        Target::Reflex | Target::ReflexWarp | Target::DlssRr | Target::NvapiCvv => GpuVendor::Nvidia,
+        Target::AntiLag2 | Target::NeuralRendering | Target::NeuralRenderingScale => GpuVendor::Amd,
+        _ => return String::new(),
+    };
+    let shown = vendor_shown();
+    let Some(real) = clancy_gpu::amdgen::detected_vendor().filter(|&r| r != GpuVendor::Other) else {
+        return String::new();
+    };
+    if shown != owner || real == owner {
+        return String::new();
+    }
+    let name = |v: GpuVendor| match v {
+        GpuVendor::Amd => "AMD",
+        GpuVendor::Nvidia => "NVIDIA",
+        GpuVendor::Other => "?",
+    };
+    clancy_core::i18n::format("status.vendor_wrong", &[&name(owner), &name(real)])
+}
+
+/// Mixed: FSR Ray Regeneration's honest state for its F10 row: the
+/// launcher's toggle asks for the probe; where it is on and the
+/// denoiser DLL answered, it is probing (it does not denoise yet);
+/// where asked and not ready, it could not start here.
+pub(super) fn rayregen_state() -> &'static str {
+    if !clancy_gpu::rayregen::asked() {
+        "look.rayregen.off"
+    } else if clancy_gpu::rayregen::ready() {
+        "look.rayregen.probe"
+    } else {
+        "look.rayregen.unavailable"
+    }
+}
+
+/// Mixed: Home in game: Neural Rendering on or off live (Shift+Home
+/// cycles its scale 50/75/100), through the same rows the F10 menu
+/// moves, so the choice is saved and the menu opens on it. The state
+/// is said on screen at the top for a few seconds: on with its scale,
+/// off, or unavailable without the optional `nr\` package.
+pub(crate) fn nr_home(s: &mut State, shift: bool) {
+    use clancy_game::settings::Target;
+    if shift {
+        if let Some(o) = s.opts.iter().position(|o| o.def.target == Target::NeuralRenderingScale) {
+            let now = s.opts[o].wanted.unwrap_or(1);
+            menu::change(s, o, Some((now + 1) % 3));
+        }
+    } else if let Some(o) = s.opts.iter().position(|o| o.def.target == Target::NeuralRendering) {
+        let on = s.opts[o].wanted == Some(1);
+        menu::change(s, o, Some(usize::from(!on)));
+    }
+    let ready = matches!(clancy_gpu::nr::package(), clancy_gpu::nr::Package::Ready { .. });
+    let text = if !ready {
+        clancy_core::i18n::text("overlay.nr_unavailable").to_owned()
+    } else if clancy_gpu::nr::wanted() {
+        clancy_core::i18n::format("overlay.nr_on", &[&clancy_gpu::nr::scale()])
+    } else {
+        clancy_core::i18n::text("overlay.nr_off").to_owned()
+    };
+    use clancy_gpu::overlay::{Band, Panel, Row, Span, Tone};
+    let columns = (clancy_core::i18n::display_width(&text) as u16).clamp(24, 72);
+    let mine = clancy_gpu::overlay::show_at_top(Panel {
+        columns,
+        rows: vec![Row { band: Band::Plain, spans: vec![Span { column: 0, text, tone: Tone::Text }] }],
+    });
+    let _ = std::thread::Builder::new().name("nr-notice".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        clancy_gpu::overlay::hide_top_if(mine);
+    });
+}
+
 fn ours_status(target: Target) -> String {
+    let wrong = vendor_wrong(target);
+    let said = ours_status_of(target);
+    if wrong.is_empty() || said.is_empty() { wrong + &said } else { format!("{wrong} {said}") }
+}
+
+fn ours_status_of(target: Target) -> String {
     match target {
         Target::Reflex => clancy_gpu::reflex::status(),
         Target::ReflexWarp => clancy_gpu::latewarp::status(),
@@ -840,6 +974,30 @@ fn seed_neural_rendering(o: &mut Opt) {
     }
 }
 
+/// Mixed: XeSS frame generation chosen in the launcher arrives by
+/// variable (`CLANCY_XESS_FG`), so it seeds the menu rows over the file:
+/// the F10 generator row says XeSS and the count row its multiplier,
+/// and both then switch live (`clancy_gpu::xefg::ask_live`). Without
+/// the variable the file's values stand (a XeSS choice made in F10 in a
+/// run without its swap chain is picked up by the launcher at the next
+/// Play, which sets the variable).
+fn seed_xess(o: &mut Opt) {
+    let Some(factor) = std::env::var("CLANCY_XESS_FG")
+        .ok()
+        .and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse::<usize>().ok())
+        .filter(|n| (2..=4).contains(n))
+    else {
+        return;
+    };
+    match o.def.target {
+        // The xess choice, last in the list.
+        Target::FrameGenerator => o.wanted = Some(o.def.choices.len() - 1),
+        // 2x is one generated to each frame: the first count choice.
+        Target::FrameGeneration => o.wanted = Some(factor - 2),
+        _ => {}
+    }
+}
+
 pub fn load(path: PathBuf) {
     let text = match read_text(&path) {
         Ok(text) => text,
@@ -922,6 +1080,7 @@ pub fn load(path: PathBuf) {
     }
     for o in &mut opts {
         seed_neural_rendering(o);
+        seed_xess(o);
         o.running = o.wanted;
         if o.def.target != Target::Language || o.written().is_some() {
             ours(o.def.target, o.written());

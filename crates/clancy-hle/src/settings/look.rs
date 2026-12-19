@@ -21,7 +21,7 @@ use clancy_game::settings::{Page, When};
 use crate::modules::gameinput::mouse;
 
 use super::State;
-use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
+use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, LEVEL, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
 
 /// Where the cursor is in the new look.
 #[derive(Default)]
@@ -38,6 +38,13 @@ pub(super) struct Place {
     pub(super) choosing: Option<usize>,
     /// The last input came from a pad: its buttons are shown at the foot.
     pub(super) pad: bool,
+    /// Mixed: the search being typed (Ctrl+F or /), filtering the rows
+    /// of the tab shown by name. Keyboard only: a pad has no text entry.
+    pub(super) search: Option<String>,
+    /// Typing into the search now (Enter stops, keeping the filter).
+    typing: bool,
+    /// The raw keys last poll, for the search's edges.
+    prev_vks: Vec<u8>,
 }
 
 /// A row of a tab: an option (an index into the state's) or the menu's style.
@@ -61,6 +68,11 @@ pub(super) enum Item {
     Restart,
     /// Keyboard driving (takes effect after a restart).
     KeyboardDriving,
+    /// Mixed: AMD FSR Ray Regeneration's state (a probe today, set in
+    /// the launcher; not a switch here).
+    RayRegen,
+    /// Mixed: Simple/Advanced (also F6), kept in the menu's file.
+    Level,
 }
 
 struct Section {
@@ -88,7 +100,7 @@ pub(super) const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.weather", &["weather_fix"]),
             ("look.section.population", &["crowd_density", "traffic_density"]),
             ("look.section.output", &["+stretch"]),
-            ("look.section.menu", &["*style", "*see", "*text", "*export", "*import", "*restart"]),
+            ("look.section.menu", &["*level", "*style", "*see", "*text", "*export", "*import", "*restart"]),
         ],
     ),
     (
@@ -109,6 +121,8 @@ pub(super) const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 &["+panel_shown", "+perf_overlay", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"],
             ),
             ("look.section.panel_small", &["+panel_small_detail"]),
+            // Mixed: the game's own HUD, out of Display's "Other".
+            ("look.section.game_hud", &["hud_placement", "hud_scale"]),
         ],
     ),
     (
@@ -118,7 +132,13 @@ pub(super) const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.upscaling",
         &[
-            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "dlss_rr", "neural_rendering", "neural_rendering_scale", "title_denoisers", "upscaler_sharpening"]),
+            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode"]),
+            // Mixed: each vendor's own section; the other vendor's is
+            // empty and goes (the rows are filtered by vendor).
+            ("look.section.amd", &["*rayregen", "neural_rendering", "neural_rendering_scale"]),
+            ("look.section.nvidia", &["dlss_rr"]),
+            ("look.section.denoise", &["title_denoisers"]),
+            ("look.section.upscaler_sharpening", &["upscaler_sharpening"]),
             ("look.section.detail", &["taa", "texture_detail", "+graphics_preset"]),
         ],
     ),
@@ -133,31 +153,160 @@ pub(super) const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     ),
 ];
 
-/// The untested options' tabs, by their keys.
-pub(super) const UNTESTED_TABS: [&str; 4] = ["look.tab.quality", "look.tab.shadows", "look.tab.textures", "look.tab.water"];
+/// The untested options' tabs (Mixed: the approved eight-tab layout;
+/// Shadows/Textures/Water fold into Shaders/Quality as sections).
+pub(super) const UNTESTED_TABS: [&str; 2] = ["look.tab.quality", "look.tab.shaders"];
 
+/// Which untested tab an option is in: 0 Quality, 1 Shaders.
 pub(super) fn untested_tab(key: &str) -> usize {
+    usize::from(matches!(untested_section(key), "look.section.shadows" | "look.section.textures" | "look.section.shading"))
+}
+
+/// The section of an untested option, in its tab.
+pub(super) fn untested_section(key: &str) -> &'static str {
     if key.contains("shadow") || key.starts_with("rt_") {
-        1
+        "look.section.shadows"
     } else if key.starts_with("water") || key.starts_with("volumetrics") {
-        3
-    } else if key.starts_with("tex_")
-        || key.contains("lod")
-        || key.contains("texture")
-        || key.contains("mip")
+        "look.section.water"
+    } else if key.starts_with("tex_") || key.contains("texture") || key.contains("mip") {
+        "look.section.textures"
+    } else if key.contains("lod")
         || key.contains("cull")
         || key.contains("decoration")
         || key == "object_detail_distance"
+        || key.starts_with("vrs")
+        || key.starts_with("ssro")
+        || key.contains("sharpen_intensity")
+        || key.contains("pom")
+        || key.contains("fur")
+        || key.contains("hair")
+        || key.contains("alpha_transmission")
+        || key.contains("deepsurface")
     {
-        2
+        "look.section.shading"
     } else {
-        0
+        "look.section.general"
     }
 }
 
+/// The untested sections of a tab, in order.
+pub(super) const UNTESTED_SECTIONS: [[&str; 3]; 2] = [
+    ["look.section.general", "look.section.water", "look.section.untested"],
+    ["look.section.shadows", "look.section.textures", "look.section.shading"],
+];
+
 /// The tabs with the options there are, every option in one of them.
+/// Mixed: Simple or Advanced, kept in the menu's file (`level`).
+fn simple(s: &State) -> bool {
+    menu::value(s, "level").as_deref() == Some("simple")
+}
+
+/// The rows Simple shows (the approved mockup's `s` rows): the rest
+/// wait in Advanced. Tabs never hide; a tab with no Simple row says so.
+fn item_simple(s: &State, item: &Item) -> bool {
+    match *item {
+        Item::Opt(o) => matches!(
+            s.opts[o].def.key,
+            "resolution" | "frame_rate" | "vignette" | "film_grain" | "language" | "crowd_density" | "traffic_density"
+                | "first_person" | "upscaler" | "upscaler_mode" | "neural_rendering" | "neural_rendering_scale"
+                | "upscaler_sharpening" | "texture_detail" | "frame_generation" | "frame_generator" | "antilag2" | "reflex"
+        ),
+        Item::Start(i) => matches!(
+            super::extra::STARTS[i].key,
+            "output" | "display_mode" | "sensitivity" | "invert_y" | "controls" | "prompts" | "ds_triggers"
+                | "perf_overlay" | "graphics_preset"
+        ),
+        Item::Console | Item::Level | Item::Style | Item::RayRegen | Item::KeyboardDriving => true,
+        _ => false,
+    }
+}
+
+/// A row's name, help and key folded for the search (no case, no accents).
+fn folded(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| c.to_lowercase())
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            c => c,
+        })
+        .collect()
+}
+
+fn item_matches(s: &State, item: &Item, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let (label, about, key): (String, String, &str) = match *item {
+        Item::Opt(o) => (menu::setting_label(s.opts[o].def).to_owned(), menu::setting_about(s.opts[o].def).to_owned(), s.opts[o].def.key),
+        Item::Start(i) => {
+            let o = &super::extra::STARTS[i];
+            (t(&format!("look.start.{}.label", o.key)).to_owned(), t(&format!("look.start.{}.about", o.key)).to_owned(), o.key)
+        }
+        Item::RayRegen => (t("look.rayregen.label").to_owned(), t("look.rayregen.about").to_owned(), "rayregen"),
+        Item::Level => (t("look.level.label").to_owned(), t("look.level.about").to_owned(), "level"),
+        _ => return false,
+    };
+    folded(&format!("{label} {about} {key}")).contains(query)
+}
+
+/// Mixed: the search's typing, from the raw keys of a poll. Ctrl+F or
+/// `/` opens it; letters, digits and space type; Backspace erases;
+/// Enter keeps the filter and stops typing; Esc clears it (and does
+/// not close the menu). While typing, letter actions are suppressed
+/// and the arrows still move. Keyboard only, declared in the header.
+pub(super) fn search_keys(s: &mut State, raw_vks: &[u8], act: &mut u32) {
+    let prev = std::mem::replace(&mut s.menu.look.prev_vks, raw_vks.to_vec());
+    let fresh: Vec<u8> = raw_vks.iter().copied().filter(|vk| !prev.contains(vk)).collect();
+    let ctrl = raw_vks.iter().any(|vk| matches!(vk, 0x11 | 0xA2 | 0xA3));
+    if !s.menu.look.typing {
+        if fresh.iter().any(|&vk| (ctrl && vk == 0x46) || vk == 0xBF) {
+            s.menu.look.search.get_or_insert_with(String::new);
+            s.menu.look.typing = true;
+            *act &= !(RESET | RESET_ALL);
+        }
+        return;
+    }
+    // Typing: only the arrows (and tab turns) act.
+    *act &= UP | DOWN | PREV_PAGE | NEXT_PAGE;
+    let query = s.menu.look.search.as_mut().expect("searching");
+    for vk in fresh {
+        match vk {
+            0x1B => {
+                s.menu.look.search = None;
+                s.menu.look.typing = false;
+                return;
+            }
+            0x0D => {
+                // Keep the filter, stop typing: an empty one closes.
+                if query.is_empty() {
+                    s.menu.look.search = None;
+                }
+                s.menu.look.typing = false;
+                return;
+            }
+            0x08 => {
+                query.pop();
+            }
+            0x20 => query.push(' '),
+            0x41..=0x5A => query.push(char::from(vk).to_ascii_lowercase()),
+            0x30..=0x39 => query.push(char::from(vk)),
+            0xBD => query.push('-'),
+            _ => {}
+        }
+    }
+}
+
 fn tabs(s: &State) -> Vec<Tab> {
-    let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
+    // Mixed: the shown vendor's rows only; a hidden row's saved value
+    // is kept (it is simply not placed).
+    let shown = super::vendor_shown();
+    let find = |key: &str| s.opts.iter().position(|o| o.def.key == key && super::opt_visible(key, shown));
     let mut placed = vec![false; s.opts.len()];
     let mut tabs: Vec<Tab> = LAYOUT
         .iter()
@@ -194,8 +343,14 @@ fn tabs(s: &State) -> Vec<Tab> {
                             if k == "*keyboard_driving" {
                                 return Some(Item::KeyboardDriving);
                             }
+                            if k == "*level" {
+                                return Some(Item::Level);
+                            }
+                            if k == "*rayregen" {
+                                return (shown == clancy_gpu::amdgen::GpuVendor::Amd).then_some(Item::RayRegen);
+                            }
                             if let Some(key) = k.strip_prefix('+') {
-                                return super::extra::start(key).map(Item::Start);
+                                return super::extra::start(key).filter(|_| super::start_visible(key, shown)).map(Item::Start);
                             }
                             if k == "*console" {
                                 return Some(Item::Console);
@@ -211,23 +366,39 @@ fn tabs(s: &State) -> Vec<Tab> {
         .collect();
     // Tested options this layout does not name: under "Other" in the first tab.
     let other: Vec<Item> = (0..s.opts.len())
-        .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture)
+        .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture && super::opt_visible(s.opts[o].def.key, shown))
         .map(Item::Opt)
         .collect();
     tabs[0].sections.push(Section { title: "look.section.other", items: other });
-    let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
-    for (o, opt) in s.opts.iter().enumerate() {
-        if opt.def.page == Page::Untested {
-            untested[untested_tab(opt.def.key)].push(Item::Opt(o));
-        }
+    for (n, name) in UNTESTED_TABS.iter().enumerate() {
+        let sections = UNTESTED_SECTIONS[n]
+            .iter()
+            .map(|&title| Section {
+                title,
+                items: s
+                    .opts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, opt)| opt.def.page == Page::Untested && untested_tab(opt.def.key) == n && untested_section(opt.def.key) == title)
+                    .map(|(o, _)| Item::Opt(o))
+                    .collect(),
+            })
+            .collect();
+        tabs.push(Tab { name, sections });
     }
-    for (name, items) in UNTESTED_TABS.iter().zip(untested) {
-        tabs.push(Tab { name, sections: vec![Section { title: "look.section.untested", items }] });
+    // Mixed: Simple's rows, and the search's, within each tab. Tabs
+    // stay (eight, always): an empty one says so in the view.
+    let (only_simple, query) = (simple(s), s.menu.look.search.as_deref().map(folded).unwrap_or_default());
+    if only_simple || !query.is_empty() {
+        for tab in &mut tabs {
+            for section in &mut tab.sections {
+                section.items.retain(|item| (!only_simple || item_simple(s, item)) && item_matches(s, item, &query));
+            }
+        }
     }
     for t in &mut tabs {
         t.sections.retain(|s| !s.items.is_empty());
     }
-    tabs.retain(|t| !t.sections.is_empty());
     tabs
 }
 
@@ -242,16 +413,41 @@ fn t(key: &str) -> &str {
 /// The new look's share of a press: `act`, the actions pressed or repeating.
 /// How many values a row has and the index of the one it has, in the order
 /// the help lists them; none for a row whose value is not chosen here.
+/// The picks of a row that show for the shown vendor, as positions in
+/// its full list (the default first for an option): the other vendor's
+/// values are not offered, and a saved one stays saved, named in the
+/// row, until another is picked.
+fn visible_picks(s: &State, item: &Item) -> Vec<usize> {
+    let shown = super::vendor_shown();
+    match *item {
+        Item::Opt(o) => std::iter::once(0)
+            .chain(s.opts[o].def.choices.iter().enumerate().filter(|(_, c)| super::choice_visible(s.opts[o].def.key, c.text, shown)).map(|(i, _)| i + 1))
+            .collect(),
+        Item::Start(i) => {
+            let o = &super::extra::STARTS[i];
+            o.values.iter().enumerate().filter(|(_, v)| super::start_value_visible(o.key, v.0, shown)).map(|(j, _)| j).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
     match *item {
-        Item::Opt(o) if s.opts[o].env.is_none() => Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted))),
+        Item::Opt(o) if s.opts[o].env.is_none() => {
+            let picks = visible_picks(s, item);
+            Some((picks.len(), picks.iter().position(|&p| p == menu::index(s.opts[o].wanted)).unwrap_or(0)))
+        }
         Item::Style => Some((2, usize::from(menu::classic(s)))),
+        Item::Level => Some((2, usize::from(simple(s)))),
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
         Item::Heap => {
             let now = super::extra::asked().or(super::extra::heap().flatten());
             Some((super::extra::HEAPS.len(), super::extra::HEAPS.iter().position(|&mb| Some(mb) == now).unwrap_or(0)))
         }
-        Item::Start(i) if !super::extra::fixed(i) => Some((super::extra::STARTS[i].values.len(), super::extra::current(s, i))),
+        Item::Start(i) if !super::extra::fixed(i) => {
+            let picks = visible_picks(s, item);
+            Some((picks.len(), picks.iter().position(|&p| p == super::extra::current(s, i)).unwrap_or(0)))
+        }
         Item::See => Some((menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0))),
         Item::Console if !menu::console_fixed() => Some((2, usize::from(menu::series_s(s)))),
         Item::KeyboardDriving => Some((2, usize::from(mouse::keyboard_driving_wanted()))),
@@ -263,6 +459,7 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
 fn set_to(s: &mut State, item: Item, to: usize) {
     match item {
         Item::Opt(o) => {
+            let to = visible_picks(s, &item).get(to).copied().unwrap_or(to);
             if menu::index(s.opts[o].wanted) != to {
                 menu::change(s, o, menu::pick(to));
             }
@@ -272,6 +469,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
                 menu::switch_style(s);
             }
         }
+        Item::Level => menu::set_value(s, "level", Some(if to == 1 { "simple" } else { "advanced" })),
         Item::Text => menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0)),
         Item::Heap => {
             let mb = super::extra::HEAPS[to];
@@ -281,6 +479,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::Start(i) => {
+            let to = visible_picks(s, &item).get(to).copied().unwrap_or(to);
             if !super::extra::selection(s, i).selected(to) {
                 super::extra::set(s, i, to);
             }
@@ -292,7 +491,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart | Item::Export | Item::Import => {}
+        Item::Restart | Item::Export | Item::Import | Item::RayRegen => {}
     }
 }
 
@@ -305,6 +504,21 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     let tab = s.menu.look.tab;
     let list = rows(&tabs[tab]);
     let at = s.menu.look.row[tab].min(list.len().saturating_sub(1));
+    if act & LEVEL != 0 {
+        menu::set_value(s, "level", Some(if simple(s) { "advanced" } else { "simple" }));
+        return;
+    }
+    if list.is_empty() {
+        // Simple or the search left this tab empty: tabs still turn.
+        if act & PREV_PAGE != 0 {
+            s.menu.look.tab = (tab + n - 1) % n;
+        } else if act & NEXT_PAGE != 0 {
+            s.menu.look.tab = (tab + 1) % n;
+        } else if act & BACK != 0 {
+            menu::close(s);
+        }
+        return;
+    }
     let armed = s.menu.note.as_deref() == Some(t("look.restart.again"));
     s.menu.note = None;
     // Reset the tab (A, Enter), every tab (X, Space), or nothing (B, Esc); nothing else.
@@ -360,6 +574,12 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     } else if act & (LEFT | RIGHT | CONFIRM | RESET) != 0 {
         let back = act & LEFT != 0;
         match list.get(at) {
+            Some(Item::Level) => {
+                menu::set_value(s, "level", Some(if simple(s) { "advanced" } else { "simple" }));
+            }
+            Some(Item::RayRegen) => {
+                s.menu.note = Some(t("look.rayregen.fixed").to_owned());
+            }
             Some(Item::Export) => {
                 if act & CONFIRM != 0 {
                     s.menu.note = Some(super::share::export(s));
@@ -417,9 +637,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 s.menu.note = Some(t("look.start.fixed").to_owned());
             }
             Some(&Item::Start(i)) => {
-                let n = super::extra::STARTS[i].values.len();
-                let now = super::extra::current(s, i);
-                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                let picks = visible_picks(s, &Item::Start(i));
+                let now = picks.iter().position(|&p| p == super::extra::current(s, i)).unwrap_or(0);
+                let to = if act & RESET != 0 { picks[0] } else if back { picks[(now + picks.len() - 1) % picks.len()] } else { picks[(now + 1) % picks.len()] };
                 super::extra::set(s, i, to);
             }
             Some(Item::See) => {
@@ -451,9 +671,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 Some(var) => s.menu.note = Some(clancy_core::i18n::format("menu.note.fixed_by_env", &[&var])),
                 None if act & RESET != 0 => menu::change(s, o, None),
                 None => {
-                    let count = s.opts[o].def.choices.len() + 1;
-                    let now = menu::index(s.opts[o].wanted);
-                    let next = if back { (now + count - 1) % count } else { (now + 1) % count };
+                    let picks = visible_picks(s, &Item::Opt(o));
+                    let now = picks.iter().position(|&p| p == menu::index(s.opts[o].wanted)).unwrap_or(0);
+                    let next = if back { picks[(now + picks.len() - 1) % picks.len()] } else { picks[(now + 1) % picks.len()] };
                     menu::change(s, o, menu::pick(next));
                 }
             },
@@ -477,7 +697,7 @@ enum Control {
 #[derive(Clone)]
 enum Line {
     Heading(String),
-    Row { label: String, value: String, values: Vec<String>, control: Control, dim: bool, pending: bool },
+    Row { label: String, value: String, values: Vec<String>, control: Control, dim: bool, pending: bool, badges: Vec<String>, accent: bool },
 }
 
 const LIST_TOP: f32 = 171.0;
@@ -536,6 +756,14 @@ struct View {
     pad: bool,
     ask_reset: bool,
     see: u8,
+    /// Mixed header: Simple shown, the search text (typing), the NR
+    /// button's text (AMD shown only), the guard banner.
+    simple: bool,
+    search: Option<String>,
+    typing: bool,
+    nr_button: Option<String>,
+    guard: Option<String>,
+    foot_vendor: String,
     /// The text's own scale (letters and button prompts, not the layout).
     text: f32,
     words: Words,
@@ -588,6 +816,61 @@ fn console_name(series_s: bool) -> &'static str {
     if series_s { "Xbox Series S" } else { "Xbox Series X" }
 }
 
+/// Mixed: a row's seals: takes effect now / now with a reset / at the
+/// next start / fixed by the launcher (the approved mockup's badges).
+fn badges_of(s: &State, item: &Item) -> Vec<String> {
+    let badge = |key: &str| t(key).to_owned();
+    match *item {
+        Item::Opt(o) => {
+            let opt = &s.opts[o];
+            if opt.env.is_some() {
+                vec![badge("look.badge.fixed")]
+            } else {
+                match opt.when(s.live) {
+                    When::Now => vec![badge("look.badge.now")],
+                    When::Reset => vec![badge("look.badge.reset")],
+                    When::Start(_) => vec![badge("look.badge.start")],
+                }
+            }
+        }
+        Item::Start(i) => {
+            if super::extra::fixed(i) {
+                vec![badge("look.badge.fixed")]
+            } else if super::extra::live_now(&super::extra::STARTS[i]) {
+                vec![badge("look.badge.now")]
+            } else {
+                vec![badge("look.badge.start")]
+            }
+        }
+        Item::Console => {
+            let mut v = vec![badge("look.badge.start")];
+            if menu::console_fixed() {
+                v.push(badge("look.badge.fixed"));
+            }
+            v
+        }
+        Item::Heap | Item::RayRegen => vec![badge("look.badge.fixed")],
+        Item::KeyboardDriving => vec![badge("look.badge.start")],
+        _ => Vec::new(),
+    }
+}
+
+/// Mixed: the NR button in the header, outside the rows: its state and
+/// scale, and the Home key that moves it. AMD shown only.
+fn nr_button() -> Option<String> {
+    if super::vendor_shown() != clancy_gpu::amdgen::GpuVendor::Amd {
+        return None;
+    }
+    let ready = matches!(clancy_gpu::nr::package(), clancy_gpu::nr::Package::Ready { .. });
+    Some(if !ready {
+        t("look.nr.unavailable").to_owned()
+    } else if clancy_gpu::nr::wanted() {
+        clancy_core::i18n::format("look.nr.on", &[&clancy_gpu::nr::scale()])
+    } else {
+        t("look.nr.off").to_owned()
+    })
+}
+
 fn view(s: &mut State) -> View {
     let chinese = clancy_core::i18n::language().starts_with("zh");
     let tabs = tabs(s);
@@ -607,14 +890,14 @@ fn view(s: &mut State) -> View {
                 picked = lines.len();
             }
             n += 1;
-            lines.push(match *item {
+            let mut line = match *item {
                 Item::Style => Line::Row {
                     label: t("look.menu_style.label").to_owned(),
                     value: style_words[usize::from(menu::classic(s))].clone(),
                     values: style_words.to_vec(),
                     control: Control::Choice,
                     dim: false,
-                    pending: false,
+                    pending: false, badges: Vec::new(), accent: false,
                 },
                 Item::Export => Line::Row {
                     label: t("look.share.export.label").to_owned(),
@@ -622,7 +905,7 @@ fn view(s: &mut State) -> View {
                     values: vec![t("look.share.export.value").to_owned()],
                     control: Control::Choice,
                     dim: false,
-                    pending: false,
+                    pending: false, badges: Vec::new(), accent: false,
                 },
                 Item::Import => Line::Row {
                     label: t("look.share.import.label").to_owned(),
@@ -630,7 +913,7 @@ fn view(s: &mut State) -> View {
                     values: vec![t("look.share.import.value").to_owned()],
                     control: Control::Choice,
                     dim: false,
-                    pending: false,
+                    pending: false, badges: Vec::new(), accent: false,
                 },
                 Item::Restart => Line::Row {
                     label: t("look.restart.label").to_owned(),
@@ -638,7 +921,7 @@ fn view(s: &mut State) -> View {
                     values: vec![t("look.restart.value").to_owned()],
                     control: Control::Choice,
                     dim: false,
-                    pending: false,
+                    pending: false, badges: Vec::new(), accent: false,
                 },
                 Item::KeyboardDriving => {
                     let on = mouse::keyboard_driving_wanted();
@@ -650,7 +933,7 @@ fn view(s: &mut State) -> View {
                         values: vec![t("menu.choice.off").to_owned(), t("menu.choice.on").to_owned()],
                         control: Control::Switch(on),
                         dim: false,
-                        pending,
+                        pending, badges: Vec::new(), accent: false,
                     }
                 }
                 Item::Text => Line::Row {
@@ -659,7 +942,23 @@ fn view(s: &mut State) -> View {
                     values: TEXTS.iter().map(|x| t(x.1).to_owned()).collect(),
                     control: Control::Choice,
                     dim: false,
-                    pending: false,
+                    pending: false, badges: Vec::new(), accent: false,
+                },
+                Item::Level => Line::Row {
+                    label: t("look.level.label").to_owned(),
+                    value: t(if simple(s) { "look.level.simple" } else { "look.level.advanced" }).to_owned(),
+                    values: vec![t("look.level.advanced").to_owned(), t("look.level.simple").to_owned()],
+                    control: Control::Choice,
+                    dim: false,
+                    pending: false, badges: Vec::new(), accent: false,
+                },
+                Item::RayRegen => Line::Row {
+                    label: t("look.rayregen.label").to_owned(),
+                    value: t(super::rayregen_state()).to_owned(),
+                    values: vec![t(super::rayregen_state()).to_owned()],
+                    control: Control::Choice,
+                    dim: !clancy_gpu::rayregen::asked(),
+                    pending: false, badges: Vec::new(), accent: false,
                 },
                 Item::Heap => {
                     let read = super::extra::heap();
@@ -672,22 +971,23 @@ fn view(s: &mut State) -> View {
                         values: super::extra::HEAPS.iter().map(|&mb| heap_name(Some(mb))).collect(),
                         control: Control::Choice,
                         dim: read.is_none(),
-                        pending,
+                        pending, badges: Vec::new(), accent: false,
                     }
                 }
                 Item::Start(i) => {
                     let o = &super::extra::STARTS[i];
                     let at = super::extra::selection(s, i);
                     let fixed = super::extra::fixed(i);
-                    let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
+                    let picks = visible_picks(s, item);
+                    let values: Vec<String> = picks.iter().map(|&j| super::extra::name(o.values[j].1).to_owned()).collect();
                     let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
                     Line::Row {
                         label: t(&format!("look.start.{}.label", o.key)).to_owned(),
-                        value: at.custom.map_or_else(|| values[at.index].clone(), |sens| sens.to_string()),
+                        value: at.custom.map_or_else(|| super::extra::name(o.values[at.index].1).to_owned(), |sens| sens.to_string()),
                         control: if off_on { Control::Switch(o.values[at.index].0 == "1") } else { Control::Choice },
                         values,
                         dim: fixed,
-                        pending: false,
+                        pending: false, badges: Vec::new(), accent: false,
                     }
                 }
                 Item::See => Line::Row {
@@ -696,7 +996,7 @@ fn view(s: &mut State) -> View {
                     values: menu::SEES.iter().map(|v| format!("{v} %")).collect(),
                     control: Control::Choice,
                     dim: false,
-                    pending: false,
+                    pending: false, badges: Vec::new(), accent: false,
                 },
                 Item::Console => {
                     let chosen = menu::series_s(s);
@@ -709,7 +1009,7 @@ fn view(s: &mut State) -> View {
                         values: console_words.to_vec(),
                         control: Control::Choice,
                         dim: menu::console_fixed(),
-                        pending,
+                        pending, badges: Vec::new(), accent: false,
                     }
                 }
                 Item::Opt(o) => {
@@ -722,12 +1022,11 @@ fn view(s: &mut State) -> View {
                             values: vec![text.clone()],
                             control: Control::Choice,
                             dim: true,
-                            pending: false,
+                            pending: false, badges: Vec::new(), accent: false,
                         },
                         None => {
-                            let values: Vec<String> = std::iter::once(opt.display_text(None))
-                                .chain((0..opt.def.choices.len()).map(|i| opt.display_text(Some(i))))
-                                .collect();
+                            let picks = visible_picks(s, item);
+                            let values: Vec<String> = picks.iter().map(|&j| opt.display_text(j.checked_sub(1))).collect();
                             let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
                             let control = match opt.wanted {
                                 Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
@@ -735,14 +1034,26 @@ fn view(s: &mut State) -> View {
                             };
                             let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
                             pending_any |= pending;
-                            let values: Vec<String> = values.into_iter().enumerate().map(|(j, v)| with_size(s, opt, j.checked_sub(1), v)).collect();
+                            let values: Vec<String> = values.into_iter().zip(&picks).map(|(v, &j)| with_size(s, opt, j.checked_sub(1), v)).collect();
                             let value = with_size(s, opt, opt.wanted, opt.display_text(opt.wanted));
-                            Line::Row { label, value, values, control, dim: unused(s, opt), pending }
+                            Line::Row { label, value, values, control, dim: unused(s, opt), pending, badges: Vec::new(), accent: false }
                         }
                     }
                 }
-            });
+            };
+            if let Line::Row { badges, accent, .. } = &mut line {
+                *badges = badges_of(s, item);
+                *accent = matches!(*item, Item::Opt(o) if s.opts[o].def.key.starts_with("neural_rendering"));
+            }
+            lines.push(line);
         }
+    }
+    if lines.is_empty() {
+        lines.push(Line::Heading(t(if s.menu.look.search.as_deref().is_some_and(|q| !q.is_empty()) {
+            "look.search.empty"
+        } else {
+            "look.level.empty"
+        }).to_owned()));
     }
     let (help_title, help_text, options, mut notes) = match list.get(at) {
         Some(Item::Style) => (
@@ -784,6 +1095,21 @@ fn view(s: &mut State) -> View {
             TEXTS.iter().map(|x| (t(x.1).to_owned(), x.0 == text_size(s).0)).collect(),
             Vec::new(),
         ),
+        Some(Item::Level) => (
+            t("look.level.label").to_owned(),
+            t("look.level.about").to_owned(),
+            vec![
+                (t("look.level.advanced").to_owned(), !simple(s)),
+                (t("look.level.simple").to_owned(), simple(s)),
+            ],
+            Vec::new(),
+        ),
+        Some(Item::RayRegen) => (
+            t("look.rayregen.label").to_owned(),
+            t("look.rayregen.about").to_owned(),
+            Vec::new(),
+            vec![format!("{}\t{}", t("look.rayregen.fixed"), t(super::rayregen_state()))],
+        ),
         Some(Item::Heap) => {
             let read = super::extra::heap();
             let mut notes = vec![t("look.heap.admin").to_owned()];
@@ -814,7 +1140,7 @@ fn view(s: &mut State) -> View {
             (
                 t(&format!("look.start.{}.label", o.key)).to_owned(),
                 t(&format!("look.start.{}.about", o.key)).to_owned(),
-                o.values.iter().enumerate().map(|(j, v)| (super::extra::name(v.1).to_owned(), at.selected(j))).collect(),
+                visible_picks(s, &Item::Start(i)).iter().map(|&j| (super::extra::name(o.values[j].1).to_owned(), at.selected(j))).collect(),
                 notes,
             )
         }
@@ -852,8 +1178,9 @@ fn view(s: &mut State) -> View {
                 Some(d) if !d.is_empty() => format!("{whose}: {d}"),
                 _ => whose.to_owned(),
             };
+            let picks = visible_picks(s, &Item::Opt(o));
             let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
-            options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))));
+            options.extend(picks.iter().skip(1).map(|&j| (with_size(s, opt, Some(j - 1), opt.display_text(Some(j - 1))), opt.wanted == Some(j - 1))));
             let mut notes = Vec::new();
             if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
                 let (w, h) = output_size(s);
@@ -888,7 +1215,7 @@ fn view(s: &mut State) -> View {
         }
         None => (String::new(), String::new(), Vec::new(), Vec::new()),
     };
-    if tabs[tab].sections.iter().any(|s| s.title == "look.section.untested") {
+    if UNTESTED_TABS.contains(&tabs[tab].name) {
         notes.push(format!("\t{}", t("menu.page_about.untested")));
     }
     let foot_note = match &s.menu.note {
@@ -917,6 +1244,20 @@ fn view(s: &mut State) -> View {
         pad: s.menu.look.pad,
         ask_reset: s.menu.look.ask_reset,
         see: menu::see(s),
+        simple: simple(s),
+        search: s.menu.look.search.clone(),
+        typing: s.menu.look.typing,
+        nr_button: nr_button(),
+        guard: clancy_gpu::dlssfg::guard_paused()
+            .map(|base| clancy_core::i18n::format("overlay.fg_guard_paused", &[&format!("{base:.0}")])),
+        foot_vendor: {
+            let shown = match super::vendor_shown() {
+                clancy_gpu::amdgen::GpuVendor::Amd => "AMD",
+                clancy_gpu::amdgen::GpuVendor::Nvidia => "NVIDIA",
+                clancy_gpu::amdgen::GpuVendor::Other => t("look.vendor.other"),
+            };
+            clancy_core::i18n::format("look.foot.vendor", &[&shown])
+        },
         text: text_size(s).2,
         words: Words {
             options: t("look.options").to_owned(),
@@ -1575,7 +1916,8 @@ fn background(px: &mut [u8], w: u32, h: u32, alpha: u8) {
 fn paint_reset(c: &mut Canvas, v: &View, geo: Geo, w: u32, h: u32) {
     let help_font = (BODY_FACE, geo.px(25.0), 400);
     let (foot_mid, foot_px) = (geo.y(1036.0), geo.px(30.0));
-    c.rect(0.0, 0.0, w as f32, h as f32, (0x72, 0x3A, 0x60), 1.0, true);
+    c.rect(geo.x(0.0), geo.y(0.0), geo.x(1920.0), geo.y(1080.0), (0x72, 0x3A, 0x60), 1.0, true);
+    let _ = (w, h);
     let big = (HEAD_FACE, geo.px(80.0), 400);
     let mut yy = 448.0;
     for l in c.wrap(&v.words.reset_title, big, geo.s(900.0)) {
@@ -1609,11 +1951,13 @@ fn paint_menu(v: &View, w: u32, h: u32, skip_covered: bool) -> Option<(u32, u32,
         return None;
     }
     let mut c = Canvas::new(w, h, v.chinese)?;
-    let k = (w as f32 / 1920.0).min(h as f32 / 1080.0);
+    // Mixed: a centred panel with a margin, the game visible around it
+    // (Fernando: "não precisa ocupar a tela toda"), not the whole frame.
+    let k = (w as f32 / 1920.0).min(h as f32 / 1080.0) * 0.90;
     let geo = Geo { k, ox: (w as f32 - 1920.0 * k) / 2.0, oy: (h as f32 - 1080.0 * k) / 2.0, text: v.text };
     if v.ask_reset && skip_covered {
         paint_reset(&mut c, v, geo, w, h);
-        return Some((w, h, c.finish()));
+        return Some((w, h, panel_finish(c, geo, w, h)));
     }
     // The background: the plum gradient (darkest bottom left, lightest top right), see-through.
     background(c.px(), w, h, (255.0 * (1.0 - f32::from(v.see) / 100.0)).round() as u8);
@@ -1624,12 +1968,41 @@ fn paint_menu(v: &View, w: u32, h: u32, skip_covered: bool) -> Option<(u32, u32,
     let help_font = (BODY_FACE, geo.px(25.0), 400);
     let help_strong = (BODY_FACE, geo.px(25.0), 600);
 
-    // The title and the tabs.
+    // The title and the header (Mixed): Simple/Advanced, the search,
+    // and the NR button outside the rows, with its Home key.
     c.text(geo.x(33.0), geo.y(45.0), &v.title, (TITLE_FACE, geo.px(37.0), 400), WHITE);
-    if let Some(line) = &v.playtime {
-        let font = (BODY_FACE, geo.px(24.0), 400);
-        let x = geo.x(1884.0) - c.width(line, font);
-        c.text(x, geo.y(45.0), line, font, WHITE);
+    {
+        let font = (HEAD_FACE, geo.px(24.0), 400);
+        let mut x = geo.x(760.0);
+        for (simple, key) in [(true, "look.level.simple"), (false, "look.level.advanced")] {
+            let word = t(key);
+            let wd = c.width(word, font) + geo.s(36.0);
+            let sel = v.simple == simple;
+            c.capsule(x, geo.y(45.0) - geo.s(19.0), wd, geo.s(38.0), if sel { PINK } else { (0x8F, 0x7B, 0x96) });
+            c.text(x + geo.s(18.0), geo.y(45.0), word, font, if sel { INK } else { WHITE });
+            x += wd + geo.s(10.0);
+        }
+        c.text(x + geo.s(4.0), geo.y(45.0), "F6", (HEAD_FACE, geo.px(19.0), 700), DIM);
+        // The search box: the query being typed, or its hint.
+        let (sx0, sx1) = (geo.x(1180.0), geo.x(1520.0));
+        c.outline(sx0, geo.y(45.0) - geo.s(19.0), sx1, geo.y(45.0) + geo.s(19.0), geo.s(1.5).max(1.0), if v.typing { PINK } else { DIM }, 0.9);
+        let shown = match &v.search {
+            Some(q) if !q.is_empty() => format!("{q}{}", if v.typing { "▏" } else { "" }),
+            _ => t("look.search.hint").to_owned(),
+        };
+        let shown = c.fitted(&shown, (BODY_FACE, geo.px(22.0), 400), sx1 - sx0 - geo.s(24.0));
+        c.text(sx0 + geo.s(12.0), geo.y(45.0), &shown, (BODY_FACE, geo.px(22.0), 400), if v.search.as_deref().is_some_and(|q| !q.is_empty()) { WHITE } else { DIM });
+        if let Some(nr) = &v.nr_button {
+            let font = (HEAD_FACE, geo.px(24.0), 400);
+            let wd = c.width(nr, font) + geo.s(40.0);
+            let x1 = geo.x(1884.0);
+            c.capsule(x1 - wd, geo.y(45.0) - geo.s(19.0), wd, geo.s(38.0), PINK);
+            c.text(x1 - wd + geo.s(20.0), geo.y(45.0), nr, font, INK);
+        }
+    }
+    // The FG guard's banner, while it is paused, under the tabs.
+    if let Some(guard) = &v.guard {
+        c.text(geo.x(33.0), geo.y(140.0), guard, (BODY_FACE, geo.px(24.0), 600), PINK);
     }
     // As Darner's tab bar: a narrow strip over the list's width, each tab a light see-through
     // block as wide as its name, slanted at both sides, the tab shown white with dark letters.
@@ -1638,7 +2011,7 @@ fn paint_menu(v: &View, w: u32, h: u32, skip_covered: bool) -> Option<(u32, u32,
     let (ty0, ty1) = (geo.y(77.0), geo.y(112.0));
     let tmid = (ty0 + ty1) / 2.0;
     let (key_l, key_r) = if v.pad { ("LB", "RB") } else { ("Q", "E") };
-    let (room0, room1) = (geo.x(76.0), geo.x(985.0));
+    let (room0, room1) = (geo.x(76.0), geo.x(1830.0));
     let (pad_x, gap, slant, fade) = (geo.s(15.0), geo.s(6.0), geo.s(6.0), geo.s(56.0));
     let widths: Vec<f32> = v.tabs.iter().map(|n| c.width(n, tab_font) + 2.0 * pad_x).collect();
     let mut starts = Vec::with_capacity(widths.len());
@@ -1743,7 +2116,7 @@ fn paint_menu(v: &View, w: u32, h: u32, skip_covered: bool) -> Option<(u32, u32,
         let mid = geo.y((y0 + y1) / 2.0);
         match l {
             Line::Heading(title) => c.text(geo.x(lx0), geo.y(y0 + 35.0), title, heading_font, WHITE),
-            Line::Row { label, value, values, control, dim, pending } => {
+            Line::Row { label, value, values, control, dim, pending, badges, accent } => {
                 let picked = i == v.picked;
                 let ink = if picked { INK } else if *dim { DIM } else { WHITE };
                 if picked {
@@ -1754,9 +2127,19 @@ fn paint_menu(v: &View, w: u32, h: u32, skip_covered: bool) -> Option<(u32, u32,
                 if *pending {
                     c.disc(geo.x(lx0 + 7.0), mid, geo.s(3.5), PINK);
                 }
-                let label = c.fitted(label, label_font, geo.s(520.0));
+                if *accent {
+                    c.rect(geo.x(lx0), geo.y(y0 + 2.0), geo.x(lx0 + 6.0), geo.y(y1 - 2.0), PINK, 0.95, true);
+                }
+                let label = c.fitted(label, label_font, geo.s(460.0));
                 c.text(geo.x(lx0 + 16.0), mid, &label, label_font, ink);
-                let label_end = geo.x(lx0 + 16.0) + c.width(&label, label_font);
+                let mut label_end = geo.x(lx0 + 16.0) + c.width(&label, label_font);
+                // The seals, small and pink after the name.
+                if !badges.is_empty() {
+                    let bf = (BODY_FACE, geo.px(19.0), 400);
+                    let text = badges.join(" · ");
+                    c.text(label_end + geo.s(14.0), mid, &text, bf, if picked { INK } else { PINK });
+                    label_end += geo.s(14.0) + c.width(&text, bf);
+                }
                 draw_control(&mut c, geo, *control, value, values, mid, arrow_right, picked, *dim, label_font, label_end, yes_no);
             }
         }
@@ -1833,6 +2216,15 @@ fn paint_menu(v: &View, w: u32, h: u32, skip_covered: bool) -> Option<(u32, u32,
         right = foot_button(&mut c, geo, right, foot_mid, word, *key, v.pad, foot_px);
         right -= geo.s(36.0);
     }
+    // Whose technologies these are, and the session's time, above the foot.
+    {
+        let f = (BODY_FACE, geo.px(21.0), 400);
+        let x = geo.x(1884.0) - c.width(&v.foot_vendor, f);
+        c.text(x, geo.y(992.0), &v.foot_vendor, f, DIM);
+        if let Some(line) = &v.playtime {
+            c.text(geo.x(33.0), geo.y(992.0), line, f, DIM);
+        }
+    }
     if let Some(note) = &v.foot_note {
         let f = (BODY_FACE, geo.px(24.0), 400);
         let beside = right - geo.x(33.0);
@@ -1845,7 +2237,26 @@ fn paint_menu(v: &View, w: u32, h: u32, skip_covered: bool) -> Option<(u32, u32,
     if v.ask_reset {
         paint_reset(&mut c, v, geo, w, h);
     }
-    Some((w, h, c.finish()))
+    Some((w, h, panel_finish(c, geo, w, h)))
+}
+
+/// The painted panel as RGBA, everything outside it transparent (the
+/// game shows around it): GDI's letters leave alpha 0, which `finish`
+/// makes solid, so the margin is cleared after, and the panel gets
+/// its border.
+fn panel_finish(mut c: Canvas, geo: Geo, w: u32, h: u32) -> Vec<[u8; 4]> {
+    c.outline(geo.x(0.0), geo.y(0.0), geo.x(1920.0), geo.y(1080.0), geo.s(2.0).max(1.0), PINK, 0.55);
+    let (x0, y0, x1, y1) = (geo.x(0.0), geo.y(0.0), geo.x(1920.0), geo.y(1080.0));
+    let mut px = c.finish();
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            if fx < x0 || fx > x1 || fy < y0 || fy > y1 {
+                px[(y * w + x) as usize] = [0, 0, 0, 0];
+            }
+        }
+    }
+    px
 }
 
 #[cfg(test)]
@@ -2030,7 +2441,7 @@ pub(super) mod tests {
             values: vec!["a".into(), "b".into()],
             control,
             dim: false,
-            pending: true,
+            pending: true, badges: Vec::new(), accent: false,
         }
     }
 
@@ -2054,6 +2465,12 @@ pub(super) mod tests {
             pad: false,
             ask_reset,
             see: 20,
+            simple: false,
+            search: None,
+            typing: false,
+            nr_button: None,
+            guard: None,
+            foot_vendor: String::new(),
             text: 1.0,
             words: Words {
                 options: "Options".into(),

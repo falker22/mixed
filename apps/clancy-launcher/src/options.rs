@@ -126,11 +126,15 @@ fn clancy_language(code: &str) -> &str {
     if code == "pt" { "pt-BR" } else { code }
 }
 
-/// The catalogue as `layer`'s `clancy.exe` gives it in the launcher's language `code`.
-pub fn load(layer: &Layer, code: &str) -> Option<Catalog> {
+/// The catalogue as `layer`'s `clancy.exe` gives it in the launcher's language `code`,
+/// filtered to the shown vendor (`amd`/`nvidia`; anything else: the
+/// neutral set the engine gives for `other`, handed over as such so an
+/// inherited variable cannot widen it).
+pub fn load(layer: &Layer, code: &str, vendor: &str) -> Option<Catalog> {
     use std::os::windows::process::CommandExt;
     let out = std::process::Command::new(&layer.exe)
         .args(["--lang", clancy_language(code), "settings-catalog"])
+        .env("CLANCY_GPU_VENDOR", vendor)
         .current_dir(&layer.home)
         .creation_flags(0x0800_0000)
         .output()

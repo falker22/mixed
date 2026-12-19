@@ -41,6 +41,9 @@ Stock `clancy` only supported keyboard-as-gamepad buttons with no mouse input. O
 | **Pause** | `Esc` or `P` | Menu |
 | **Clancy Settings Menu** | **`F10`** | `View` + `Menu` (`Create` + `Options` on PlayStation), or `LB` + `RB` + `View` |
 | **First-person view** *(build 1.0.2.1)* | **`F7`** | — |
+| **Neural Rendering on/off (Mixed, AMD)** | **`Home`** (Shift+Home: scale 50/75/100) | — |
+| **F10 Simple/Advanced (Mixed)** | **`F6`** | — |
+| **F10 search (Mixed)** | **`Ctrl+F`** or **`/`** in the menu | — |
 | **Clancy Performance Overlay** | **`F9`** | — |
 | **Borderless Window Toggle** | **`Alt + Enter`** | — |
 

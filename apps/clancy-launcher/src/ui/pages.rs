@@ -371,6 +371,7 @@ impl App {
             });
         });
         ui.add_space(10.0);
+        self.gpu_vendor_card(ui);
         let query = self.gfx_search.trim().to_lowercase();
         if !query.is_empty() {
             self.graphics_search(ui, &query);
@@ -405,6 +406,52 @@ impl App {
         self.page_quality(ui);
         self.distances(ui);
         self.game_options(ui, false);
+    }
+
+    /// Mixed: the GPU vendor choice (the approved mockup): Automatic
+    /// (the detected card, named in the label), AMD or NVIDIA. It
+    /// decides which technologies the launcher and the F10 menu show;
+    /// downloads and presets always follow the real card. A choice the
+    /// detected card disagrees with is said in a banner, never blocked:
+    /// the other vendor's options appear but do not turn on here.
+    fn gpu_vendor_card(&mut self, ui: &mut egui::Ui) {
+        let detected = self.hw.as_ref().map(|hw| hw.gpu.clone()).filter(|gpu| gpu != "?");
+        let auto_label = match &detected {
+            Some(gpu) => fmt(self.t("gpu_vendor_auto_card"), &[gpu]),
+            None => self.t("gpu_vendor_auto").to_owned(),
+        };
+        let mut picked: Option<&str> = None;
+        card(ui, self.t("gpu_vendor"), self.t("gpu_vendor_note"), true, |ui| {
+            ui.horizontal(|ui| {
+                for (value, label) in [("auto", auto_label.as_str()), ("amd", "AMD"), ("nvidia", "NVIDIA")] {
+                    let sel = self.s.get("gpu_vendor") == value;
+                    let b = egui::Button::new(RichText::new(label).font(strong()).color(if sel { Color32::from_rgb(8, 34, 42) } else { c::SUB }))
+                        .fill(if sel { c::GOOD } else { c::FIELD })
+                        .stroke(Stroke::new(1.0, if sel { c::GOOD } else { c::FIELD_LINE }))
+                        .corner_radius(CornerRadius::same(10))
+                        .min_size(vec2(110.0, 36.0));
+                    if ui.add(b).clicked() {
+                        picked = Some(value);
+                    }
+                    ui.add_space(4.0);
+                }
+            });
+        });
+        if let Some(value) = picked {
+            self.s.set("gpu_vendor", value);
+        }
+        if self.vendor_mismatch() {
+            let chosen = if self.s.get("gpu_vendor") == "amd" { "AMD" } else { "NVIDIA" };
+            let real = detected.as_deref().unwrap_or("?");
+            banner(ui, &fmt(self.t("gpu_vendor_wrong"), &[chosen, real]), true);
+            if ui.add(egui::Button::new(RichText::new(self.t("gpu_vendor_back")).font(strong())).corner_radius(CornerRadius::same(10)).min_size(vec2(220.0, 36.0))).clicked() {
+                self.s.set("gpu_vendor", "auto");
+            }
+            ui.add_space(6.0);
+        } else if let Some(gpu) = &detected {
+            ui.label(RichText::new(fmt(self.t("gpu_vendor_detected"), &[gpu])).font(desc()).color(c::SUB));
+            ui.add_space(6.0);
+        }
     }
 
     /// The search's results: the launcher's settings whose name or note carries the query,
@@ -445,6 +492,10 @@ impl App {
             found += 1;
         }
         for (key, title, note, toggle) in entries {
+            // Mixed: the shown vendor's rows only.
+            if key == "fsr_version" && self.vendor_shown() == "nvidia" {
+                continue;
+            }
             if hits(self.t(title), self.t(note)) {
                 found += 1;
                 if toggle {

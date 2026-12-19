@@ -219,8 +219,8 @@ pub struct App {
 #[derive(Default)]
 struct OptionsView {
     /// The catalogue of a language: `None` when `clancy.exe` gave none.
-    cat: Option<(Lang, Option<options::Catalog>)>,
-    rx: Option<(Lang, Receiver<Option<options::Catalog>>)>,
+    cat: Option<((Lang, &'static str), Option<options::Catalog>)>,
+    rx: Option<((Lang, &'static str), Receiver<Option<options::Catalog>>)>,
     files: Option<options::Files>,
     values: options::Values,
     read: Option<std::time::Instant>,
@@ -330,6 +330,37 @@ impl App {
 
     fn t(&self, key: &str) -> &'static str {
         text(self.lang, key)
+    }
+
+    /// Mixed: the detected card's vendor key (`amd`/`nvidia`/`intel`),
+    /// from the hardware read where it has landed, else the registry
+    /// check. The real card: downloads and presets follow this, never
+    /// the choice below.
+    fn detected_vendor(&self) -> Option<&'static str> {
+        self.hw.as_ref().and_then(|hw| crate::system::vendor_key(&hw.gpu)).or_else(crate::system::detected_vendor)
+    }
+
+    /// Mixed: the vendor whose technologies the interface shows: the
+    /// choice (`gpu_vendor`), or the detected card on Automatic.
+    /// `other` (an Intel card, or detection not in yet) shows the
+    /// neutral set only. Downloads and presets never follow this.
+    fn vendor_shown(&self) -> &'static str {
+        match self.s.get("gpu_vendor") {
+            "amd" => "amd",
+            "nvidia" => "nvidia",
+            _ => match self.detected_vendor() {
+                Some("amd") => "amd",
+                Some("nvidia") => "nvidia",
+                _ => "other",
+            },
+        }
+    }
+
+    /// Whether the shown vendor is a manual choice the detected card
+    /// disagrees with (the banner's case; never blocks).
+    fn vendor_mismatch(&self) -> bool {
+        matches!(self.s.get("gpu_vendor"), "amd" | "nvidia")
+            && self.detected_vendor().is_some_and(|real| real != self.s.get("gpu_vendor"))
     }
 
     /// The choices kept in `launcher.ini`. One that cannot be written (a folder Windows'
@@ -1059,16 +1090,21 @@ impl App {
             }
             "frame_rate" => ["30", "40", "60"].iter().map(|v| ((*v).to_owned(), format!("{v} FPS"))).collect(),
             "upscaler" => {
+                // Mixed: the shown vendor's upscaler only (DLSS for
+                // NVIDIA, FSR for AMD and the neutral set); the saved
+                // value is kept either way.
                 let mut v = Vec::new();
-                if self.has_nvidia {
+                if self.vendor_shown() == "nvidia" {
                     for m in ["native", "ultra quality", "quality", "balanced", "performance", "ultra performance"] {
                         let key = format!("v_dlss_{}", m.replace(' ', "_"));
                         v.push((format!("dlss {m}"), self.t(&key).to_owned()));
                     }
                 }
-                for m in ["native", "ultra quality", "quality", "balanced", "performance", "ultra performance"] {
-                    let key = format!("v_fsr_{}", m.replace(' ', "_"));
-                    v.push((format!("fsr {m}"), self.t(&key).to_owned()));
+                if self.vendor_shown() != "nvidia" {
+                    for m in ["native", "ultra quality", "quality", "balanced", "performance", "ultra performance"] {
+                        let key = format!("v_fsr_{}", m.replace(' ', "_"));
+                        v.push((format!("fsr {m}"), self.t(&key).to_owned()));
+                    }
                 }
                 v.push(("game taa".into(), t("v_game_taa")));
                 v
@@ -1090,21 +1126,27 @@ impl App {
             "fg_backend" => vec![("ngx".into(), t("v_fg_clancy")), ("streamline".into(), "NVIDIA Streamline".into())],
             "mx_nr_scale" => ["50", "75", "100"].iter().map(|v| ((*v).to_owned(), format!("{v}%"))).collect(),
             "frame_generation" => {
-                let mut v = vec![
-                    ("off".to_owned(), t("v_off_f")),
-                    ("fsr 2x".to_owned(), "FSR 2×".to_owned()),
+                // Mixed: FSR generation for the AMD/neutral set, DLSS
+                // for NVIDIA; MVFG and XeSS are neutral and stay.
+                let mut v = vec![("off".to_owned(), t("v_off_f"))];
+                if self.vendor_shown() != "nvidia" {
+                    v.push(("fsr 2x".to_owned(), "FSR 2×".to_owned()));
+                }
+                v.extend([
                     ("mvfg 2x".to_owned(), "MVFG 2×".to_owned()),
                     ("mvfg 3x".to_owned(), "MVFG 3×".to_owned()),
                     ("mvfg 4x".to_owned(), "MVFG 4×".to_owned()),
-                ];
+                ]);
                 // On RTX 40 and 50 cards NVIDIA's own frame generation is the recommended one (it
                 // runs on their hardware); Intel XeSS on every other card (1.7.2).
                 let rtx = self.hw.as_ref().and_then(|h| system::rtx_series(&h.gpu)).unwrap_or(0);
                 let dlss_first = self.has_nvidia && rtx >= 4;
-                if self.has_nvidia {
+                if self.vendor_shown() == "nvidia" {
                     // 3x and 4x: NVIDIA's multi frame generation, RTX 50 cards' own (the driver's
-                    // DLSSG.MultiFrameCountMax; the layer keeps to it on any other card).
-                    let most: &[&str] = if rtx >= 5 { &["2", "3", "4"] } else { &["2"] };
+                    // DLSSG.MultiFrameCountMax; the layer keeps to it on any other card). A manual
+                    // NVIDIA choice on another card shows them too; the banner says they will not
+                    // turn on there.
+                    let most: &[&str] = if rtx >= 5 || !self.has_nvidia { &["2", "3", "4"] } else { &["2"] };
                     let note = if dlss_first { format!(" ({})", t("v_recommended")) } else { String::new() };
                     for &n in most {
                         v.push((format!("dlss {n}x"), format!("DLSS {n}×{note}")));

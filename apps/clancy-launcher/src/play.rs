@@ -129,6 +129,11 @@ fn frame_generation(file: &mut Values, choice: &str) {
         "mvfg 2x" => ("mvfg", "2x"),
         "mvfg 3x" => ("mvfg", "3x"),
         "mvfg 4x" => ("mvfg", "4x"),
+        // XeSS's swap chain is made from the variable at Play; the rows
+        // are seeded with the choice so F10 shows and switches it live.
+        "xess 2x" => ("xess", "2x"),
+        "xess 3x" => ("xess", "3x"),
+        "xess 4x" => ("xess", "4x"),
         _ => {
             file.push(("frame_generation", "off".into()));
             return;
@@ -419,7 +424,7 @@ pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dls
             (Some("off"), _) => out.push(("frame_generation", "off".into())),
             (Some(factor), Some(by)) => {
                 let choice = format!("{by} {factor}");
-                if ["dlss 2x", "dlss 3x", "dlss 4x", "fsr 2x", "mvfg 2x", "mvfg 3x", "mvfg 4x"].contains(&choice.as_str()) && (by != "dlss" || dlss) {
+                if ["dlss 2x", "dlss 3x", "dlss 4x", "fsr 2x", "mvfg 2x", "mvfg 3x", "mvfg 4x", "xess 2x", "xess 3x", "xess 4x"].contains(&choice.as_str()) && (by != "dlss" || dlss) {
                     out.push(("frame_generation", choice));
                 }
             }
@@ -923,6 +928,19 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     // Mixed: Neural Rendering's starting state, always handed over (on or
     // off) so the F10 menu opens where the launcher left it and can then
     // switch it live in game; absence or refusal changes no picture.
+    // Mixed: the vendor whose technologies the F10 menu shows, always
+    // handed over (the choice, or the detected card on Automatic) so
+    // the menu opens on the same vendor the launcher showed. The engine
+    // falls back to its own DXGI detection where this is absent.
+    // Presentation only: downloads and presets follow the real card.
+    let vendor = match s.get("gpu_vendor") {
+        "amd" => Some("amd"),
+        "nvidia" => Some("nvidia"),
+        _ => crate::system::detected_vendor().filter(|v| *v != "intel"),
+    };
+    if let Some(vendor) = vendor {
+        set(&mut e, "CLANCY_GPU_VENDOR", vendor.into());
+    }
     set(&mut e, "CLANCY_NR", if s.on("mx_nr") { "1" } else { "0" }.into());
     let scale = match s.get("mx_nr_scale") {
         "50" => "50",

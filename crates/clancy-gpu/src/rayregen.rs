@@ -16,6 +16,24 @@
 //! each lighting signal (the title's ray-traced reflections) at render resolution, before the
 //! title composes it. Wiring it into the title's reflection chain is not done yet: until then
 //! nothing is denoised.
+//!
+//! Why not wired yet (chain log of 2026-12-17, render 1706x960): the tracing program
+//! `6d7fe7745ab9c6d8` (`RaytraceVBuffer_RayBinning_ShaderBinning_Mixed_WithFar`, `crate::bvh`)
+//! writes three half-resolution textures (853x480: fmt 34 `R16G16_FLOAT` at table 1 +144, the
+//! specular hit distance `crate::gbuffer` already captures from that slot; fmt 57 `R16_UINT`;
+//! fmt 42 `R32_UINT`), and some forty material-bin programs then read the fmt 42 and a fmt 41
+//! `R32_FLOAT` half-resolution texture and write one shared fmt 26 `R11G11B10_FLOAT` 853x480
+//! texture: the radiance those bins shade, at quarter area. That is the candidate signal, but
+//! the log never reached its consumer (the line cap filled with material variants before any
+//! filter/composite step was seen), the candidate has no alpha for the hit distance the
+//! denoiser's signal carries, whether it is specular-only or diffuse+specular is unproven, and
+//! the guides the denoiser takes (signed linear depth, motion with a depth-delta channel,
+//! octahedral normals with roughness and material type, specular albedo) exist only in the
+//! Ray Reconstruction unpack's shapes (`crate::gbuffer`), at render resolution, at upscaler
+//! time. Dispatching on a guess would denoise the wrong texture or feed it wrong guides, so
+//! step 2 below now collapses material variants by signature and summarises every chain
+//! texture with its readers: one `CLANCY_RAYREGEN=1` run's log then names the consumer step
+//! the dispatch must sit before, which is the missing evidence.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -260,12 +278,15 @@ pub(crate) type Named = (u8, u32, usize);
 
 /// How deep the chain from the tracing programs is followed: what they write (1), what reads
 /// that and writes (2), and so on.
-const DEPTH: u8 = 4;
-/// Lines said at most for the programs that read the chain, and for those that trace rays (each
-/// tracing program is said even once the readers filled theirs: the first run filled all 80 with
-/// readers of one program's buffers in one frame).
-const MOST_LINES: u32 = 40;
+const DEPTH: u8 = 5;
+/// Lines said at most per chain depth for the programs that read the chain, and for those that
+/// trace rays. Per depth, and readers collapsed by signature ([`signature`]): the first run's
+/// single cap filled with forty material-bin variants of one step, so the filter/composite
+/// steps after them were never said.
+const MOST_LINES: u32 = 16;
 const MOST_TRACERS: u32 = 24;
+/// Chain textures named in the closing summary at most.
+const MOST_TEXTURES: usize = 48;
 /// Frames the chain is followed for once the first tracing dispatch is seen.
 const FRAMES: u64 = 4;
 
@@ -275,9 +296,15 @@ struct Chain {
     began: u64,
     /// Textures in the chain: the title resource, its depth and the program that wrote it.
     textures: std::collections::HashMap<usize, (u8, String)>,
-    /// Programs already said.
+    /// Dispatches that read each chain texture, and the last of them: who consumes a texture
+    /// is what places the denoiser's dispatch, so it is counted even for programs not said.
+    readers: std::collections::HashMap<usize, (u32, String)>,
+    /// Signatures already said ([`signature`]); tracing programs sign with their own hash.
     said: std::collections::HashSet<String>,
-    lines: u32,
+    /// Reader dispatches collapsed into a signature already said.
+    collapsed: u32,
+    /// Lines said per depth (index 0 unused; tracing programs count in `tracers`).
+    lines: [u32; DEPTH as usize + 1],
     tracers: u32,
     /// Dispatches seen in the frame (`frame`, count) for each line's place in it.
     frame: u64,
@@ -332,19 +359,75 @@ fn list(named: &[Named]) -> String {
     if all.is_empty() { "none".to_owned() } else { all.join("; ") }
 }
 
+/// A named texture's shape alone (format and size, no address, no slot): what two material-bin
+/// variants of one step share while their hashes, slots and addresses differ.
+fn shape(resource: usize) -> String {
+    match crate::resource::host_resource(resource as crate::object::This) {
+        Some(r) => {
+            // SAFETY: a live host resource the title's resource table holds.
+            let d = unsafe { r.GetDesc() };
+            if d.Dimension == windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_BUFFER {
+                "buffer".to_owned()
+            } else {
+                format!("fmt {} {}x{}", d.Format.0, d.Width, d.Height)
+            }
+        }
+        None => "no host copy".to_owned(),
+    }
+}
+
+/// What a reader dispatch is said once per: its depth, the shapes it writes, and the shapes of
+/// the chain textures it reads. The forty material bins shading one radiance texture collapse
+/// into one line; a filter or composite reading that texture signs differently and is said.
+fn signature(depth: u8, writes: &[Named], chain_reads: &[usize]) -> String {
+    let written: Vec<String> = writes.iter().map(|&(_, _, r)| shape(r)).collect();
+    let read: Vec<String> = chain_reads.iter().map(|&r| shape(r)).collect();
+    signature_of_shapes(depth, written, read)
+}
+
+/// [`signature`] over shapes already taken: sorted, deduplicated, so slot and order
+/// differences between material variants do not split a step.
+fn signature_of_shapes(depth: u8, mut written: Vec<String>, mut read: Vec<String>) -> String {
+    written.sort();
+    written.dedup();
+    read.sort();
+    read.dedup();
+    format!("step {depth} writes [{}] reads chain [{}]", written.join(", "), read.join(", "))
+}
+
+/// The closing summary: every chain texture, who wrote it, and how many dispatches read it
+/// (the last named). A texture nobody in the window read is said too: its consumer is a
+/// graphics pass or a later frame, which is itself the finding.
+fn summarise(chain: &Chain) {
+    let mut textures: Vec<(&usize, &(u8, String))> = chain.textures.iter().collect();
+    textures.sort_by_key(|(resource, (depth, _))| (*depth, **resource));
+    for (resource, (depth, by)) in textures.iter().take(MOST_TEXTURES) {
+        let read = match chain.readers.get(resource) {
+            Some((n, last)) => format!("read by {n} dispatches, last {last}"),
+            None => "not read by any compute dispatch in the window".to_owned(),
+        };
+        tracing::info!("FSR Ray Regeneration chain texture: step {depth} {} written by {by}; {read}", describe(**resource));
+    }
+    if textures.len() > MOST_TEXTURES {
+        tracing::info!(textures = textures.len(), "FSR Ray Regeneration chain texture: summary truncated");
+    }
+}
+
 /// A compute dispatch of program `hash` (with [`asked`] on): `traces` when it walks ray
 /// tracing structures; `writes`/`reads` the textures its tables name as unordered and shader
-/// views. Says, once per program, each tracing program's textures and every program that reads
-/// a texture of the chain from them, `DEPTH` steps deep, for a few frames: where the title's
-/// reflections are made, filtered and composed, to find the signal Ray Regeneration takes.
+/// views. Says each tracing program once, and readers once per [`signature`], `DEPTH` steps
+/// deep, for a few frames, then summarises every chain texture with its readers
+/// ([`summarise`]): where the title's reflections are made, filtered and composed, to find the
+/// signal Ray Regeneration takes and the consumer its dispatch must sit before.
 pub(crate) fn note_dispatch(hash: &str, traces: bool, writes: &[Named], reads: &[Named]) {
     let frame = crate::queue::presented().saturating_add(1);
     let mut guard = CHAIN.lock().unwrap_or_else(|e| e.into_inner());
     let chain = guard.get_or_insert_with(Chain::default);
-    let full = chain.lines >= MOST_LINES && chain.tracers >= MOST_TRACERS;
+    let full = chain.tracers >= MOST_TRACERS && chain.lines[2..].iter().all(|&n| n >= MOST_LINES);
     if full || (chain.began != 0 && frame > chain.began + FRAMES) {
         if !FOLLOWED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            tracing::info!(programs = chain.said.len(), textures = chain.textures.len(), "FSR Ray Regeneration chain: done");
+            summarise(chain);
+            tracing::info!(said = chain.said.len(), collapsed = chain.collapsed, textures = chain.textures.len(), "FSR Ray Regeneration chain: done (reflections not wired yet: nothing is denoised)");
         }
         return;
     }
@@ -352,6 +435,14 @@ pub(crate) fn note_dispatch(hash: &str, traces: bool, writes: &[Named], reads: &
         (chain.frame, chain.order) = (frame, 0);
     }
     chain.order += 1;
+    // Readers are counted before any cap or depth cut: the consumer of the candidate signal
+    // counts even when its own line is collapsed or past the followed depth.
+    let chain_reads: Vec<usize> = reads.iter().map(|&(_, _, r)| r).filter(|r| chain.textures.contains_key(r)).collect();
+    for &r in &chain_reads {
+        let (n, last) = chain.readers.entry(r).or_insert((0, String::new()));
+        *n += 1;
+        last.clone_from(&hash.to_owned());
+    }
     let from = reads.iter().filter_map(|&(_, _, r)| chain.textures.get(&r).map(|(d, by)| (*d, by.clone()))).min_by_key(|(d, _)| *d);
     let depth = if traces {
         if chain.began == 0 {
@@ -377,20 +468,25 @@ pub(crate) fn note_dispatch(hash: &str, traces: bool, writes: &[Named], reads: &
             chain.textures.entry(r).or_insert((depth, hash.to_owned()));
         }
     }
+    // Tracing programs are said by hash; readers by signature, so material variants of one
+    // step collapse and cannot starve the deeper steps of lines.
+    let sign = if traces { hash.to_owned() } else { signature(depth, writes, &chain_reads) };
+    if !chain.said.insert(sign) {
+        if !traces {
+            chain.collapsed += 1;
+        }
+        return;
+    }
     if traces {
         if chain.tracers >= MOST_TRACERS {
             return;
         }
-    } else if chain.lines >= MOST_LINES {
-        return;
-    }
-    if !chain.said.insert(hash.to_owned()) {
-        return;
-    }
-    if traces {
         chain.tracers += 1;
     } else {
-        chain.lines += 1;
+        if chain.lines[usize::from(depth)] >= MOST_LINES {
+            return;
+        }
+        chain.lines[usize::from(depth)] += 1;
     }
     let after = from.map_or(String::new(), |(d, by)| format!(" after {by} (step {d})"));
     tracing::info!(
@@ -411,6 +507,18 @@ mod tests {
         assert_eq!(VERSION >> 22, 1);
         assert_eq!((VERSION >> 12) & 0x3ff, 2);
         assert_eq!(VERSION & 0xfff, 1);
+    }
+
+    #[test]
+    fn material_variants_of_one_step_sign_alike() {
+        // Two bins shading the same half-resolution radiance texture, named in another order
+        // with a repeated shape: one signature, so one line.
+        let one = signature_of_shapes(2, vec!["fmt 26 853x480".into(), "buffer".into()], vec!["fmt 42 853x480".into()]);
+        let two = signature_of_shapes(2, vec!["buffer".into(), "fmt 26 853x480".into(), "buffer".into()], vec!["fmt 42 853x480".into()]);
+        assert_eq!(one, two);
+        // A later step reading that radiance signs differently and is said.
+        let consumer = signature_of_shapes(3, vec!["fmt 26 1706x960".into()], vec!["fmt 26 853x480".into()]);
+        assert_ne!(one, consumer);
     }
 
     #[test]

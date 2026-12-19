@@ -28,7 +28,7 @@
 use clancy_game::settings::{Page, SETTINGS, Setting, When};
 
 use super::extra::{self, STARTS, Store};
-use super::look::{LAYOUT, UNTESTED_TABS, untested_tab};
+use super::look::{LAYOUT, UNTESTED_SECTIONS, UNTESTED_TABS, untested_section, untested_tab};
 
 /// The version of the format, the first line's.
 pub const VERSION: u32 = 1;
@@ -75,9 +75,17 @@ fn setting(out: &mut Vec<String>, def: &Setting) {
         None => t("menu.value.title").to_owned(),
     };
     out.push(format!("value\tdefault\t{}", clean(&default)));
-    for c in def.choices {
+    for c in def.choices.iter().filter(|c| shown().is_none_or(|v| super::choice_visible(def.key, c.text, v))) {
         out.push(format!("value\t{}\t{}", c.text, clean(&super::display_choice(def.target, c.text))));
     }
+}
+
+/// The vendor the catalogue is filtered to: only where the launcher
+/// handed one over (`CLANCY_GPU_VENDOR`, the shown vendor). Without
+/// it the whole catalogue is given, as before: a catalogue asked for
+/// directly does not guess from the card.
+fn shown() -> Option<clancy_gpu::amdgen::GpuVendor> {
+    std::env::var("CLANCY_GPU_VENDOR").ok().and_then(|v| clancy_gpu::amdgen::GpuVendor::parse(&v))
 }
 
 /// One of the layer's start options ([`STARTS`]): its row and values.
@@ -94,8 +102,8 @@ fn start(out: &mut Vec<String>, i: usize) {
         clean(t(&format!("look.start.{}.label", o.key))),
         clean(t(&format!("look.start.{}.about", o.key))),
     ));
-    for &(kept, shown) in o.values {
-        out.push(format!("value\t{kept}\t{}", clean(extra::name(shown))));
+    for &(kept, name) in o.values.iter().filter(|&&(kept, _)| shown().is_none_or(|v| super::start_value_visible(o.key, kept, v))) {
+        out.push(format!("value\t{kept}\t{}", clean(extra::name(name))));
     }
 }
 
@@ -116,10 +124,13 @@ pub fn text() -> String {
             let mut section = Vec::new();
             for key in *keys {
                 if let Some(start_key) = key.strip_prefix('+') {
-                    if let Some(i) = extra::start(start_key).filter(|_| !NOT_LISTED.contains(&start_key)) {
+                    if let Some(i) = extra::start(start_key)
+                        .filter(|_| !NOT_LISTED.contains(&start_key) && shown().is_none_or(|v| super::start_visible(start_key, v)))
+                    {
                         start(&mut section, i);
                     }
                 } else if !key.starts_with('*')
+                    && shown().is_none_or(|v| super::opt_visible(key, v))
                     && let Some(o) = find(key)
                 {
                     setting(&mut section, &SETTINGS[o]);
@@ -134,7 +145,7 @@ pub fn text() -> String {
         if tab_index == 0 {
             let mut other = Vec::new();
             for (o, def) in SETTINGS.iter().enumerate() {
-                if def.page == Page::Picture && !placed[o] && find(def.key) == Some(o) {
+                if def.page == Page::Picture && !placed[o] && find(def.key) == Some(o) && shown().is_none_or(|v| super::opt_visible(def.key, v)) {
                     placed[o] = true;
                     setting(&mut other, def);
                 }
@@ -151,12 +162,18 @@ pub fn text() -> String {
     }
     for (n, tab) in UNTESTED_TABS.iter().enumerate() {
         let mut rows = Vec::new();
-        for def in SETTINGS.iter().filter(|s| s.page == Page::Untested && untested_tab(s.key) == n) {
-            setting(&mut rows, def);
+        for title in UNTESTED_SECTIONS[n] {
+            let mut section = Vec::new();
+            for def in SETTINGS.iter().filter(|s| s.page == Page::Untested && untested_tab(s.key) == n && untested_section(s.key) == title) {
+                setting(&mut section, def);
+            }
+            if !section.is_empty() {
+                rows.push(format!("section\t{title}\t{}", clean(t(title))));
+                rows.extend(section);
+            }
         }
         if !rows.is_empty() {
             out.push(format!("tab\t{tab}\t{}", clean(t(tab))));
-            out.push(format!("section\tlook.section.untested\t{}", clean(t("look.section.untested"))));
             out.extend(rows);
         }
     }

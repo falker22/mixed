@@ -46,9 +46,15 @@ impl App {
         self.toggle_card(ui, "mx_defer_boost", "mx_defer_boost", "mx_defer_boost_note", true);
         self.toggle_card(ui, "mx_join", "mx_join", "mx_join_note", true);
         self.toggle_card(ui, "mx_jsav_find", "mx_jsav_find", "mx_jsav_find_note", true);
-        self.toggle_card(ui, "mx_rayregen", "mx_rayregen", "mx_rayregen_note", true);
+        // Mixed: AMD's own pieces only for the shown AMD vendor (the
+        // saved toggles are kept either way).
+        if self.vendor_shown() == "amd" {
+            self.toggle_card(ui, "mx_rayregen", "mx_rayregen", "mx_rayregen_note", true);
+        }
         self.toggle_card(ui, "mx_prio_cap", "mx_prio_cap", "mx_prio_cap_note", true);
-        self.toggle_card(ui, "mx_root_amd", "mx_root_amd", "mx_root_amd_note", true);
+        if self.vendor_shown() == "amd" {
+            self.toggle_card(ui, "mx_root_amd", "mx_root_amd", "mx_root_amd_note", true);
+        }
         self.toggle_card(ui, "mx_root_static", "mx_root_static", "mx_root_static_note", true);
         self.toggle_card(ui, "mx_bcpack_fast", "mx_bcpack_fast", "mx_bcpack_fast_note", true);
         self.toggle_card(ui, "mx_measure", "mx_measure", "mx_measure_note", true);
@@ -57,6 +63,7 @@ impl App {
         self.toggle_card(ui, "mx_low_ram", "mx_low_ram", "mx_low_ram_note", true);
         self.toggle_card(ui, "mx_vignette_off", "mx_vignette_off", "mx_vignette_off_note", true);
         self.toggle_card(ui, "mx_aniso16", "mx_aniso16", "mx_aniso16_note", true);
+        if self.vendor_shown() == "amd" {
         head(ui, self.t("grp_nr"), false);
         self.toggle_card(ui, "mx_nr", "mx_nr", "mx_nr_note", true);
         self.picker_card(ui, "mx_nr_scale", "mx_nr_scale", "mx_nr_scale_note", self.s.on("mx_nr"));
@@ -69,6 +76,7 @@ impl App {
             _ => "mx_nr_missing",
         };
         banner(ui, self.t(state), false);
+        }
         head(ui, self.t("grp_store"), false);
         self.toggle_card(ui, "store_ultimate", "store_ultimate", "store_ultimate_note", true);
         self.toggle_card(ui, "store_vice_city", "store_vice_city", "store_vice_city_note", true);

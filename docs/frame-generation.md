@@ -17,6 +17,16 @@ clancy ships none of these third-party files, and their licences do not let us: 
 
 DLSS frame generation does not start on RTX 20/30 cards: NVIDIA's DLSS-G needs an RTX 40 or newer. With no generator named, clancy uses FSR there.
 
+## Mixed: which vendor's technologies show
+
+The launcher's **Your graphics card** choice (Automatic, AMD, NVIDIA; Configurar PC) decides which technologies the launcher and the F10 menu show. Automatic follows the detected card. Downloads and presets always follow the real card: choosing NVIDIA on an AMD card shows DLSS/Reflex in F10, but they do not turn on there and nothing for them is downloaded (and the reverse for AMD's Neural Rendering, Anti-Lag 2 and FSR Ray Regeneration). XeSS, MVFG and DittoSR are neutral and show for both. FSR and DittoSR generate at most 2x; XeSS 2x off Intel cards (3x/4x on Intel). XeSS switches live in F10 where its swap chain presents (chosen in the launcher at Play); chosen in a run without it, it takes effect at the next start. The FG guard pauses generation under a 30 fps base on every generator, XeSS included, and says so on screen while it lasts.
+
+| Shown vendor | Upscaler | Denoise | Latency | Generation |
+|---|---|---|---|---|
+| AMD | FSR (+ version) | FSR Ray Regeneration (probe), Neural Rendering, title denoisers | Anti-Lag 2 | FSR 2x, XeSS, MVFG, DittoSR |
+| NVIDIA | DLSS (+ version) | DLSS Ray Reconstruction, title denoisers | Reflex, Frame Warp | DLSS, XeSS, MVFG, DittoSR |
+| Other (Intel) | FSR | title denoisers | — | FSR 2x, XeSS, MVFG, DittoSR |
+
 ## 2. RTX 20/30: OptiScaler + MFG Unlocker (2x–6x)
 
 How it works: clancy gives DLSS frame generation's inputs (depth, motion vectors, camera) to NVIDIA Streamline. OptiScaler answers in DLSS-G's place and makes the frames with Intel's XeSS frame generation (XeFG), which runs on any DirectX 12 card. MFG Unlocker raises XeFG from 2x to multi-frame on non-Intel cards.

@@ -182,17 +182,21 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 static CHANGING: Mutex<()> = Mutex::new(());
 static NUMBER: AtomicU64 = AtomicU64::new(0);
 
-fn put(place: Place, panel: Panel) {
-    put_content(place, Content::Panel(panel));
+fn put(place: Place, panel: Panel) -> u64 {
+    put_content(place, Content::Panel(panel))
 }
 
-fn put_content(place: Place, panel: Content) {
+/// Puts `panel` at `place`; its number, for [`hide_top_if`]/[`top_showing`]
+/// where two owners share a place (the pipelines' progress and the FG
+/// guard's notice share the top: neither may hide the other's panel).
+fn put_content(place: Place, panel: Content) -> u64 {
     let slot = &SLOTS[place as usize];
     let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
     *slot.panel.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, panel));
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     slot.shown.store(true, Ordering::Release);
     SHOWN.store(true, Ordering::Release);
+    number
 }
 
 fn take_away(place: Place) {
@@ -235,14 +239,26 @@ pub(crate) fn hide_corner() {
 }
 
 /// Shows `panel` in the middle of the top from the next present on, in
-/// place of the one shown there.
-pub(crate) fn show_at_top(panel: Panel) {
-    put(Place::Top, panel);
+/// place of the one shown there. Its number: the top is shared (the
+/// pipelines' progress, the FG guard's notice, the NR toggle's), so an
+/// owner hides or re-asserts only its own panel, by number.
+pub fn show_at_top(panel: Panel) -> u64 {
+    put(Place::Top, panel)
 }
 
-/// Shows no panel at the top from the next present on.
-pub(crate) fn hide_top() {
-    take_away(Place::Top);
+/// Hides the top panel only where it is still the one `number` showed:
+/// another owner's panel there stays.
+pub fn hide_top_if(number: u64) {
+    if top_showing(number) {
+        take_away(Place::Top);
+    }
+}
+
+/// Whether the top panel showing is the one `number` showed.
+pub(crate) fn top_showing(number: u64) -> bool {
+    let slot = &SLOTS[Place::Top as usize];
+    slot.shown.load(Ordering::Acquire)
+        && slot.panel.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(n, _)| *n == number)
 }
 
 /// Whether a panel is to be drawn.

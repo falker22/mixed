@@ -89,6 +89,12 @@ impl App {
     /// installed: it can always be turned off.
     pub(super) fn optiscaler_cards(&mut self, ui: &mut egui::Ui, layer: &paths::Layer, st: &optiscaler::State) {
         use optiscaler::Part;
+        // Mixed: NVIDIA's tools only for the shown NVIDIA vendor,
+        // unless installed (it can always be turned off). Turning it
+        // on still follows the real card, below.
+        if self.vendor_shown() != "nvidia" && st.manifest.optiscaler.is_none() && st.manifest.unlocker.is_none() {
+            return;
+        }
         head(ui, self.t("grp_fg_tools"), true);
         let busy = self.task.is_some();
         let (on_word, off_word) = (self.t("on"), self.t("off"));
@@ -102,7 +108,7 @@ impl App {
         if installed && !play::has_streamline(Some(layer)) {
             state = format!("{state}. {}", self.t("os_no_streamline"));
         }
-        let note = format!("{}\n{state}", self.t(if self.has_nvidia { "os_note" } else { "os_note_other" }));
+        let note = format!("{}\n{state}", self.t(if self.vendor_shown() == "nvidia" { "os_note" } else { "os_note_other" }));
         let mut os_on = installed;
         let mut click: Option<(Part, bool)> = None;
         card(ui, self.t("os_title"), &note, (self.has_nvidia || installed) && !busy, |ui| {

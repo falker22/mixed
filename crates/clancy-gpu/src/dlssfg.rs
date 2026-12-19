@@ -180,7 +180,8 @@ impl Generator {
 static ASKED: AtomicU32 = AtomicU32::new(0);
 
 /// The generator last given to [`ask_generator`]: 1 DLSS, 2 FSR, 3 MVFG,
-/// 4 DittoSR, 0 the default.
+/// 4 DittoSR, 5 Intel XeSS (its own swap chain, `crate::xefg`), 0 the
+/// default.
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
 
 /// [`prepare`]'s findings by generator: the raw hardware/driver most frames
@@ -279,28 +280,65 @@ pub fn offered() -> Result<(Generator, u32), String> {
 /// generated: `count` within what [`offered`] says, 0 where it offers none.
 pub fn ask(count: u32) -> u32 {
     ASKED.store(count.min(MOST_GENERATED), Relaxed);
+    sync_xess();
     wanted().1
 }
 
-/// Asks for a generator (1 DLSS, 2 FSR, 3 MVFG, 4 DittoSR; `None`: the
-/// default, DLSS where it can generate, else FSR), from any thread at any
-/// time; taken at the title's next present.
-pub fn ask_generator(which: Option<u32>) {
-    ASKED_GENERATOR.store(which.filter(|n| (1..=4).contains(n)).unwrap_or(0), Relaxed);
+/// Mixed: the F10 rows' XeSS choice, handed to Intel's swap chain live
+/// where it presents. Another generator chosen: XeSS is asked off, and
+/// the layer's own generators present through its (now plain) swap
+/// chain. The default (0) leaves the launcher's choice as it stands.
+fn sync_xess() {
+    match ASKED_GENERATOR.load(Relaxed) {
+        5 => crate::xefg::ask_live(match asked() {
+            0 => 0,
+            count => count + 1,
+        }),
+        1..=4 => crate::xefg::ask_live(0),
+        _ => {}
+    }
 }
 
-/// For the settings menu's frame generator entry: where Intel XeSS frame generation is chosen
-/// (the launcher, before the game opens: its swap chain is made at the start), while it is not on.
+/// Asks for a generator (1 DLSS, 2 FSR, 3 MVFG, 4 DittoSR, 5 Intel
+/// XeSS; `None`: the default, DLSS where it can generate, else FSR),
+/// from any thread at any time; taken at the title's next present.
+pub fn ask_generator(which: Option<u32>) {
+    ASKED_GENERATOR.store(which.filter(|n| (1..=5).contains(n)).unwrap_or(0), Relaxed);
+    sync_xess();
+}
+
+/// For the settings menu's frame generator entry: XeSS chosen where
+/// its swap chain does not present in this run takes the next start
+/// (the launcher hands it over then); where it presents, it switches
+/// live and there is nothing to add.
 pub fn xess_hint() -> String {
-    if crate::xefg::presents() { String::new() } else { clancy_core::i18n::text("status.xess_choose").to_owned() }
+    if ASKED_GENERATOR.load(Relaxed) == 5 && !crate::xefg::presents() {
+        clancy_core::i18n::text("status.xess_next_boot").to_owned()
+    } else {
+        String::new()
+    }
 }
 
 /// For the settings menu: how frame generation stands against what was
 /// asked for, and which generator generates; empty while none is asked for.
 pub fn status() -> String {
-    // Intel's swap chain generates in this run (`crate::xefg`, chosen at the start): the F10 entries for frame
-    // generation wait until a run without it.
-    if crate::xefg::presents() {
+    // Intel XeSS chosen in the F10 rows (Mixed): live where its swap
+    // chain presents, the next start where it does not.
+    if ASKED_GENERATOR.load(Relaxed) == 5 {
+        if !crate::xefg::presents() {
+            return clancy_core::i18n::text("status.xess_next_boot").to_owned();
+        }
+        if let Some(base) = guard_paused() {
+            return clancy_core::i18n::format("overlay.fg_guard_paused", &[&format!("{base:.0}")]);
+        }
+        return match crate::xefg::status() {
+            Some((version, shown)) => clancy_core::i18n::format("status.xess_on", &[&version, &shown]),
+            None => clancy_core::i18n::text("status.xess_waiting").to_owned(),
+        };
+    }
+    // Intel's swap chain generates in this run (the launcher's choice,
+    // the F10 rows at their default): say so, as before.
+    if crate::xefg::presents() && crate::xefg::live_each() > 0 && ASKED_GENERATOR.load(Relaxed) == 0 {
         return match crate::xefg::status() {
             Some((version, shown)) => clancy_core::i18n::format("status.xess_on", &[&version, &shown]),
             None => clancy_core::i18n::text("status.xess_waiting").to_owned(),
@@ -334,8 +372,14 @@ pub fn status() -> String {
         }
     };
     if asked > most {
+        // Said with the generator's name where 3x and up are offered:
+        // FSR's and DittoSR's most is 2x, whatever the count row says.
         said.push(' ');
-        said.push_str(&clancy_core::i18n::format("status.fg_most", &[&(most + 1)]));
+        said.push_str(&clancy_core::i18n::format("status.fg_most", &[&generator.name(), &(most + 1)]));
+    }
+    if let Some(base) = guard_paused() {
+        said.push(' ');
+        said.push_str(&clancy_core::i18n::format("overlay.fg_guard_paused", &[&format!("{base:.0}")]));
     }
     if generator == Generator::Dlss
         && let Some(note) = crate::mfg::status_note()
@@ -362,6 +406,10 @@ fn asked() -> u32 {
 
 /// The generator asked for, and the count asked for within what it offers.
 fn wanted() -> (Generator, u32) {
+    if ASKED_GENERATOR.load(Relaxed) == 5 {
+        // Intel XeSS generates on its own swap chain (`sync_xess`).
+        return (chosen(), 0);
+    }
     let generator = chosen();
     match offered_by(generator) {
         Ok(most) if can(generator) => (generator, asked().min(most)),
@@ -2209,6 +2257,7 @@ fn switch(
             p.land();
         }
         forget_inputs();
+        guard_clear();
         GENERATED_EACH.store(0, Relaxed);
         RUNNING.store(0, Relaxed);
         tracing::info!("frame generation: off; the title's frames are presented as they are");
@@ -2264,8 +2313,10 @@ pub(crate) fn present(
     format: DXGI_FORMAT,
     plain: bool,
 ) -> bool {
-    if crate::xefg::presents() {
-        // Intel's swap chain generates (`crate::xefg`): one generator at a time.
+    if crate::xefg::presents() && crate::xefg::live_each() > 0 {
+        // Intel's swap chain generates (`crate::xefg`): one generator at
+        // a time. Asked off live (another generator chosen in F10), it
+        // presents plainly and the layer's own generators go through it.
         return false;
     }
     let target = wanted();
@@ -2312,19 +2363,26 @@ pub(crate) fn present(
     }
     if fg_guard() {
         let paused = guard_step(p.guard_paused, p.interval);
-        if paused != p.guard_paused {
+        let changed = paused != p.guard_paused;
+        let base_fps = 1.0 / p.interval.as_secs_f64();
+        if changed {
             p.guard_paused = paused;
-            let base_fps = 1.0 / p.interval.as_secs_f64();
             tracing::info!(
                 base_fps,
                 paused,
                 "frame generation: guard {} generation (CLANCY_FG_GUARD=0 disables)",
                 if paused { "paused" } else { "resumed" }
             );
-            guard_notice(paused, base_fps);
         }
+        guard_state(p.guard_paused, base_fps);
         if p.guard_paused {
+            // Every present, not only the transition: a pause that began
+            // during loading is still said in the game, and the notice
+            // comes back over the pipelines' progress panel.
+            guard_notice(true, base_fps);
             return aside(p, &GUARD_PAUSED);
+        } else if changed {
+            guard_notice(false, base_fps);
         }
     }
     let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
@@ -2662,7 +2720,7 @@ fn pace_from_made() -> bool {
 /// mostly add ghosting and latency, and resumes above 40 (concept from
 /// PengVIn 0.3.0, lobomfz/PengVIn, GPL-3.0-or-later, commit 9293224;
 /// reimplemented here).
-fn fg_guard() -> bool {
+pub(crate) fn fg_guard() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("CLANCY_FG_GUARD").map_or(true, |v| v.trim() != "0"))
 }
@@ -2674,38 +2732,73 @@ fn ignore_spurious_reset() -> bool {
     *ON.get_or_init(|| std::env::var("CLANCY_FG_IGNORE_SPURIOUS_RESET").is_ok_and(|v| v.trim() == "1"))
 }
 
+/// The guard's state for the menus: the base rate (tenths of a frame a
+/// second, plus one) while generation is guard-paused, 0 while it runs.
+/// Set by both presenting paths ([`present`] and XeSS's, `crate::xefg`).
+static GUARD_PAUSED_AT: AtomicU32 = AtomicU32::new(0);
+
+/// The top panel's number while the guard's notice shows there.
+static GUARD_NOTICE: AtomicU64 = AtomicU64::new(0);
+
+/// The base rate the FG guard is paused at, where it is paused.
+pub fn guard_paused() -> Option<f64> {
+    match GUARD_PAUSED_AT.load(Relaxed) {
+        0 => None,
+        at => Some(f64::from(at - 1) / 10.0),
+    }
+}
+
+/// Records the guard's state ([`guard_paused`]).
+pub(crate) fn guard_state(paused: bool, base_fps: f64) {
+    GUARD_PAUSED_AT.store(if paused { (base_fps * 10.0).round() as u32 + 1 } else { 0 }, Relaxed);
+}
+
+/// Generation asked off (or another generator taking over): the guard's
+/// paused notice and state go away with it.
+pub(crate) fn guard_clear() {
+    guard_state(false, 0.0);
+    crate::overlay::hide_top_if(GUARD_NOTICE.load(Relaxed));
+}
+
 /// The guard's on-screen notice (`CLANCY_FG_GUARD_NOTICE`, on unless
-/// `0`): a panel at the top of the frame for a few seconds on each
-/// pause and resume, with the title's base rate, so a paused generator
-/// is never mistaken for one that failed to turn on (Fernando's
-/// build-22 session: guard-paused at a 21 fps base, nothing on screen
-/// said so). The log line stands either way.
-fn guard_notice(paused: bool, base_fps: f64) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+/// `0`): a panel at the top of the frame with the title's base rate, so a
+/// paused generator is never mistaken for one that failed to turn on
+/// (Fernando's build-22 session: guard-paused at a 21 fps base, nothing
+/// on screen said so; build 23: the pause began during loading, the
+/// four-second notice came and went under the pipelines' progress, and
+/// in the game nothing said generation was still paused). So the paused
+/// notice *stays* while the guard is paused and is re-asserted whenever
+/// another owner of the top panel (the pipelines' progress) replaced
+/// it; only the resumed notice goes away by itself, after a few
+/// seconds. The log line stands either way.
+pub(crate) fn guard_notice(paused: bool, base_fps: f64) {
+    static ON: OnceLock<bool> = OnceLock::new();
     if !*ON.get_or_init(|| std::env::var("CLANCY_FG_GUARD_NOTICE").map_or(true, |v| v.trim() != "0")) {
         return;
     }
     use crate::overlay::{Band, Panel, Row, Span, Tone};
-    static NOTICE: AtomicU64 = AtomicU64::new(0);
-    let mine = NOTICE.fetch_add(1, Relaxed) + 1;
+    if paused && crate::overlay::top_showing(GUARD_NOTICE.load(Relaxed)) {
+        return;
+    }
     let key = if paused { "overlay.fg_guard_paused" } else { "overlay.fg_guard_resumed" };
     let text = clancy_core::i18n::format(key, &[&format!("{base_fps:.0}")]);
     let columns = (clancy_core::i18n::display_width(&text) as u16).clamp(24, 72);
-    crate::overlay::show_at_top(Panel {
+    let mine = crate::overlay::show_at_top(Panel {
         columns,
         rows: vec![Row { band: Band::Plain, spans: vec![Span { column: 0, text, tone: Tone::Text }] }],
     });
-    // Taken away after a few seconds, unless a newer notice (or the
-    // pipelines' progress, which shares the top place) replaced it.
-    let _ = std::thread::Builder::new().name("fg-guard-notice".into()).spawn(move || {
-        std::thread::sleep(Duration::from_secs(4));
-        if NOTICE.load(Relaxed) == mine {
-            crate::overlay::hide_top();
-        }
-    });
+    GUARD_NOTICE.store(mine, Relaxed);
+    if !paused {
+        // Taken away after a few seconds, unless a newer notice (or the
+        // pipelines' progress, which shares the top place) replaced it.
+        let _ = std::thread::Builder::new().name("fg-guard-notice".into()).spawn(move || {
+            std::thread::sleep(Duration::from_secs(4));
+            crate::overlay::hide_top_if(mine);
+        });
+    }
 }
 
-fn guard_step(paused: bool, interval: Duration) -> bool {
+pub(crate) fn guard_step(paused: bool, interval: Duration) -> bool {
     if paused {
         interval > Duration::from_micros(25_000)
     } else {

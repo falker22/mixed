@@ -135,6 +135,77 @@ fn first_card() -> Option<(u32, u32)> {
     None
 }
 
+/// Mixed: whose card the interfaces (the launcher's pages, the F10 menu)
+/// show the technologies of. This filters presentation only, never
+/// capability: a DLSS request on an AMD card still falls back to FSR, and
+/// Reflex on an AMD card is still refused by the driver, whatever is
+/// chosen here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuVendor {
+    Amd,
+    Nvidia,
+    /// Intel or another maker: the neutral set (XeSS, MVFG, DittoSR).
+    Other,
+}
+
+impl GpuVendor {
+    /// The name as the launcher passes it (`CLANCY_GPU_VENDOR`).
+    pub fn name(self) -> &'static str {
+        match self {
+            GpuVendor::Amd => "amd",
+            GpuVendor::Nvidia => "nvidia",
+            GpuVendor::Other => "other",
+        }
+    }
+
+    /// The vendor a PCI vendor id names.
+    pub fn of_pci(vendor_id: u32) -> GpuVendor {
+        match vendor_id {
+            0x1002 => GpuVendor::Amd,
+            0x10de => GpuVendor::Nvidia,
+            _ => GpuVendor::Other,
+        }
+    }
+
+    /// The vendor `CLANCY_GPU_VENDOR`'s value names, if it names one:
+    /// `amd` or `nvidia` (any case); `auto`, empty or anything else names
+    /// none, so detection decides.
+    pub fn parse(value: &str) -> Option<GpuVendor> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "amd" => Some(GpuVendor::Amd),
+            "nvidia" => Some(GpuVendor::Nvidia),
+            _ => None,
+        }
+    }
+}
+
+/// The vendor chosen for the interfaces: the launcher's manual choice
+/// (`CLANCY_GPU_VENDOR=amd|nvidia`, handed over at Play) where there is
+/// one, else the card DXGI lists first ([`first_card_vendor`]), else
+/// [`GpuVendor::Other`]. Read once; a choice made in the launcher takes
+/// effect at the next Play.
+pub fn chosen_vendor() -> GpuVendor {
+    static CHOSEN: std::sync::OnceLock<GpuVendor> = std::sync::OnceLock::new();
+    *CHOSEN.get_or_init(|| resolve_vendor(std::env::var("CLANCY_GPU_VENDOR").ok().as_deref(), first_card_vendor()))
+}
+
+/// The vendor actually in the PC, by DXGI alone ([`first_card_vendor`]),
+/// whatever was chosen: what a status line names when a chosen vendor's
+/// option cannot run here. `None` where DXGI lists no card.
+pub fn detected_vendor() -> Option<GpuVendor> {
+    static DETECTED: std::sync::OnceLock<Option<GpuVendor>> = std::sync::OnceLock::new();
+    *DETECTED.get_or_init(|| first_card_vendor().map(GpuVendor::of_pci))
+}
+
+/// [`chosen_vendor`]'s rule, apart from where its inputs come from: a
+/// manual choice wins, else the detected card, else the neutral set.
+fn resolve_vendor(chosen: Option<&str>, detected_pci: Option<u32>) -> GpuVendor {
+    chosen
+        .and_then(GpuVendor::parse)
+        .or_else(|| detected_pci.map(GpuVendor::of_pci))
+        .unwrap_or(GpuVendor::Other)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +273,20 @@ mod tests {
         assert!(!driver_too_old(Some(AmdGen::Rdna4), true));
         assert!(!driver_too_old(Some(AmdGen::Rdna2), false));
         assert!(!driver_too_old(None, false));
+    }
+
+    #[test]
+    fn the_chosen_vendor_wins_over_detection_and_auto_detects() {
+        // Manual choice (the launcher's) wins, whatever the card is.
+        assert_eq!(resolve_vendor(Some("nvidia"), Some(0x1002)), GpuVendor::Nvidia);
+        assert_eq!(resolve_vendor(Some(" AMD "), Some(0x10de)), GpuVendor::Amd);
+        // Automatic, unset or unrecognised: the detected card decides.
+        assert_eq!(resolve_vendor(Some("auto"), Some(0x1002)), GpuVendor::Amd);
+        assert_eq!(resolve_vendor(None, Some(0x10de)), GpuVendor::Nvidia);
+        assert_eq!(resolve_vendor(Some("intel"), Some(0x8086)), GpuVendor::Other);
+        // Nothing chosen and nothing detected: the neutral set.
+        assert_eq!(resolve_vendor(None, None), GpuVendor::Other);
+        assert_eq!(GpuVendor::parse(""), None);
     }
 
     #[test]

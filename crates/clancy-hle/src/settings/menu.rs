@@ -30,6 +30,11 @@ pub const FIRST_PERSON: u32 = 0x200;
 pub const RESET: u32 = 0x400;
 /// Every option of the tab back to its default, asked first (Y on a pad, F).
 pub const RESET_ALL: u32 = 0x800;
+/// Mixed: Simple/Advanced in the new look (F6).
+pub const LEVEL: u32 = 0x1000;
+/// Mixed: Neural Rendering on/off live (Home; Shift+Home its scale).
+/// F10 opens the menu, Home never does: the two cannot collide.
+pub const NR_TOGGLE: u32 = 0x2000;
 
 /// Whether the last press came from a pad (the new look shows its buttons).
 pub fn from_pad(pad: bool) {
@@ -264,8 +269,10 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
         TAB_UNTESTED => Page::Untested,
         _ => return Vec::new(),
     };
+    // Mixed: the shown vendor's rows only, as in the new look.
+    let shown = super::vendor_shown();
     let mut list: Vec<usize> = (0..s.opts.len())
-        .filter(|&i| s.opts[i].def.page == target)
+        .filter(|&i| s.opts[i].def.page == target && super::opt_visible(s.opts[i].def.key, shown))
         .collect();
     // The first page ends with the menu's style (the way to the new look) and
     // the export and import of the settings.
@@ -520,7 +527,23 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
         return block;
     }
-    let mut act = pressed;
+    // Mixed: Home toggles NR live, menu open or not (Shift+Home cycles
+    // its scale), with the state said on screen. It never opens the
+    // menu; F10 does. A Home bound in controls.ini still reaches the
+    // title while the menu is closed, as every key does.
+    if pressed & NR_TOGGLE != 0 {
+        let shift = raw_vks.iter().any(|vk| matches!(vk, 0x10 | 0xA0 | 0xA1));
+        super::nr_home(s, shift);
+        if s.menu.open {
+            show(s);
+        }
+    }
+    let mut act = pressed & !NR_TOGGLE;
+    // Mixed: the new look's search typing (Ctrl+F or /): while it is
+    // open the letters type instead of acting.
+    if !classic(s) {
+        super::look::search_keys(s, raw_vks, &mut act);
+    }
     match s.menu.repeat {
         _ if pressed & DIRECTIONS != 0 => {
             let d = pressed & DIRECTIONS;
@@ -600,11 +623,16 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     if let Some(e) = s.menu.edit.filter(|_| !special(o)) {
-        let n = s.opts[o].def.choices.len() + 1;
+        // The shown vendor's values only (the default first).
+        let shown = super::vendor_shown();
+        let picks: Vec<usize> = std::iter::once(0)
+            .chain(s.opts[o].def.choices.iter().enumerate().filter(|(_, c)| super::choice_visible(s.opts[o].def.key, c.text, shown)).map(|(i, _)| i + 1))
+            .collect();
+        let at = picks.iter().position(|&p| p == e).unwrap_or(0);
         if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some((e + n - 1) % n);
+            s.menu.edit = Some(picks[(at + picks.len() - 1) % picks.len()]);
         } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some((e + 1) % n);
+            s.menu.edit = Some(picks[(at + 1) % picks.len()]);
         } else if act & CONFIRM != 0 {
             s.menu.edit = None;
             change(s, o, pick(e));

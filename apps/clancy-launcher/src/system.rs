@@ -415,6 +415,24 @@ pub fn hardware(layer: Option<&Layer>) -> Hardware {
 }
 
 /// The maker a card's name says: NVIDIA, AMD or Intel; `None` for another.
+/// The vendor key (`amd`, `nvidia`, `intel`) of a card name, for the
+/// Mixed vendor choice: which technologies the launcher and the F10
+/// menu show. Presentation only; downloads follow the real card.
+pub fn vendor_key(name: &str) -> Option<&'static str> {
+    match maker(name) {
+        Some("AMD") => Some("amd"),
+        Some("NVIDIA") => Some("nvidia"),
+        Some(_) => Some("intel"),
+        None => None,
+    }
+}
+
+/// The detected card's vendor key, from the adapter list's largest
+/// memory (the card the game runs on, as `hardware` picks it).
+pub fn detected_vendor() -> Option<&'static str> {
+    adapters().iter().max_by_key(|a| a.2).and_then(|(name, _, _)| vendor_key(name))
+}
+
 fn maker(name: &str) -> Option<&'static str> {
     let n = name.to_ascii_uppercase();
     if n.contains("NVIDIA") || n.contains("GEFORCE") || n.contains("QUADRO") {

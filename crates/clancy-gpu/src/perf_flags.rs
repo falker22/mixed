@@ -254,8 +254,21 @@ pub(crate) fn opt_skip_untouched_lists() -> bool {
 pub(crate) fn join_submits() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = skip_untouched_asked(std::env::var_os("CLANCY_JOIN_SUBMITS").as_deref());
+        let on = skip_untouched_asked(std::env::var_os("CLANCY_JOIN_SUBMITS").as_deref()) || guided_submits();
         tracing::info!(on, "perf: join graphics submissions sent while the card is behind (CLANCY_JOIN_SUBMITS)");
+        on
+    })
+}
+
+/// Guided submissions (`CLANCY_GUIDED_SUBMITS=1`, Mixed's own): the join
+/// above led by the card's measured pace ([`crate::guided`]) instead of its
+/// fixed numbers. Turns the join on by itself.
+#[inline]
+pub(crate) fn guided_submits() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = skip_untouched_asked(std::env::var_os("CLANCY_GUIDED_SUBMITS").as_deref());
+        tracing::info!(on, "perf: graphics submissions held by the card's measured pace (CLANCY_GUIDED_SUBMITS)");
         on
     })
 }

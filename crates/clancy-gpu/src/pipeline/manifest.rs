@@ -92,7 +92,7 @@ fn cross_build() -> bool {
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging and this switch itself.
-const RUNTIME_ONLY: [&str; 123] = [
+const RUNTIME_ONLY: [&str; 128] = [
     "CLANCY_GEOMETRY_WHOLE",
     // Where the ray-tracing counters lie (`crate::rt`): the buffer's memory,
     // not how a pipeline is made.
@@ -109,6 +109,12 @@ const RUNTIME_ONLY: [&str; 123] = [
     "CLANCY_DEFER_BOOST",
     "CLANCY_SIZED_WORKERS",
     "CLANCY_JOIN_SUBMITS",
+    "CLANCY_GUIDED_SUBMITS",
+    "CLANCY_RADAR_FILE",
+    "CLANCY_SITUATION_QUALITY",
+    "CLANCY_PATH_PREFETCH",
+    "CLANCY_REGION_WAITS",
+    "CLANCY_TAKEN_GUARD",
     "CLANCY_JSAV_FIND",
     "CLANCY_RAYREGEN",
     "CLANCY_COPY_ENHANCED_BARRIER",
@@ -868,6 +874,13 @@ fn module(name: &str) -> Vec<u8> {
 /// Whether the variable `key` may change what a pipeline is described as.
 pub(super) fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
+    // Mixed: the `MIXED_X` spelling is the same switch as `CLANCY_X`
+    // (mirrored at the start), so it is judged by the same lists: a
+    // runtime-only knob must not remake shaders in either spelling.
+    let key = match key.strip_prefix("MIXED_") {
+        Some(rest) => format!("CLANCY_{rest}"),
+        None => key,
+    };
     (key.starts_with("CLANCY_") || key.starts_with("VKD3D_"))
         && !RUNTIME_ONLY.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())

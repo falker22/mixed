@@ -493,6 +493,11 @@ fn translate_unguarded(container: &[u8], quad_masked: bool) -> Result<Translated
 /// [`Translated`] of `host` and the console programs of its container.
 fn native_half(host: clancy_shader::emit::HostShader, programs: Vec<clancy_shader::NativeProgram>) -> Translated {
     use clancy_shader::HwStage;
+    // The sun shadows' mask, caster and resolve programs, recognised
+    // by their console code (`crate::sunshadow`); said once each.
+    for program in &programs {
+        crate::sunshadow::note_program(&program.code);
+    }
     let stores = programs.is_empty() || programs.iter().any(stores);
     let stores_by_address = programs.is_empty() || programs.iter().any(stores_by_address);
     let stores_images = programs.is_empty() || programs.iter().any(stores_images);

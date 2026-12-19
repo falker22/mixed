@@ -64,6 +64,7 @@ pub mod inputnames;
 mod registry;
 pub mod playtime;
 pub mod population;
+pub mod prefetch;
 pub mod rain;
 pub mod rainrange;
 pub mod namehash;
@@ -72,6 +73,7 @@ pub mod mapmouse;
 pub mod settings;
 pub mod weather;
 pub mod spatial_fallback;
+pub mod sun_shadows;
 pub mod vehicle;
 pub mod actionnames;
 

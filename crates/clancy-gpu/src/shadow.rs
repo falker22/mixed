@@ -2028,9 +2028,13 @@ impl Shadow {
     }
 
     /// Whether the copy is a window of memory in no known buffer.
-    #[cfg(feature = "diagnostics")]
     pub(crate) fn window(&self) -> bool {
         self.window
+    }
+
+    /// The title range the copy is of: (start, len).
+    pub(crate) fn extent(&self) -> (u64, u64) {
+        (self.start, self.len)
     }
 
     /// Offset of a title address from the buffer's start.
@@ -3345,6 +3349,17 @@ impl Shadow {
     fn copy(&self, from: usize, to: usize) -> usize {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (from.max(start), to.min(end));
+        // Mixed, taken-buffer guard (`crate::regions::taken_guard`, off by
+        // default): a refresh whose range meets a buffer the GPU owns
+        // copies around it, so title memory's stale bytes there never
+        // overwrite the copy (build 25, frame 6322: an arena-sized view
+        // over a buffer taken in frame 6321). The taken bytes stand.
+        if from < to && crate::regions::taken_guard() && crate::regions::touches_taken(from, to - from) {
+            let parts = crate::regions::outside_taken(from, to);
+            let kept: usize = parts.iter().map(|r| r.1 - r.0).sum();
+            crate::regions::guard_skipped(from, to, (to - from) - kept);
+            return parts.iter().map(|&(a, b)| self.copy(a, b)).sum();
+        }
         #[cfg(feature = "diagnostics")]
         if from < to {
             crate::regions::read(from, to);
@@ -3833,8 +3848,36 @@ pub(crate) enum Registered {
 /// creation of a buffer object of `crate::bufobj` this registration is the
 /// object's, and other title buffers still registered over its bytes are
 /// let go the same way.
+/// Mixed diagnostics for the regions ERRORs after an upscaler switch
+/// (build 25 log: a window mirrored over buffers taken the frame
+/// before, at both frame resets). The mechanism is proven; why no
+/// entry contains the extent is not: (A) a take removed the parent
+/// entry, (B) the parent was never registered, (C) it was released
+/// at the reset. These three cold-path logs tell them apart on the
+/// next session; capped like `crate::regions` (first 16, then each
+/// doubling) so a hot path cannot flood the log.
+fn extent_probe_say() -> Option<u64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    let n = SAID.fetch_add(1, Ordering::Relaxed) + 1;
+    (n <= 16 || n.is_power_of_two()).then_some(n)
+}
+
 pub(crate) fn register(resource: usize, start: u64, len: u64) {
     let class = crate::wcheap::registering(start as usize, len as usize);
+    if !matches!(class, Registered::Taken(_)) && crate::regions::touches_taken(start as usize, len as usize) {
+        if let Some(nth) = extent_probe_say() {
+            tracing::warn!(
+                nth,
+                frame = crate::frame::current(),
+                start = format_args!("{start:#x}"),
+                len,
+                taken = ?crate::regions::taken_meeting(start as usize, len as usize)
+                    .iter().map(|a| format!("{a:#x}")).collect::<Vec<_>>(),
+                "extent probe: a buffer registered over taken memory (not itself taken)"
+            );
+        }
+    }
     insert(resource, start, len, class);
 }
 
@@ -3889,6 +3932,26 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
             for key in over {
                 let gone = map.remove(&key);
                 if let Some(entry) = &gone {
+                    // Extent probe (see `register`): a take/upload
+                    // removing an entry that contained it is
+                    // hypothesis (A)'s signature.
+                    if key.0 <= start && entry.end >= end {
+                        if let Some(nth) = extent_probe_say() {
+                            tracing::warn!(
+                                nth,
+                                frame = crate::frame::current(),
+                                removed_start = format_args!("{:#x}", key.0),
+                                removed_end = format_args!("{:#x}", entry.end),
+                                removed_taken = entry.taken,
+                                removed_object = entry.object.is_some(),
+                                removed_shadow = entry.shadow.is_some(),
+                                new_start = format_args!("{start:#x}"),
+                                new_end = format_args!("{end:#x}"),
+                                uploaded,
+                                "extent probe: a take removed the entry containing it"
+                            );
+                        }
+                    }
                     crate::descriptor::stage::changed(key.0, entry.end);
                 }
                 let gone = gone.and_then(|e| e.shadow);
@@ -4369,6 +4432,18 @@ fn unregister_from<'a, S: 'a>(
 /// The title released it; lists that still hold its copy keep it alive, and
 /// any copy still stored in the table is retired outside `BUFFERS.write()`.
 pub(crate) fn unregister(resource: usize, start: u64) {
+    // Extent probe (see `register`): a release meeting taken memory
+    // is hypothesis (C)'s signature at a frame reset.
+    if crate::regions::touches_taken(start as usize, 1) {
+        if let Some(nth) = extent_probe_say() {
+            tracing::warn!(
+                nth,
+                frame = crate::frame::current(),
+                start = format_args!("{start:#x}"),
+                "extent probe: a buffer starting in taken memory released"
+            );
+        }
+    }
     unregister_from(
         buffers_mut,
         resource,

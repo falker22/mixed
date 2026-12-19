@@ -46,7 +46,7 @@ pub(crate) fn note(words: &[u32]) {
     if now.saturating_sub(said) >= 30_000 && SAID_MS.compare_exchange(said, now, Relaxed, Relaxed).is_ok() {
         tracing::info!(seen, parsed = PARSED.load(Relaxed), words = words.len(), "whereabouts: reads");
     }
-    let Some(p) = position_of(words) else {
+    let Some((p, rows)) = view_of(words) else {
         // Not a camera view this time: look again at the next run of the program, soon.
         TAKEN_MS.store(now.saturating_sub(EVERY.as_millis() as u64 - 50).max(1), Relaxed);
         return;
@@ -54,6 +54,7 @@ pub(crate) fn note(words: &[u32]) {
     TAKEN_MS.store(now, Relaxed);
     PARSED.fetch_add(1, Relaxed);
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((p, Instant::now()));
+    crate::motion::note(p, rows);
     let logged = LOGGED_MS.load(Relaxed);
     if (logged == 0 || now.saturating_sub(logged) >= LOG_EVERY.as_millis() as u64)
         && LOGGED_MS.compare_exchange(logged, now, Relaxed, Relaxed).is_ok()
@@ -65,7 +66,14 @@ pub(crate) fn note(words: &[u32]) {
 /// The camera's world position in the view constants: a rotation (words 0..16)
 /// whose inverse (words 32..48) is its transpose, then the position (48..51).
 /// Anything else (another view, a frame without one) is no position.
+#[cfg(test)]
 fn position_of(words: &[u32]) -> Option<[f32; 3]> {
+    view_of(words).map(|(p, _)| p)
+}
+
+/// [`position_of`]'s position with the view's three rotation rows (the
+/// camera's axes in the world, in an order [`crate::motion`] learns).
+fn view_of(words: &[u32]) -> Option<([f32; 3], [[f32; 3]; 3])> {
     if words.len() < 51 {
         return None;
     }
@@ -79,7 +87,8 @@ fn position_of(words: &[u32]) -> Option<[f32; 3]> {
     let no_translation = rotation[3] == [0.0, 0.0, 0.0, 1.0] && inverse[3] == [0.0, 0.0, 0.0, 1.0];
     let transposed = (0..3).all(|i| (0..3).all(|j| (rotation[i][j] - inverse[j][i]).abs() < 1e-4));
     let position = [w(48), w(49), w(50)];
-    (rotation_rows && no_translation && transposed && position.iter().all(|p| p.is_finite())).then_some(position)
+    let rows = std::array::from_fn(|r| [rotation[r][0], rotation[r][1], rotation[r][2]]);
+    (rotation_rows && no_translation && transposed && position.iter().all(|p| p.is_finite())).then_some((position, rows))
 }
 
 /// The last position and how many seconds ago it was taken, if in the last five minutes.

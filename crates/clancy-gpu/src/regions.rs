@@ -896,6 +896,96 @@ pub(crate) fn touches_taken(at: usize, len: usize) -> bool {
     OWNED.touches_taken(at, len)
 }
 
+/// Mixed: the taken-buffer guard (`MIXED_TAKEN_GUARD=1`, off by default,
+/// the launcher's `mx_taken_guard`).
+///
+/// Build 25's log, frame 6322: a buffer view whose whole extent
+/// (`descriptor/host.rs` `buffer_copy_watched`, the ask at host.rs:2651)
+/// is 1,900,544 bytes of title memory, and inside it, taken the frame
+/// before (6321), a small write-combined buffer the GPU owns
+/// (`0xd73c2af80+0x2d60`). The view's extent is not a buffer object, so
+/// the ask falls to a loose window over it; the window's refresh then
+/// read title memory across the taken buffer (`shadow.rs` `Shadow::copy`)
+/// — bytes the GPU no longer keeps there — and wrote them over the
+/// window copy, and both reads were said as errors
+/// ([`ask_reaches_taken`], [`stale_read`]) every frame the extent was
+/// asked for. The cause is the nesting, not either reader: an arena-sized
+/// view over memory a taken buffer was carved from.
+///
+/// With the guard on, a host copy's refresh copies around taken buffers
+/// ([`outside_taken`]): the taken bytes in the window copy are left as
+/// they stand instead of being overwritten by stale title bytes, and the
+/// ask that reaches a taken buffer is counted and said once as a warning
+/// rather than as an error each doubling. Declared, not hidden: the
+/// window's bytes over a taken buffer still are not what the GPU holds
+/// there (that would need the taken buffer's copy aliased into the
+/// window, a bigger piece); what the guard stops is the stale overwrite
+/// and the error flood. Off, everything is as before, errors included —
+/// the A/B that proves it on the player's PC (test roteiro item 36:
+/// same spot, before any upscaler switch — an upscaler level change
+/// raises stale reads of its own and would confound the comparison).
+pub(crate) fn taken_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("CLANCY_TAKEN_GUARD").is_ok_and(|v| v == "1");
+        if on {
+            tracing::info!("taken-buffer guard on (MIXED_TAKEN_GUARD): host copies refresh around buffers the GPU owns");
+        }
+        on
+    })
+}
+
+/// The parts of `[from, to)` outside taken buffers, in order: what a
+/// guarded refresh may still read from title memory. The whole range
+/// where no taken buffer meets it.
+pub(crate) fn outside_taken(from: usize, to: usize) -> Vec<(usize, usize)> {
+    if from >= to {
+        return Vec::new();
+    }
+    let owned = OWNED.read();
+    let mut taken: Vec<(usize, usize)> = meeting(&owned.map, from, to)
+        .filter(|r| r.2 == Owner::Taken)
+        .map(|r| (r.0.max(from), r.1.min(to)))
+        .collect();
+    drop(owned);
+    taken.sort_unstable();
+    let mut out = Vec::new();
+    let mut at = from;
+    for (start, end) in taken {
+        if start > at {
+            out.push((at, start));
+        }
+        at = at.max(end);
+    }
+    if at < to {
+        out.push((at, to));
+    }
+    out
+}
+
+/// Bytes a guarded refresh left alone over taken buffers, since the
+/// start: refreshes, bytes.
+pub(crate) static GUARD_SKIPPED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// A guarded refresh of `[from, to)` skipped `skipped` taken bytes: counted,
+/// and said once (the first) with the buffers met, so the guard's work is
+/// in the log without flooding it.
+#[cold]
+pub(crate) fn guard_skipped(from: usize, to: usize, skipped: usize) {
+    let nth = GUARD_SKIPPED[0].fetch_add(1, Relaxed) + 1;
+    GUARD_SKIPPED[1].fetch_add(skipped as u64, Relaxed);
+    if nth == 1 {
+        tracing::warn!(
+            at = format_args!("{from:#x}"),
+            len = to - from,
+            skipped,
+            frame = crate::frame::current(),
+            buffers = %taken_met(from, to - from),
+            "taken-buffer guard: a host copy refresh left the taken bytes standing instead of              overwriting them with title memory's stale bytes (said once; counted after)"
+        );
+    }
+}
+
 /// Holds off ownership changes during a diagnostic preview of CPU bytes.
 #[cfg(any(feature = "diagnostics", test))]
 pub(crate) fn guard_cpu_read(at: usize, len: usize) -> Option<impl Drop> {
@@ -1659,6 +1749,23 @@ pub(crate) static WINDOW_READS_TAKEN: AtomicU64 = AtomicU64::new(0);
 #[cold]
 pub(crate) fn ask_reaches_taken(at: usize, len: usize, start: usize, bytes: usize, asker: &'static std::panic::Location<'static>) {
     let nth = WINDOW_READS_TAKEN.fetch_add(1, Relaxed) + 1;
+    if taken_guard() {
+        // Guarded: the refresh no longer reads or overwrites the taken
+        // bytes, so this is the declared remainder (the window's bytes
+        // there are not the GPU's), said once — not an error a frame.
+        if nth == 1 {
+            tracing::warn!(
+                at = format_args!("{at:#x}"),
+                len,
+                window = format_args!("{start:#x}+{bytes:#x}"),
+                asker = %asker,
+                frame = crate::frame::current(),
+                buffers = %taken_met(at, len),
+                "taken-buffer guard: an ask through a window reaches a buffer the GPU owns; its                  refresh copies around it, and the window's bytes there still are not what the                  GPU holds (said once; counted after)"
+            );
+        }
+        return;
+    }
     if nth <= SAID_EACH || nth.is_power_of_two() {
         tracing::error!(
             at = format_args!("{at:#x}"),
@@ -1909,6 +2016,24 @@ pub(crate) fn log(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outside_taken_cuts_the_taken_buffer_out_of_the_range() {
+        // Build 25's shape: an arena-sized ask, a small taken buffer
+        // inside it, taken the frame before.
+        let (at, len) = (0xD73B_AAF80usize, 1_900_544usize);
+        let (taken, taken_len) = (0xD73C_2AF80usize, 0x2D60usize);
+        assert!(take(taken, taken_len));
+        assert_eq!(
+            outside_taken(at, at + len),
+            vec![(at, taken), (taken + taken_len, at + len)]
+        );
+        assert_eq!(outside_taken(at, taken), vec![(at, taken)], "clear of it: whole");
+        assert!(outside_taken(taken, taken + taken_len).is_empty(), "inside it: nothing");
+        assert!(outside_taken(at, at).is_empty());
+        untake(taken);
+        assert_eq!(outside_taken(at, at + len), vec![(at, at + len)]);
+    }
 
     #[test]
     fn range_set_inline_and_overflow_contains_and_meets() {

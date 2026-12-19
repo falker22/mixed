@@ -16,13 +16,13 @@
 //! them, declared as such in the window. Nothing here promises a frame
 //! rate: memory only.
 //!
-//! The launcher knows the card's total memory ([`crate::system`]'s
-//! `vram_gb`, the adapter's dedicated memory), not its DXGI budget —
-//! that is only readable inside the running game. So the budget the
-//! verdict compares against is estimated from the total at the share
-//! the reference log showed (13.3 of 16 GB ≈ 0.83), and the window
-//! says so. A card whose desktop and other programs hold more will
-//! have less; the range's headroom is what covers that.
+//! The budget the verdict compares against is Windows' current limit
+//! where it can be read ([`crate::system::vram_budget_gb`],
+//! `QueryVideoMemoryInfo` — the limit Windows enforces now, not the
+//! card's total: Fernando's card is 16 GB and its current budget is
+//! not). Only where DXGI does not answer is the budget estimated from
+//! the total at the share the reference log showed (13.3 of 16 GB ≈
+//! 0.83), and the window says which of the two it used.
 
 /// The share of a card's total memory taken as its usable budget: the
 /// reference log's 13.3 GB budget on a 16 GB card.
@@ -124,6 +124,9 @@ pub struct Inputs {
     /// Neural Rendering on, and its scale as a share (0.5/0.75/1).
     pub nr: bool,
     pub nr_scale: f64,
+    /// Mixed: the sun shadow maps' size: 0 native (the title's own),
+    /// 4096 Mixed, 8192 Ultra.
+    pub sun_shadows: u32,
 }
 
 impl Default for Inputs {
@@ -147,6 +150,7 @@ impl Default for Inputs {
             frame_generation: 1,
             nr: false,
             nr_scale: 0.75,
+            sun_shadows: 0,
         }
     }
 }
@@ -207,7 +211,9 @@ pub fn verdict(estimate: Estimate, budget_gb: f64) -> Verdict {
 /// Ultra quality adds its ray-tracing levels (0.9 GB), the PS5 Pro
 /// look a smaller share of the same (the larger of the two, not both),
 /// frame generation its extra frames' targets, Neural Rendering its
-/// model's working set by scale.
+/// model's working set by scale, and the enlarged sun shadow maps
+/// their atlas over the native one (interpolated like the rest: some
+/// 0.2 GB at 4096, four times the texels and so some 0.8 GB at 8192).
 ///
 /// The range is ±0.35 GB at the anchored size, wider the farther the
 /// output sits from 1440p, where the model is extrapolating.
@@ -252,12 +258,70 @@ pub fn estimate(inputs: &Inputs) -> Estimate {
     } else {
         0.0
     };
-    let mid = (1.42 + streaming + drawn + quality + frames + nr).max(3.5);
+    let sun = match inputs.sun_shadows {
+        4096 => 0.2,
+        8192 => 0.8,
+        _ => 0.0,
+    };
+    let mid = (1.42 + streaming + drawn + quality + frames + nr + sun).max(3.5);
     let half = (0.35 + 0.15 * (out_ratio - 1.0).abs()).min(0.8);
     Estimate {
         low_gb: mid - half,
         mid_gb: mid,
         high_gb: mid + half,
+    }
+}
+
+/// The VRAM guardrail's answer for a combination, against the budget
+/// Windows currently gives (`budget_gb`, [`crate::system::vram_budget_gb`]
+/// where it answers, else the declared estimate).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Guardrail {
+    /// Not the guarded combination, or it fits the current budget.
+    Allow,
+    /// The guarded combination at or past the current budget: said, and
+    /// Play asks before starting. `situation` records that the situation
+    /// quality (`mx_situation`) is on and managing detail itself.
+    Warn { estimate: Estimate, budget_gb: Option<f64>, situation: bool },
+    /// The guarded combination past the current budget with nothing
+    /// managing it down: Play does not start until a choice changes
+    /// (or the guardrail toggle is turned off).
+    Block { estimate: Estimate, budget_gb: f64 },
+}
+
+/// The guardrail for the combination Fernando's logs keep hitting:
+/// native size, detail at 1.25 or farther, ultra quality. At 1440p that
+/// estimates some 15.5 GB — past the current Windows budget on Fernando's
+/// card (12.4 GB real, audited 2026-12-19; not the 13.3 GB the old
+/// estimate from the total assumed, and not the card's 16 GB), where
+/// the card pages to system memory and frame generation
+/// pauses pass 50 ms (build-26 measurements: lighting 7.9 ms, water
+/// 2.7, trees 2.7, post 2.2, RT 1.4; ultra alone was +2 fps, so the
+/// cost is the memory, not the quality switch). The estimate is judged
+/// against the *current* budget, never against the card's total.
+///
+/// With the situation quality on, the answer is at most [`Guardrail::Warn`]:
+/// that piece already manages detail by situation, and the guardrail
+/// must not undo its detail or fight it — it declares the estimate and
+/// lets the player decide. Without it, an overflowing estimate blocks
+/// and a tight one warns. Where no budget is known at all, the guarded
+/// combination warns with the estimate alone.
+pub fn guardrail(inputs: &Inputs, budget_gb: Option<f64>, situation: bool) -> Guardrail {
+    let guarded = inputs.mode == Mode::Native && inputs.detail_distance >= 1.25 && inputs.quality_ultra;
+    if !guarded {
+        return Guardrail::Allow;
+    }
+    let estimate = estimate(inputs);
+    match budget_gb {
+        Some(budget) => match verdict(estimate, budget) {
+            Verdict::Fits => Guardrail::Allow,
+            Verdict::Tight => Guardrail::Warn { estimate, budget_gb: Some(budget), situation },
+            Verdict::Overflows if situation => {
+                Guardrail::Warn { estimate, budget_gb: Some(budget), situation }
+            }
+            Verdict::Overflows => Guardrail::Block { estimate, budget_gb: budget },
+        },
+        None => Guardrail::Warn { estimate, budget_gb: None, situation },
     }
 }
 
@@ -411,6 +475,17 @@ pub fn trim(inputs: &Inputs, budget_gb: f64) -> Trim {
                 value: "off".into(),
                 game: false,
             }
+        } else if at.sun_shadows > 0 {
+            // One step down at a time: Ultra to Mixed, Mixed to native.
+            at.sun_shadows = if at.sun_shadows > 4096 { 4096 } else { 0 };
+            Change {
+                key: "mx_sun_shadows",
+                value: match at.sun_shadows {
+                    4096 => "mixed".into(),
+                    _ => "native".into(),
+                },
+                game: false,
+            }
         } else if at.quality_ps5pro {
             at.quality_ps5pro = false;
             Change {
@@ -480,6 +555,13 @@ pub fn apply(inputs: &Inputs, key: &str, value: &str) -> Inputs {
                 .unwrap_or(1);
         }
         "mx_nr" => at.nr = value == "on",
+        "mx_sun_shadows" => {
+            at.sun_shadows = match value {
+                "mixed" => 4096,
+                "ultra" => 8192,
+                _ => 0,
+            }
+        }
         "mx_nr_scale" => {
             at.nr_scale = value
                 .trim()
@@ -605,6 +687,14 @@ mod tests {
             },
             Inputs {
                 frame_generation: 4,
+                ..fsr_quality_xess()
+            },
+            Inputs {
+                sun_shadows: 4096,
+                ..fsr_quality_xess()
+            },
+            Inputs {
+                sun_shadows: 8192,
                 ..fsr_quality_xess()
             },
         ];
@@ -751,6 +841,43 @@ mod tests {
     }
 
     #[test]
+    fn the_guardrail_judges_native_detail_ultra_against_the_current_budget() {
+        // Native, detail 1.25, ultra at 1440p: the guarded combination.
+        let guarded = Inputs {
+            mode: Mode::Native,
+            quality_ultra: true,
+            detail_distance: 1.25,
+            texture_distance: 1.25,
+            ..Inputs::default()
+        };
+        // Against the real current budget audited on Fernando's PC,
+        // 12.4 GB (not the estimated 13.3, not the card's 16): block.
+        assert!(matches!(guardrail(&guarded, Some(12.4), false), Guardrail::Block { .. }));
+        // The same combination on a card whose current budget holds it: allow.
+        assert_eq!(guardrail(&guarded, Some(24.0), false), Guardrail::Allow);
+        // Situation quality managing detail: warn only, never block, and
+        // the detail it manages is not the guardrail's to undo.
+        assert!(matches!(
+            guardrail(&guarded, Some(12.4), true),
+            Guardrail::Warn { situation: true, .. }
+        ));
+        // No budget known: warn with the estimate alone.
+        assert!(matches!(
+            guardrail(&guarded, None, false),
+            Guardrail::Warn { budget_gb: None, .. }
+        ));
+        // Anything lighter is not guarded, whatever the budget: quality
+        // size, detail at the console's 1, or ultra off.
+        for lighter in [
+            Inputs { mode: Mode::Quality, ..guarded.clone() },
+            Inputs { detail_distance: 1.0, ..guarded.clone() },
+            Inputs { quality_ultra: false, ..guarded.clone() },
+        ] {
+            assert_eq!(guardrail(&lighter, Some(8.0), false), Guardrail::Allow, "{lighter:?}");
+        }
+    }
+
+    #[test]
     fn a_profiles_changes_apply_over_the_current_combination() {
         let at = Inputs::default();
         let at = apply(&at, "upscaler", "dlss balanced");
@@ -761,6 +888,10 @@ mod tests {
         let at = apply(&at, "quality_ultra", "on");
         let at = apply(&at, "console", "series-s");
         let at = apply(&at, "crowd_density", "50%");
+        let at = apply(&at, "mx_sun_shadows", "ultra");
+        assert_eq!(at.sun_shadows, 8192);
+        let at = apply(&at, "mx_sun_shadows", "native");
+        assert_eq!(at.sun_shadows, 0);
         assert_eq!(at.detail_distance, 1.25);
         assert_eq!(at.texture_levels_down, 1);
         assert_eq!(at.frame_generation, 2);

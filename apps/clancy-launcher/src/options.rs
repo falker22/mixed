@@ -170,6 +170,7 @@ pub fn managed(s: &Settings) -> Vec<&'static str> {
         "texture_upgrades_a_frame",
         "first_person",
         "vsync",
+        "mixed_sun_shadows",
         // menu_style.ini, at each Play.
         "display_mode",
         "output",

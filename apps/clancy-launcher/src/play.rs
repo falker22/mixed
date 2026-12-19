@@ -162,6 +162,33 @@ fn exposure(value: &str) -> String {
     format!("{}{shown}", if near < 0.0 { '-' } else { '+' })
 }
 
+/// Mixed: the sun shadow maps as kept and handed over
+/// (`MIXED_SUN_SHADOWS`): native (the default), mixed (4096) or ultra
+/// (8192), after PengVIn's Mixed/Ultra maps. Anything else is native.
+pub fn sun_shadows(value: &str) -> &'static str {
+    match value.trim() {
+        "mixed" => "mixed",
+        "ultra" => "ultra",
+        _ => "native",
+    }
+}
+
+/// The game's language as `settings.ini` takes it. An explicit choice
+/// wins; `auto` follows the launcher's own language where one is chosen
+/// (`ui_language`), else `default` and the engine follows Windows.
+/// Mixed: auto used to mean Windows alone, so a pt-BR launcher on an
+/// English Windows opened F10 in English (Fernando, build 25).
+pub fn game_language(s: &Settings) -> String {
+    match s.get("language") {
+        "auto" => match crate::texts::Lang::from_code(s.get("ui_language")) {
+            Some(crate::texts::Lang::Pt) => "pt-BR".into(),
+            Some(lang) => lang.code().into(),
+            None => "default".into(),
+        },
+        chosen => chosen.into(),
+    }
+}
+
 /// What `settings.ini` (`file`) and `menu_style.ini` (`menu`) of the title's data take.
 pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     menu_choices_on(s, layer, crate::system::has_nvidia())
@@ -171,7 +198,7 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
 fn menu_choices_on(s: &Settings, layer: Option<&Layer>, nvidia: bool) -> (Values, Values) {
     let mut file: Values = Vec::new();
     let mut menu: Values = Vec::new();
-    file.push(("language", if s.get("language") == "auto" { "default".into() } else { s.get("language").into() }));
+    file.push(("language", game_language(s)));
     // A size the game's list has goes to its file; another (the monitor's own) goes by variable
     // only ([`resolution_variable`]), the file left at the game's own.
     let res = resolution_of(s.get("resolution"), s.get("monitor")).filter(|r| RES_SIZES.contains(&r.as_str()));
@@ -214,6 +241,10 @@ fn menu_choices_on(s: &Settings, layer: Option<&Layer>, nvidia: bool) -> (Values
     }
     // V-Sync: the F10 menu's own switch (each present waits for the screen's refresh).
     file.push(("vsync", s.get("vsync").into()));
+    // Mixed: the sun shadow maps, the same choice the F10 Quality tab
+    // keeps; written only when this page changed it, so an F10 change
+    // since the last Play stays (and comes back by `f10_changes`).
+    file.push(("mixed_sun_shadows", sun_shadows(s.get("mx_sun_shadows")).into()));
     if s.get("window_mode") != "fullscreen" {
         menu.push(("display_mode", s.get("window_mode").into()));
     }
@@ -401,6 +432,11 @@ pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dls
         if let Some(v) = st(file_key) {
             out.push((key, v));
         }
+    }
+    // Mixed: the sun shadow maps changed in F10 come back to the
+    // Advanced picker, so the next Play hands over what F10 chose.
+    if let Some(v) = st("mixed_sun_shadows").filter(|v| ["native", "mixed", "ultra"].contains(&v.as_str())) {
+        out.push(("mx_sun_shadows", v));
     }
     if let Some(v) = st("language") {
         out.push(("language", if v == "default" { "auto".into() } else { v }));
@@ -921,6 +957,12 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
         ("mx_defer", "MIXED_DEFER_LISTS", "1"),
         ("mx_defer_boost", "MIXED_DEFER_BOOST", "highest"),
         ("mx_join", "MIXED_JOIN_SUBMITS", "1"),
+        ("mx_guided", "MIXED_GUIDED_SUBMITS", "1"),
+        ("mx_heavy", "MIXED_CARD_TIMES", "1"),
+        ("mx_situation", "MIXED_SITUATION_QUALITY", "1"),
+        ("mx_prefetch", "MIXED_PATH_PREFETCH", "1"),
+        ("mx_region_waits", "MIXED_REGION_WAITS", "1"),
+        ("mx_taken_guard", "MIXED_TAKEN_GUARD", "1"),
         ("mx_jsav_find", "MIXED_JSAV_FIND", "1"),
         ("mx_rayregen", "MIXED_RAYREGEN", "1"),
         ("mx_root_static", "MIXED_ROOT_STATIC_META", "1"),
@@ -932,6 +974,11 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
         if s.on(key) {
             set(&mut e, var, value.into());
         }
+    }
+    // Mixed: the in-game collectible radar reads the list the map writes
+    // (`mapa::radar`), in the launcher's own folder.
+    if s.on("mx_radar") {
+        set(&mut e, "MIXED_RADAR_FILE", crate::mapa::radar::path().display().to_string());
     }
     // Mixed: Neural Rendering's starting state, always handed over (on or
     // off) so the F10 menu opens where the launcher left it and can then
@@ -956,6 +1003,10 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
         _ => "75",
     };
     set(&mut e, "MIXED_NR_SCALE", scale.into());
+    // Mixed: the sun shadow maps, always handed over (native is the
+    // default and places nothing); the engine sizes them once, at
+    // start, so this is a next-boot choice, as the F10 row says.
+    set(&mut e, "MIXED_SUN_SHADOWS", sun_shadows(s.get("mx_sun_shadows")).into());
     if let (_, Some(dir)) = nr_package(layer) {
         set(&mut e, "MIXED_NR_PATH", dir.display().to_string());
     }
@@ -1210,6 +1261,7 @@ mod tests {
             ("frame_generation", "off".into()),
             ("vsync", "off".into()),
             ("language", "default".into()),
+            ("mixed_sun_shadows", "native".into()),
         ];
         let menu: Values = vec![("prompts", "auto".into()), ("output", "0".into())];
         let before = written_text(&file, &menu, &Vec::new());
@@ -1218,7 +1270,7 @@ mod tests {
         assert!(f10_changes(&before, same, "prompts = auto\noutput = 0\n", "", true).is_empty());
         assert!(f10_changes("", "vsync = on\n", "", "", true).is_empty());
         // F10 changed these since.
-        let settings = "upscaler = dlss\nupscaler_mode = quality\nframe_generation = 2x\nframe_generator = dlss\nvsync = on\nlanguage = pt-BR\n";
+        let settings = "upscaler = dlss\nupscaler_mode = quality\nframe_generation = 2x\nframe_generator = dlss\nvsync = on\nlanguage = pt-BR\nmixed_sun_shadows = ultra\n";
         let got = f10_changes(&before, settings, "prompts = playstation\noutput = 1\n", "", true);
         for want in [
             ("vsync", "on"),
@@ -1227,6 +1279,7 @@ mod tests {
             ("frame_generation", "dlss 2x"),
             ("prompts", "playstation"),
             ("hdr", "on"),
+            ("mx_sun_shadows", "ultra"),
         ] {
             assert!(got.contains(&(want.0, want.1.to_owned())), "{want:?} in {got:?}");
         }
@@ -1404,6 +1457,22 @@ mod tests {
     }
 
     #[test]
+    fn auto_game_language_follows_the_launcher_then_windows() {
+        let mut s = Settings::default();
+        // No launcher language chosen: default, the engine follows Windows.
+        assert_eq!(game_language(&s), "default");
+        // A pt-BR launcher on an English Windows: F10 in pt-BR (build 25).
+        s.set("ui_language", "pt");
+        assert_eq!(game_language(&s), "pt-BR");
+        assert!(menu_choices(&s, None).0.contains(&("language", "pt-BR".to_owned())));
+        s.set("ui_language", "zh-TW");
+        assert_eq!(game_language(&s), "zh-TW");
+        // An explicit game language still wins over the launcher's.
+        s.set("language", "en");
+        assert_eq!(game_language(&s), "en");
+    }
+
+    #[test]
     fn a_frame_rate_between_the_menu_steps_is_a_variable() {
         assert_eq!(frame_rate("45"), 45);
         assert_eq!(frame_rate(" 60 "), 60);
@@ -1537,6 +1606,30 @@ mod tests {
         s.set("rain_fix", "on");
         let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
         assert!(e.iter().any(|(n, v)| n == "MIXED_RAIN_FIX" && v == "1"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_sun_shadows_are_handed_over_at_every_play_native_by_default() {
+        let d = scratch("sun");
+        let mut s = Settings::default();
+        let get = |s: &Settings| {
+            environment(s, &layer_in(&d, false, false), true, "20260101-000000")
+                .into_iter()
+                .find(|(n, _)| n == "MIXED_SUN_SHADOWS")
+                .map(|(_, v)| v)
+        };
+        assert_eq!(get(&s).as_deref(), Some("native"));
+        s.set("mx_sun_shadows", "mixed");
+        assert_eq!(get(&s).as_deref(), Some("mixed"));
+        s.set("mx_sun_shadows", "ultra");
+        assert_eq!(get(&s).as_deref(), Some("ultra"));
+        // A value the picker never offers is native, never handed over raw.
+        s.set("mx_sun_shadows", "8192+long");
+        assert_eq!(get(&s).as_deref(), Some("native"));
+        // And the same choice is what settings.ini takes for F10.
+        s.set("mx_sun_shadows", "ultra");
+        assert!(menu_choices(&s, None).0.contains(&("mixed_sun_shadows", "ultra".to_owned())));
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -46,6 +46,14 @@ impl App {
         self.toggle_card(ui, "mx_defer", "mx_defer", "mx_defer_note", true);
         self.toggle_card(ui, "mx_defer_boost", "mx_defer_boost", "mx_defer_boost_note", true);
         self.toggle_card(ui, "mx_join", "mx_join", "mx_join_note", true);
+        self.toggle_card(ui, "mx_guided", "mx_guided", "mx_guided_note", true);
+        self.toggle_card(ui, "mx_heavy", "mx_heavy", "mx_heavy_note", true);
+        self.toggle_card(ui, "mx_situation", "mx_situation", "mx_situation_note", true);
+        self.toggle_card(ui, "mx_vram_guardrail", "mx_vram_guardrail", "mx_vram_guardrail_note", true);
+        self.toggle_card(ui, "mx_prefetch", "mx_prefetch", "mx_prefetch_note", true);
+        self.toggle_card(ui, "mx_region_waits", "mx_region_waits", "mx_region_waits_note", true);
+        self.toggle_card(ui, "mx_taken_guard", "mx_taken_guard", "mx_taken_guard_note", true);
+        self.toggle_card(ui, "mx_radar", "mx_radar", "mx_radar_note", true);
         self.toggle_card(ui, "mx_jsav_find", "mx_jsav_find", "mx_jsav_find_note", true);
         // Mixed: AMD's own pieces only for the shown AMD vendor (the
         // saved toggles are kept either way).
@@ -64,6 +72,7 @@ impl App {
         self.toggle_card(ui, "mx_low_ram", "mx_low_ram", "mx_low_ram_note", true);
         self.toggle_card(ui, "mx_vignette_off", "mx_vignette_off", "mx_vignette_off_note", true);
         self.toggle_card(ui, "mx_aniso16", "mx_aniso16", "mx_aniso16_note", true);
+        self.picker_card(ui, "mx_sun_shadows", "mx_sun_shadows", "mx_sun_shadows_note", true);
         if self.vendor_shown() == "amd" {
         head(ui, self.t("grp_nr"), false);
         self.toggle_card(ui, "mx_nr", "mx_nr", "mx_nr_note", true);
@@ -87,6 +96,13 @@ impl App {
             let shaders = if pieces.shaders > 0 { format!("{ok} ({})", pieces.shaders) } else { missing.to_owned() };
             let model = pieces.model.map_or_else(|| missing.to_owned(), |n| format!("{ok} ({n})"));
             banner(ui, &fmt(self.t("mx_nr_pieces"), &[&runtime, &shaders, &model]), !pieces.complete());
+            // Mixed: the user's own nvngx_dlssnr.dll, imported by copy after a
+            // version check (310.8.x/310.9.x); the model extraction itself is
+            // the official tool's, declared in the guide and README-NR.txt.
+            match &pieces.imported_dll {
+                Some(v) => banner(ui, &fmt(self.t("mx_nr_imported"), &[v]), pieces.model.is_none()),
+                None => banner(ui, self.t("mx_nr_not_imported"), false),
+            }
             banner(ui, self.t("mx_nr_guide"), false);
             ui.horizontal_wrapped(|ui| {
                 if button(ui, self.t("mx_nr_prepare"), true, 0.0, 32.0).clicked() {
@@ -94,6 +110,16 @@ impl App {
                         Ok((dir, moved)) => self.say(fmt(self.t("mx_nr_prepared"), &[&dir.display().to_string(), &moved.len().to_string()]), Kind::Info),
                         Err(e) => self.say(fmt(self.t("mx_nr_prepare_failed"), &[&format!("{e:#}")]), Kind::Warning),
                     }
+                }
+                if button(ui, self.t("mx_nr_import"), false, 0.0, 32.0).clicked() && self.folder_rx.is_none() {
+                    // Pick the folder holding the user's own nvngx_dlssnr.dll;
+                    // the import validates and copies it (see crate::nrpkg).
+                    let (tx, rx) = channel();
+                    let (title, start) = (self.t("mx_nr_import").to_owned(), layer.home.display().to_string());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(paths::pick_folder(&title, &start, false));
+                    });
+                    self.folder_rx = Some((rx, "nr_import"));
                 }
                 if button(ui, self.t("mx_nr_open_folder"), false, 0.0, 32.0).clicked() {
                     let _ = crate::nrpkg::prepare(&layer.home, &layer.bin);

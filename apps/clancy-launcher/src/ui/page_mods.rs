@@ -38,6 +38,7 @@ impl App {
                 act = "refresh";
             }
         });
+        self.homestead_card(ui, &layer, &view);
         banner(ui, self.t("mods_trust"), true);
         banner(ui, self.t("mods_rc"), true);
         if view.list.is_empty() {
@@ -90,6 +91,73 @@ impl App {
                 self.say(fmt(self.t("m_mod_rename"), &[&m.path().display().to_string(), &e.to_string()]), Kind::Warning);
             }
             self.mods_view = None;
+        }
+    }
+
+    /// Homestead, detected where it already is — never downloaded,
+    /// installed or run by Mixed (see `mods::homestead`). A mod file in
+    /// the mods folders gets the same switch as any mod, saves backed
+    /// up first; a lone `Homestead.exe` setup gets a declared state and
+    /// no switch, because Mixed is not in its supported list and its
+    /// setup is expected not to recognise this layout.
+    fn homestead_card(&mut self, ui: &mut egui::Ui, layer: &paths::Layer, view: &ModsView) {
+        let mut roots = vec![layer.home.clone(), layer.bin.clone()];
+        roots.extend(view.dirs.iter().cloned());
+        let found = mods::homestead(&view.list, &roots);
+        debug_assert_eq!(found.toggleable(), found.mod_file.is_some());
+        head(ui, self.t("homestead_title"), false);
+        let (on_word, off_word) = (self.t("on"), self.t("off"));
+        let mut act = "";
+        match (&found.mod_file, found.found()) {
+            (Some(m), _) => {
+                let note = format!("{}\n{}", self.t("homestead_mod_note"), m.path().display());
+                let mut on = m.on;
+                card(ui, "Homestead", &note, true, |ui| {
+                    if toggle(ui, &mut on, on_word, off_word) {
+                        act = if on { "on" } else { "off" };
+                    }
+                    if button(ui, self.t("homestead_backup"), false, 0.0, 32.0).clicked() {
+                        act = "backup";
+                    }
+                });
+            }
+            (None, true) => {
+                let paths: Vec<String> = found.setups.iter().map(|p| p.display().to_string()).collect();
+                let note = fmt(self.t("homestead_setup_note"), &[&paths.join("\n")]);
+                card(ui, "Homestead", &note, true, |ui| {
+                    if button(ui, self.t("homestead_backup"), false, 0.0, 32.0).clicked() {
+                        act = "backup";
+                    }
+                });
+            }
+            (None, false) => {
+                banner(ui, self.t("homestead_none"), false);
+            }
+        }
+        match act {
+            "backup" => {
+                match play::backup_saves(&layer.data, &layer.home.join("backups"), &paths::stamp_now()) {
+                    Ok(Some(to)) => self.say(fmt(self.t("homestead_backed_up"), &[&to.display().to_string()]), Kind::Info),
+                    Ok(None) => self.say(self.t("homestead_no_saves").to_owned(), Kind::Info),
+                    Err(e) => self.say(fmt(self.t("m_mod_backup"), &[&e.to_string()]), Kind::Warning),
+                }
+            }
+            "on" | "off" => {
+                if let Some(m) = &found.mod_file {
+                    if paths::game_running() {
+                        self.say(self.t("m_close_game"), Kind::Warning);
+                    } else if act == "on"
+                        && let Err(e) = play::backup_saves(&layer.data, &layer.home.join("backups"), &paths::stamp_now())
+                    {
+                        // No backup, no Homestead: it writes the save.
+                        self.say(fmt(self.t("m_mod_backup"), &[&e.to_string()]), Kind::Warning);
+                    } else if let Err(e) = mods::set_on(m, act == "on") {
+                        self.say(fmt(self.t("m_mod_rename"), &[&m.path().display().to_string(), &e.to_string()]), Kind::Warning);
+                    }
+                    self.mods_view = None;
+                }
+            }
+            _ => {}
         }
     }
 

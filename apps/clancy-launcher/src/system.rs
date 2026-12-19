@@ -414,6 +414,108 @@ pub fn hardware(layer: Option<&Layer>) -> Hardware {
     Hardware { gpu, cpu, threads, vram_gb, screen_w: w, screen_h: h, hz, ram_gb: ram as f64 / f64::from(1u32 << 30), driver, rebar, bar, bar_none, unsupported, omm, spoofed, hdr }
 }
 
+/// Windows' current video-memory budget for this process on the card with
+/// the most dedicated memory, in GB: `IDXGIAdapter3::QueryVideoMemoryInfo`
+/// (local segment), the limit Windows is actually enforcing right now —
+/// not the card's total (16 GB on Fernando's RX 9070 XT) and not a fixed
+/// share of it. The budget moves with what else holds the card, so it is
+/// read fresh where it decides (the VRAM guardrail at Play, the estimator
+/// card), cached five seconds so a card drawn every frame does not query
+/// DXGI every frame. `None` where DXGI does not answer: the estimator
+/// then falls back to its declared share of the total.
+///
+/// `windows-sys` has no DXGI module, so `dxgi.dll` is loaded and the few
+/// COM calls are made through their vtables by index (the same shape the
+/// engine's `windows` crate calls use): `CreateDXGIFactory1`,
+/// `IDXGIFactory1::EnumAdapters1` (12), `IDXGIAdapter1::GetDesc1` (10),
+/// `QueryInterface` (0) to `IDXGIAdapter3`,
+/// `IDXGIAdapter3::QueryVideoMemoryInfo` (14), `Release` (2).
+pub fn vram_budget_gb() -> Option<f64> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(std::time::Instant, Option<f64>)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, held)) = *cache
+        && at.elapsed() < std::time::Duration::from_secs(5)
+    {
+        return held;
+    }
+    let read = vram_budget_now();
+    *cache = Some((std::time::Instant::now(), read));
+    read
+}
+
+fn vram_budget_now() -> Option<f64> {
+    use std::ffi::c_void;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    // SAFETY: dxgi.dll is Windows' own; the factory/adapter pointers are
+    // COM objects whose vtables are called at the documented indices with
+    // the documented shapes, and every object obtained is released once.
+    unsafe {
+        let dll = LoadLibraryW(wide("dxgi.dll").as_ptr());
+        if dll.is_null() {
+            return None;
+        }
+        let create = GetProcAddress(dll, c"CreateDXGIFactory1".as_ptr().cast())?;
+        type CreateFactory = unsafe extern "system" fn(*const [u8; 16], *mut *mut c_void) -> i32;
+        let create: CreateFactory = std::mem::transmute(create);
+        // IID_IDXGIFactory1, IID_IDXGIAdapter3, in GUID byte order.
+        let factory_iid: [u8; 16] = [0x78, 0xae, 0x0a, 0x77, 0x6f, 0xf2, 0xba, 0x4d, 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87];
+        let adapter3_iid: [u8; 16] = [0xe4, 0x69, 0x59, 0x64, 0x92, 0x13, 0x10, 0x43, 0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd];
+        let mut factory: *mut c_void = std::ptr::null_mut();
+        if create(&factory_iid, &mut factory) < 0 || factory.is_null() {
+            return None;
+        }
+        let vtable = |obj: *mut c_void, index: usize| -> *const c_void {
+            // SAFETY: a live COM object: its first word is its vtable.
+            *(*(obj as *const *const *const c_void)).add(index)
+        };
+        let release = |obj: *mut c_void| {
+            type Release = unsafe extern "system" fn(*mut c_void) -> u32;
+            let f: Release = std::mem::transmute(vtable(obj, 2));
+            f(obj);
+        };
+        type EnumAdapters1 = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
+        type GetDesc1 = unsafe extern "system" fn(*mut c_void, *mut u8) -> i32;
+        type QueryInterface = unsafe extern "system" fn(*mut c_void, *const [u8; 16], *mut *mut c_void) -> i32;
+        type QueryVideoMemoryInfo = unsafe extern "system" fn(*mut c_void, u32, u32, *mut [u64; 4]) -> i32;
+        let enum_adapters: EnumAdapters1 = std::mem::transmute(vtable(factory, 12));
+        let (mut best_dedicated, mut best_budget) = (0u64, None);
+        for index in 0..16 {
+            let mut adapter: *mut c_void = std::ptr::null_mut();
+            if enum_adapters(factory, index, &mut adapter) < 0 || adapter.is_null() {
+                break;
+            }
+            // DXGI_ADAPTER_DESC1: Description[128] u16, VendorId, DeviceId,
+            // SubSysId, Revision (u32 each), DedicatedVideoMemory (u64 at
+            // 272), DedicatedSystemMemory, SharedSystemMemory, AdapterLuid
+            // (8), Flags (u32 at 304; DXGI_ADAPTER_FLAG_SOFTWARE = 2).
+            let mut desc = [0u8; 312];
+            let get_desc: GetDesc1 = std::mem::transmute(vtable(adapter, 10));
+            if get_desc(adapter, desc.as_mut_ptr()) >= 0 {
+                let dedicated = u64::from_le_bytes(desc[272..280].try_into().unwrap());
+                let flags = u32::from_le_bytes(desc[304..308].try_into().unwrap());
+                if flags & 2 == 0 && dedicated > best_dedicated {
+                    let query_interface: QueryInterface = std::mem::transmute(vtable(adapter, 0));
+                    let mut adapter3: *mut c_void = std::ptr::null_mut();
+                    if query_interface(adapter, &adapter3_iid, &mut adapter3) >= 0 && !adapter3.is_null() {
+                        let mut info = [0u64; 4]; // Budget, CurrentUsage, AvailableForReservation, CurrentReserved
+                        let query: QueryVideoMemoryInfo = std::mem::transmute(vtable(adapter3, 14));
+                        // Node 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL = 0.
+                        if query(adapter3, 0, 0, &mut info) >= 0 && info[0] > 0 {
+                            best_dedicated = dedicated;
+                            best_budget = Some(info[0] as f64 / f64::from(1u32 << 30));
+                        }
+                        release(adapter3);
+                    }
+                }
+            }
+            release(adapter);
+        }
+        release(factory);
+        best_budget
+    }
+}
+
 /// The maker a card's name says: NVIDIA, AMD or Intel; `None` for another.
 /// The vendor key (`amd`, `nvidia`, `intel`) of a card name, for the
 /// Mixed vendor choice: which technologies the launcher and the F10

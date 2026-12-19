@@ -15,7 +15,7 @@ use crate::settings::Settings;
 use crate::system::{self, Hardware, RES_SIZES};
 use crate::texts::{Lang, fmt, text};
 use crate::update::{self, Progress, Release};
-use crate::{cachesize, keymap, nativekeys, deps, mods, optiscaler, options, play, services};
+use crate::{cachesize, keymap, nativekeys, deps, mods, optiscaler, options, play, services, vram};
 
 mod art;
 mod theme;
@@ -133,6 +133,10 @@ struct Dialog {
     /// Lines with a box each, shown where [`PICKS`] stands in `text` (1.9): the changes of a
     /// suggestion or a profile, an unticked one left as it is. Empty: a plain question.
     picks: Vec<(String, bool)>,
+    /// Custom button words (yes, no) and an optional middle button
+    /// (word, what it leads to): the VRAM guardrail's three ways out.
+    labels: Option<(String, String)>,
+    alt: Option<(String, Then)>,
 }
 
 /// Where a dialog's boxes go in its text.
@@ -395,7 +399,7 @@ impl App {
     }
 
     fn say_then(&mut self, text: impl Into<String>, kind: Kind, then: Then) {
-        self.dialogs.push_back(Dialog { text: text.into(), kind, ask: Ask::Ok, yes: then, no: Then::Nothing, picks: Vec::new() });
+        self.dialogs.push_back(Dialog { text: text.into(), kind, ask: Ask::Ok, yes: then, no: Then::Nothing, picks: Vec::new(), labels: None, alt: None });
     }
 
     /// A question: `yes` follows a Yes, nothing a No.
@@ -404,23 +408,27 @@ impl App {
     }
 
     fn ask_or(&mut self, text: impl Into<String>, kind: Kind, yes: Then, no: Then) {
-        self.dialogs.push_back(Dialog { text: text.into(), kind, ask: Ask::YesNo, yes, no, picks: Vec::new() });
+        self.dialogs.push_back(Dialog { text: text.into(), kind, ask: Ask::YesNo, yes, no, picks: Vec::new(), labels: None, alt: None });
     }
 
     /// A question whose `lines` each have a box, all ticked; `yes` gets only the ticked ones
     /// (a [`Then::Reco`] or [`Then::Profile`], its changes in the lines' order).
-    fn ask_picks(&mut self, text: impl Into<String>, lines: Vec<String>, yes: Then) {
+    fn ask_picks_kind(&mut self, text: impl Into<String>, lines: Vec<String>, yes: Then, kind: Kind) {
         let picks = lines.into_iter().map(|l| (l, true)).collect();
-        self.dialogs.push_back(Dialog { text: text.into(), kind: Kind::Question, ask: Ask::YesNo, yes, no: Then::Nothing, picks });
+        self.dialogs.push_back(Dialog { text: text.into(), kind, ask: Ask::YesNo, yes, no: Then::Nothing, picks, labels: None, alt: None });
     }
 
     /// The first dialog waiting, over the window (which takes nothing else meanwhile); what
     /// its answer leads to once answered. Enter is Yes (OK), Escape No, as Windows' box had.
     fn show_dialog(&mut self, ctx: &egui::Context) -> Option<Then> {
         let untick = self.t("reco_untick").to_owned();
-        let (yes_label, no_label) = match self.dialogs.front()?.ask {
-            Ask::Ok => (self.t("b_ok").to_owned(), None),
-            Ask::YesNo => (self.t("b_yes").to_owned(), Some(self.t("b_no").to_owned())),
+        let front = self.dialogs.front()?;
+        let (yes_label, no_label, alt_label) = match (&front.labels, &front.alt) {
+            (Some((yes, no)), alt) => (yes.clone(), Some(no.clone()), alt.as_ref().map(|(w, _)| w.clone())),
+            _ => match front.ask {
+                Ask::Ok => (self.t("b_ok").to_owned(), None, None),
+                Ask::YesNo => (self.t("b_yes").to_owned(), Some(self.t("b_no").to_owned()), None),
+            },
         };
         let d = self.dialogs.front_mut()?;
         let ok_only = d.ask == Ask::Ok;
@@ -460,31 +468,44 @@ impl App {
             });
             ui.add_space(16.0);
             // As tall as the buttons (a layout of its own would take the height left).
+            // Right to left: yes at the right (Enter), then the
+            // middle way out where there is one, then no (Escape).
+            // Long words get their width.
+            let bw = |word: &str| (word.chars().count() as f32 * 8.0 + 36.0).max(96.0);
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
-                if let Some(no) = &no_label
-                    && button(ui, no, false, 96.0, 32.0).clicked()
-                {
-                    answer = Some(false);
+                if button(ui, &yes_label, true, bw(&yes_label), 32.0).clicked() {
+                    answer = Some(2);
                 }
-                ui.add_space(8.0);
-                if button(ui, &yes_label, true, 96.0, 32.0).clicked() {
-                    answer = Some(true);
+                if let Some(alt) = &alt_label {
+                    ui.add_space(8.0);
+                    if button(ui, alt, false, bw(alt), 32.0).clicked() {
+                        answer = Some(1);
+                    }
+                }
+                if let Some(no) = &no_label {
+                    ui.add_space(8.0);
+                    if button(ui, no, false, bw(no), 32.0).clicked() {
+                        answer = Some(0);
+                    }
                 }
             });
         });
         if answer.is_none() {
             let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             if enter {
-                answer = Some(true);
+                answer = Some(2);
             } else if shown.should_close() && !shown.backdrop_response.clicked() {
                 // Escape (a click beside the box does not answer it).
-                answer = Some(ok_only);
+                answer = Some(if ok_only { 2 } else { 0 });
             }
         }
-        let yes = answer?;
+        let answer = answer?;
         let d = self.dialogs.pop_front()?;
-        if !yes {
+        if answer == 0 {
             return Some(d.no);
+        }
+        if answer == 1 {
+            return d.alt.map(|(_, then)| then);
         }
         if d.picks.is_empty() {
             return Some(d.yes);
@@ -906,7 +927,7 @@ impl App {
         }
         if changes.is_empty() && game.is_empty() {
             if !first && !again {
-                let vram = self.vram_dialog_line(&changes, &game);
+                let (vram, _) = self.vram_dialog_line(&changes, &game);
                 self.say(format!("{}\n\n{vram}", fmt(self.t("m_reco_same"), &[&pc])), Kind::Info);
             }
             return;
@@ -920,8 +941,13 @@ impl App {
         };
         // Mixed: the VRAM estimate of the combination once applied,
         // under the changes and before the question.
-        let vram = self.vram_dialog_line(&changes, &game);
-        self.ask_picks(fmt(self.t(key), &[&pc, &format!("{ram}{PICKS}\n\n{vram}")]), lines, Then::Reco(changes, game));
+        let (vram, over) = self.vram_dialog_line(&changes, &game);
+        self.ask_picks_kind(
+            fmt(self.t(key), &[&pc, &format!("{ram}{PICKS}\n\n{vram}")]),
+            lines,
+            Then::Reco(changes, game),
+            if over { Kind::Warning } else { Kind::Question },
+        );
     }
 
     /// The game's own options `values` written into its `settings.ini` (live while it runs).
@@ -1011,12 +1037,17 @@ impl App {
         // Mixed: the VRAM estimate of the combination once applied,
         // under the changes and before the question (and said even
         // where the profile is already what is set).
-        let vram = self.vram_dialog_line(&changes, &options);
+        let (vram, over) = self.vram_dialog_line(&changes, &options);
         if lines.is_empty() {
-            self.say(format!("{}\n\n{vram}", fmt(self.t("m_profile_same"), &[name])), Kind::Info);
+            self.say(format!("{}\n\n{vram}", fmt(self.t("m_profile_same"), &[name])), if over { Kind::Warning } else { Kind::Info });
             return;
         }
-        self.ask_picks(fmt(self.t("m_profile"), &[name, &format!("{PICKS}\n\n{vram}")]), lines, Then::Profile(changes, options));
+        self.ask_picks_kind(
+            fmt(self.t("m_profile"), &[name, &format!("{PICKS}\n\n{vram}")]),
+            lines,
+            Then::Profile(changes, options),
+            if over { Kind::Warning } else { Kind::Question },
+        );
     }
 
     /// The label a picker shows for `value` of `key`.
@@ -1140,6 +1171,11 @@ impl App {
             }
             "fg_backend" => vec![("ngx".into(), t("v_fg_clancy")), ("streamline".into(), "NVIDIA Streamline".into())],
             "mx_nr_scale" => ["50", "75", "100"].iter().map(|v| ((*v).to_owned(), format!("{v}%"))).collect(),
+            "mx_sun_shadows" => vec![
+                ("native".into(), t("v_sun_native")),
+                ("mixed".into(), "Mixed 4096".into()),
+                ("ultra".into(), "Ultra 8192".into()),
+            ],
             "frame_generation" => {
                 // Mixed: FSR generation for the AMD/neutral set, DLSS
                 // for NVIDIA; MVFG and XeSS are neutral and stay.
@@ -1200,8 +1236,9 @@ impl App {
     // ---- PLAY ----
 
     /// PLAY from its check `from` on: 0 the game's file, 1 the memory, 2 the Agility SDK, 3
-    /// a game already running, 4 NVIDIA's shader heap, 5 the start. A question stops it; its
-    /// Yes goes on from the next check.
+    /// a game already running, 4 NVIDIA's shader heap, 5 shaders, 6 ReBAR, 7 the VRAM
+    /// estimate (Mixed guardrail), 8 the start. A question stops it; its Yes goes on from
+    /// the next check.
     fn play(&mut self, ctx: &egui::Context, from: u8) {
         let Some(layer) = self.root.layer.clone() else { return };
         // A card without what the game's pipelines need: said plainly, rather than the game
@@ -1280,6 +1317,39 @@ impl App {
             self.s.set("rebar_seen", "1");
             self.say_then(fmt(self.t("m_rebar"), &[self.t("rebar_tip")]), Kind::Info, Then::Play(7));
             return;
+        }
+        // Mixed: the VRAM guardrail (mx_vram_guardrail, off by default):
+        // native + detail 1.25+ + ultra judged against Windows' current
+        // budget (not the card's total). Overflowing blocks the start;
+        // tight, unknown, or with the situation quality managing detail
+        // (which the guardrail never undoes) it asks first.
+        if from <= 7 && self.s.on("mx_vram_guardrail") {
+            let inputs = self.vram_inputs();
+            let budget = system::vram_budget_gb()
+                .or_else(|| self.hw.as_ref().and_then(|hw| vram::budget_gb(hw.vram_gb)));
+            match vram::guardrail(&inputs, budget, self.s.on("mx_situation")) {
+                vram::Guardrail::Allow => {}
+                vram::Guardrail::Warn { estimate, budget_gb, situation } => {
+                    let budget = budget_gb.map_or_else(|| "?".to_owned(), |b| self.gb(b));
+                    let key = if situation { "m_vram_guard_warn_situation" } else { "m_vram_guard_warn" };
+                    self.ask(
+                        fmt(self.t(key), &[&self.gb(estimate.low_gb), &self.gb(estimate.high_gb), &budget]),
+                        Kind::Warning,
+                        Then::Play(8),
+                    );
+                    return;
+                }
+                vram::Guardrail::Block { estimate, budget_gb } => {
+                    self.say(
+                        fmt(
+                            self.t("m_vram_guard_block"),
+                            &[&self.gb(estimate.low_gb), &self.gb(estimate.high_gb), &self.gb(budget_gb)],
+                        ),
+                        Kind::Error,
+                    );
+                    return;
+                }
+            }
         }
         self.save_choices();
         match play::start(&self.s, &layer) {
@@ -1583,6 +1653,24 @@ impl App {
                 (Some(p), "cache_dir") => self.cache_folder_chosen(p),
                 (Some(p), "data_dir") => self.data_folder_chosen(p),
                 (Some(p), "import") => self.import_picked(&p),
+                (Some(p), "nr_import") => {
+                    // Mixed: import the user's own nvngx_dlssnr.dll from the
+                    // picked folder, validated by version, copied into
+                    // nr\import; extraction stays the official tool's.
+                    if let Some(layer) = self.root.layer.clone() {
+                        let src = p.join(crate::nrpkg::NVIDIA_DLL);
+                        match crate::nrpkg::import_dll(&layer.home, &layer.bin, &src) {
+                            Ok((to, v)) => {
+                                let _ = crate::nrpkg::prepare(&layer.home, &layer.bin);
+                                self.say(
+                                    fmt(self.t("mx_nr_import_ok"), &[&format!("{}.{}.{}.{}", v.0, v.1, v.2, v.3), &to.display().to_string()]),
+                                    Kind::Info,
+                                );
+                            }
+                            Err(e) => self.say(fmt(self.t("mx_nr_import_failed"), &[&e]), Kind::Warning),
+                        }
+                    }
+                }
                 (Some(p), _) => self.s.set("game_dir", p.display().to_string().trim_end_matches('\\')),
                 (None, _) => {}
             }
@@ -1667,7 +1755,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.first_frames(&ctx);
         self.poll(&ctx);
-        self.map.update(&ctx, !matches!(self.lang, Lang::Pt));
+        self.map.update(&ctx, !matches!(self.lang, Lang::Pt), self.s.on("mx_radar"));
         let enter = self.keys(&ctx);
         // Mixed: the pages as pills across the top (the mark at the left), then the footer
         // (the status, prepare shaders and PLAY) under the page, always in sight.

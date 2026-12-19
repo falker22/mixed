@@ -18,7 +18,7 @@ pub(super) struct DiffItem {
 }
 
 impl App {
-    fn gb(&self, value: f64) -> String {
+    pub(super) fn gb(&self, value: f64) -> String {
         self.num(&format!("{value:.1}"))
     }
 
@@ -58,7 +58,7 @@ impl App {
     }
 
     /// The estimate's inputs from the choices as they stand.
-    fn vram_inputs(&mut self) -> Inputs {
+    pub(super) fn vram_inputs(&mut self) -> Inputs {
         let game = self.vram_game_values();
         let game_num = |key: &str, default: f64| {
             game.iter()
@@ -125,6 +125,11 @@ impl App {
                 .trim()
                 .parse::<f64>()
                 .map_or(0.75, |v| v / 100.0),
+            sun_shadows: match self.s.get("mx_sun_shadows") {
+                "mixed" => 4096,
+                "ultra" => 8192,
+                _ => 0,
+            },
         }
     }
 
@@ -147,6 +152,7 @@ impl App {
             "crowd_density" => "dens_crowd",
             "traffic_density" => "dens_traffic",
             "mx_nr" => "mx_nr",
+            "mx_sun_shadows" => "mx_sun_shadows",
             _ => "texture",
         })
         .to_owned()
@@ -256,7 +262,7 @@ impl App {
         &mut self,
         ours: &[(&'static str, String)],
         game: &[(&'static str, String)],
-    ) -> String {
+    ) -> (String, bool) {
         let mut inputs = self.vram_inputs();
         for (key, value) in ours.iter().chain(game.iter()) {
             if *key == system::PS5_PRO_KEY {
@@ -266,31 +272,40 @@ impl App {
             }
         }
         let estimate = vram::estimate(&inputs);
-        match self
-            .hw
-            .as_ref()
-            .and_then(|hw| vram::budget_gb(hw.vram_gb).map(|b| (b, hw.gpu.clone())))
-        {
+        match self.hw.as_ref().and_then(|hw| {
+            // Windows' current budget first; the declared share of the
+            // total only where DXGI does not answer.
+            system::vram_budget_gb()
+                .or_else(|| vram::budget_gb(hw.vram_gb))
+                .map(|b| (b, hw.gpu.clone()))
+        }) {
             Some((budget, gpu)) => {
-                let word = self.t(match vram::verdict(estimate, budget) {
+                let verdict = vram::verdict(estimate, budget);
+                let word = self.t(match verdict {
                     Verdict::Fits => "vram_verdict_fits",
                     Verdict::Tight => "vram_verdict_tight",
                     Verdict::Overflows => "vram_verdict_overflows",
                 });
-                fmt(
-                    self.t("vram_dialog"),
-                    &[
-                        &self.gb(estimate.low_gb),
-                        &self.gb(estimate.high_gb),
-                        &self.gb(budget),
-                        &gpu,
-                        word,
-                    ],
+                (
+                    fmt(
+                        self.t("vram_dialog"),
+                        &[
+                            &self.gb(estimate.low_gb),
+                            &self.gb(estimate.high_gb),
+                            &self.gb(budget),
+                            &gpu,
+                            word,
+                        ],
+                    ),
+                    verdict == Verdict::Overflows,
                 )
             }
-            None => fmt(
-                self.t("vram_dialog_unknown"),
-                &[&self.gb(estimate.low_gb), &self.gb(estimate.high_gb)],
+            None => (
+                fmt(
+                    self.t("vram_dialog_unknown"),
+                    &[&self.gb(estimate.low_gb), &self.gb(estimate.high_gb)],
+                ),
+                false,
             ),
         }
     }
@@ -339,7 +354,10 @@ impl App {
             .as_ref()
             .filter(|hw| hw.vram_gb > 0.0)
             .map(|hw| (hw.gpu.clone(), hw.vram_gb));
-        let budget = card.as_ref().and_then(|(_, total)| vram::budget_gb(*total));
+        // Windows' current budget where DXGI answers it; the declared
+        // share of the card's total only as the fallback.
+        let current_budget = system::vram_budget_gb();
+        let budget = current_budget.or_else(|| card.as_ref().and_then(|(_, total)| vram::budget_gb(*total)));
         let verdict = budget.map(|b| vram::verdict(estimate, b));
         let trim = budget.map(|b| vram::trim(&inputs, b));
         let nearest = self.vram_nearest_preset();
@@ -379,6 +397,9 @@ impl App {
             self.gb(estimate.high_gb)
         );
         let budget_line = match (budget, &card) {
+            (Some(b), Some((_, total))) if current_budget.is_some() => {
+                fmt(self.t("vram_budget_current"), &[&self.gb(b), &self.gb(*total)])
+            }
             (Some(b), Some((_, total))) => {
                 fmt(self.t("vram_budget"), &[&self.gb(b), &self.gb(*total)])
             }
@@ -457,6 +478,11 @@ impl App {
                 dotted(&["frame_generation"]),
             ),
             ("Neural Rendering".to_owned(), nr_line, dotted(&["mx_nr"])),
+            (
+                self.t("mx_sun_shadows").to_owned(),
+                self.label_of("mx_sun_shadows", self.s.get("mx_sun_shadows")),
+                dotted(&["mx_sun_shadows"]),
+            ),
             (
                 self.t("console").to_owned(),
                 self.label_of("console", self.s.get("console")),

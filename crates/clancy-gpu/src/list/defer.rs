@@ -119,12 +119,16 @@ fn asked(value: Option<&str>) -> bool {
 }
 
 /// The workers for `cpus` logical processors: half of them, from 2 to 6;
-/// `CLANCY_DEFER_WORKERS` (1 to 16) in place of that.
+/// sized for the processor (`CLANCY_SIZED_WORKERS`, Mixed), all but the
+/// four the title's own threads keep, from 2 to 8 — on 12 processors, 8
+/// instead of 6. `CLANCY_DEFER_WORKERS` (1 to 16) in place of either.
 fn worker_count(cpus: usize, asked: Option<&str>) -> usize {
     asked
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|n| (1..=16).contains(n))
-        .unwrap_or((cpus / 2).clamp(2, 6))
+        .unwrap_or_else(|| {
+            clancy_core::processors::pool_workers((cpus / 2).clamp(2, 6), cpus.saturating_sub(4).clamp(2, 8))
+        })
 }
 
 /// The shared workers, if the switch is on and they started; asked once.

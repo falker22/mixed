@@ -1336,15 +1336,62 @@ fn write_words(handle: u64, i: u32, generation: u32, carried: Option<[u32; 5]>) 
 /// stores it reads the record before or after, never a mix.
 #[repr(align(128))]
 struct Stripe(std::sync::atomic::AtomicU64);
-const STRIPES: usize = 64;
+/// Mixed: 4,096 record stripes, as VODKA-RDNA PR #204 (xoykor, from
+/// upstream VODKA) widened theirs. Only the first 64 are used with
+/// `CLANCY_DESCRIPTOR_RECORD_STRIPES=0`, the old mapping bit for bit.
+const STRIPES: usize = 4096;
 static STRIPE: [Stripe; STRIPES] = [const { Stripe(std::sync::atomic::AtomicU64::new(0)) }; STRIPES];
-/// A stripe's word: the writes under way below this, the writes done in
-/// units of it.
-const STRIPE_DONE: u64 = 1 << 16;
 
-/// The stripe of the record at `handle`: by its 32-byte slot.
+/// Whether record stripes use the wide XOR mapping
+/// (`CLANCY_DESCRIPTOR_RECORD_STRIPES`, on unless `0`/`off`). The old
+/// mapping put slots 64 apart (2 KiB of stride) and equal offsets in
+/// different heaps on one stripe deterministically, so readers retried
+/// for writes to slots that were not theirs. Read once.
+fn wide_stripes() -> bool {
+    static WIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WIDE.get_or_init(|| {
+        let on = std::env::var("CLANCY_DESCRIPTOR_RECORD_STRIPES")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+            .unwrap_or(true);
+        tracing::info!(on, "descriptor records: wide stripes (CLANCY_DESCRIPTOR_RECORD_STRIPES)");
+        on
+    })
+}
+/// A stripe's word: the writes under way below this, the writes done in
+/// units of it. With parking on (`CLANCY_DESCRIPTOR_PARK`), bit 16 is
+/// `STRIPE_PARKED` and a done write is `STRIPE_DONE_PARK` instead; the
+/// layout is chosen once per process, so the two never mix.
+const STRIPE_DONE: u64 = 1 << 16;
+const STRIPE_PARKED: u64 = 1 << 16;
+const STRIPE_DONE_PARK: u64 = 1 << 17;
+const STRIPE_WRITERS: u64 = STRIPE_PARKED - 1;
+
+/// Mixed: whether a reader that meets a writer parks on the stripe's
+/// address (`WaitOnAddress`, woken by the last writer) instead of
+/// spinning 2048 and sleeping blind (`CLANCY_DESCRIPTOR_PARK`, off by
+/// default for the experiment; VODKA-RDNA PR #204 by xoykor, from
+/// upstream VODKA, has it on). Read once.
+fn park_readers() -> bool {
+    static PARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PARK.get_or_init(|| {
+        let on = std::env::var("CLANCY_DESCRIPTOR_PARK")
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+            .unwrap_or(false);
+        tracing::info!(on, "descriptor records: park contending readers (CLANCY_DESCRIPTOR_PARK)");
+        on
+    })
+}
+
+/// The stripe of the record at `handle`: by its 32-byte slot, XOR-folded
+/// over the wide stripes, or the old low-bits mapping when they are off.
 fn stripe(handle: u64) -> &'static std::sync::atomic::AtomicU64 {
-    &STRIPE[(handle >> 5) as usize % STRIPES].0
+    let slot = handle >> 5;
+    let index = if wide_stripes() {
+        (slot ^ (slot >> 12) ^ (slot >> 24)) as usize % STRIPES
+    } else {
+        slot as usize % 64
+    };
+    &STRIPE[index].0
 }
 
 /// A write of the record at a handle under way ([`writing`]).
@@ -1352,8 +1399,18 @@ pub(crate) struct Writing(&'static std::sync::atomic::AtomicU64);
 
 impl Drop for Writing {
     fn drop(&mut self) {
-        // The record's words are stored before the write counts done.
-        self.0.fetch_add(STRIPE_DONE - 1, std::sync::atomic::Ordering::Release);
+        use std::sync::atomic::Ordering;
+        if park_readers() {
+            // The record's words are stored before the write counts done.
+            let before = self.0.fetch_add(STRIPE_DONE_PARK - 1, Ordering::Release);
+            let last = before & STRIPE_WRITERS == 1;
+            if last && before & STRIPE_PARKED != 0 {
+                self.0.fetch_and(!STRIPE_PARKED, Ordering::Release);
+                crate::fence::wake_address(self.0.as_ptr().cast());
+            }
+        } else {
+            self.0.fetch_add(STRIPE_DONE - 1, Ordering::Release);
+        }
     }
 }
 
@@ -1389,12 +1446,16 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
     use std::{hint::spin_loop, thread::sleep};
     use std::sync::atomic::{Ordering, fence};
     let stripe = stripe(handle);
-    let mut spins_left = READ_SPINS;
+    let park = park_readers();
+    // Parked readers spin briefly first: a writer of a few stores is
+    // usually done before a park/wake round trip would pay.
+    let mut spins_left = if park { 32 } else { READ_SPINS };
     #[cfg(feature = "diagnostics")]
     let mut again = false;
     loop {
         let before = stripe.load(Ordering::Acquire);
-        if before.is_multiple_of(STRIPE_DONE) {
+        let quiet = if park { before & STRIPE_WRITERS == 0 } else { before.is_multiple_of(STRIPE_DONE) };
+        if quiet {
             let words = read_words::<N>(handle);
             // The words are read before the stripe is read again.
             fence(Ordering::Acquire);
@@ -1415,6 +1476,25 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
         if spins_left > 0 {
             spins_left -= 1;
             spin_loop();
+        } else if park {
+            // Register interest, then wait on the stripe's address; the
+            // last writer wakes us. The 1 ms timeout is the safety net
+            // for a writer that finished before the registration.
+            let observed = stripe.load(Ordering::Acquire);
+            if observed & STRIPE_WRITERS != 0 {
+                let want = observed | STRIPE_PARKED;
+                if stripe
+                    .compare_exchange(observed, want, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    // SAFETY: the stripe is a live, aligned AtomicU64 and
+                    // `want` is a same-sized value to compare against.
+                    unsafe {
+                        crate::fence::wait_on_address(stripe.as_ptr().cast(), (&raw const want).cast(), 8, 1);
+                    }
+                }
+            }
+            spins_left = 32;
         } else {
             sleep(std::time::Duration::from_millis(1));
         }

@@ -92,7 +92,7 @@ fn cross_build() -> bool {
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging and this switch itself.
-const RUNTIME_ONLY: [&str; 107] = [
+const RUNTIME_ONLY: [&str; 112] = [
     "CLANCY_GEOMETRY_WHOLE",
     // Where the ray-tracing counters lie (`crate::rt`): the buffer's memory,
     // not how a pipeline is made.
@@ -107,6 +107,7 @@ const RUNTIME_ONLY: [&str; 107] = [
     "CLANCY_SUBMIT_TIMES",
     "CLANCY_POOL_CARD_CONSTANTS",
     "CLANCY_DEFER_BOOST",
+    "CLANCY_SIZED_WORKERS",
     "CLANCY_JOIN_SUBMITS",
     "CLANCY_JSAV_FIND",
     "CLANCY_RAYREGEN",
@@ -225,6 +226,10 @@ const RUNTIME_ONLY: [&str; 107] = [
     // its work, never what a pipeline is described as or how a shader is
     // translated; turning one off for an A/B threw the warm manifest away.
     "CLANCY_DESCRIPTOR_STRIPES",
+    "CLANCY_DESCRIPTOR_RECORD_STRIPES",
+    "CLANCY_DESCRIPTOR_PARK",
+    "CLANCY_NR",
+    "CLANCY_NR_SCALE",
     "CLANCY_COPY_MEMO",
     "CLANCY_OPT_SKIP_UNTOUCHED_LISTS",
     "CLANCY_OPT_COPY_BATCH",

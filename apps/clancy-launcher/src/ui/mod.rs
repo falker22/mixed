@@ -189,7 +189,6 @@ pub struct App {
     /// fetched (on a thread of its own, once, beside the update check).
     donors: (Vec<donors::Donor>, Option<Receiver<Vec<donors::Donor>>>),
     /// The side bar's top supporters were clicked: Support scrolls to its supporters' list.
-    scroll_to_donors: bool,
     /// "Analyze my last game": its lines, once asked.
     last_report: Option<Vec<String>>,
     /// The game started to prepare its shaders (Tools), while it runs, and when it started.
@@ -281,7 +280,6 @@ impl App {
             tdr: (None, None),
             last_crash: None,
             donors: (Vec::new(), None),
-            scroll_to_donors: false,
             last_report: None,
             preparing: None,
             keys_tried: false,

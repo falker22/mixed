@@ -1375,7 +1375,7 @@ impl Hub {
             // Mixed phase 3: cluster at every zoom. Street zoom used to stop
             // clustering, so dense collections (doubloons) drew as an overlapping
             // mass of pins; a ~40 px cell keeps one circle per collection cell.
-            let px = if self.mapv.scale < 5.0 { 52.0 } else if self.mapv.scale < 14.0 { 46.0 } else { 40.0 };
+            let px = if self.mapv.scale < 5.0 { 52.0 } else if self.mapv.scale < 14.0 { 42.0 } else { 30.0 };
             let cell = if px > 0.0 { 2f32.powf((px / self.mapv.scale).log2().round()) } else { 0.0 };
             let wide = rect.expand(160.0);
             let mut cells: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();

@@ -24,6 +24,29 @@ pub fn usable() -> usize {
     })
 }
 
+/// Mixed: whether helper pools are sized for the processor this process
+/// may run on (`CLANCY_SIZED_WORKERS`, on unless `0`/`off`/`false`/`no`).
+/// The pools' old fractions were picked for large processors; on a small
+/// one (12 logical processors, six cores) they leave threads idle while
+/// the title waits on translation and shadow refresh. Sized counts keep
+/// four processors for the title's own threads. Read once.
+pub fn sized_workers() -> bool {
+    static SIZED: OnceLock<bool> = OnceLock::new();
+    *SIZED.get_or_init(|| {
+        let on = std::env::var("CLANCY_SIZED_WORKERS")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+            .unwrap_or(true);
+        tracing::info!(on, "processors: sized worker pools (CLANCY_SIZED_WORKERS)");
+        on
+    })
+}
+
+/// Workers for a pool whose old count was `old`, sized for `usable`
+/// processors when [`sized_workers`] is on: `sized` there, `old` else.
+pub fn pool_workers(old: usize, sized: usize) -> usize {
+    if sized_workers() { sized } else { old }
+}
+
 /// Whether `usable` logical processors make a small processor ([`SMALL`]).
 pub fn is_small(usable: usize) -> bool {
     usable <= SMALL

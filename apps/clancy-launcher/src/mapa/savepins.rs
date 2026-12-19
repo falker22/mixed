@@ -9,6 +9,14 @@
 //! are left out on purpose: an unmatched save item is declared as unmatched
 //! in the progress card, never guessed onto a pin.
 //!
+//! Wave-2 audit (2026-12-18): the CSV holds no further high-confidence
+//! rows — every `exata`/`alta`/`alta-sufixo-ambiguo` row is already in
+//! the table. The five `media` rows (magazine pins whose screenshot hash
+//! is not a known save key) stay out, and the remaining families (cards
+//! past 240, watches, meteorites, Kenton, Wyman, Ahol past 27) need the
+//! LootGoblinTracker tables, whose licence is unconfirmed, or an
+//! empirical save diff per category. Zero rows added, on purpose.
+//!
 //! Provenance and licence of the matching: the save names/hashes come from
 //! NotHGM/gta6-hash-database (MIT); the pin keys and world positions come
 //! from GTAVIMap (jeanropke; data reuse allowed, see [`super::gtavimap`])

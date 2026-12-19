@@ -70,7 +70,7 @@ impl Hub {
             self.say(false, error.to_string());
         }
         for id in toasts {
-            self.say(true, trf!("🏆 Conquista do jogo #{} desbloqueada", "🏆 Game achievement #{} unlocked", id));
+            self.say(true, trf!("Conquista do jogo #{} desbloqueada", "Game achievement #{} unlocked", id));
         }
     }
 
@@ -129,8 +129,64 @@ impl Hub {
         ui.add_space(12.0);
         bar(ui, ui.available_width(), done as f32 / rows.len().max(1) as f32);
         ui.add_space(14.0);
+        // Closest to done, so the next unlock is visible without hunting.
+        if let Some(next) = rows.iter().filter(|r| !r.unlocked() && r.pct > 0).max_by_key(|r| r.pct) {
+            ui.label(
+                RichText::new(trf!(
+                    "Mais perto de desbloquear: #{} com {}%",
+                    "Closest to unlocking: #{} at {}%",
+                    next.id,
+                    next.pct
+                ))
+                .font(font("semibold", 13.5))
+                .color(CYAN),
+            );
+            ui.add_space(10.0);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for (index, text) in [
+                tr!("Todas", "All"),
+                tr!("Desbloqueadas", "Unlocked"),
+                tr!("Faltando", "Locked"),
+                tr!("Secretas", "Secret"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                if pill(ui, text, self.game_ach_filter == index) {
+                    self.game_ach_filter = index;
+                }
+            }
+        });
+        ui.add_space(14.0);
+        let mut visible: Vec<_> = rows
+            .iter()
+            .filter(|r| match self.game_ach_filter {
+                1 => r.unlocked(),
+                2 => !r.unlocked(),
+                3 => r.hidden && !r.unlocked(),
+                _ => true,
+            })
+            .collect();
+        // Unlocked first (newest day first), then by progress, then id:
+        // the list reads as a trophy shelf, not a catalog dump.
+        visible.sort_by(|a, b| {
+            b.unlocked()
+                .cmp(&a.unlocked())
+                .then_with(|| b.day.cmp(&a.day))
+                .then_with(|| b.pct.cmp(&a.pct))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        if visible.is_empty() {
+            ui.label(
+                RichText::new(tr!("Nenhuma conquista do jogo neste filtro ainda.", "No game achievements in this filter yet."))
+                    .font(font("", 14.0))
+                    .color(SUB),
+            );
+        }
         let columns = ((ui.available_width() / 360.0) as usize).clamp(1, 3);
-        for row in rows.chunks(columns) {
+        for row in visible.chunks(columns) {
             ui.columns(columns, |uis| {
                 for (ui, item) in uis.iter_mut().zip(row) {
                     game_card(ui, item);
@@ -615,12 +671,20 @@ fn game_card(ui: &mut egui::Ui, item: &gameach::Row) {
                     egui::Sides::new().shrink_left().spacing(8.0).show(
                         ui,
                         |ui| {
+                            // Tier by gamerscore, the only rarity signal the
+                            // catalog carries: 100G+ reads legendary, 50G+
+                            // epic, 25G+ rare. No invented rarity beyond it.
                             let label = if done {
                                 tr!("DESBLOQUEADA", "UNLOCKED")
                             } else if item.hidden {
                                 tr!("SECRETA", "SECRET")
                             } else {
-                                tr!("DO JOGO", "FROM THE GAME")
+                                match item.gamerscore {
+                                    Some(g) if g >= 100 => tr!("LENDÁRIA · DO JOGO", "LEGENDARY · FROM THE GAME"),
+                                    Some(g) if g >= 50 => tr!("ÉPICA · DO JOGO", "EPIC · FROM THE GAME"),
+                                    Some(g) if g >= 25 => tr!("RARA · DO JOGO", "RARE · FROM THE GAME"),
+                                    _ => tr!("DO JOGO", "FROM THE GAME"),
+                                }
                             };
                             ui.label(
                                 RichText::new(label)
@@ -665,7 +729,7 @@ fn game_card(ui: &mut egui::Ui, item: &gameach::Row) {
                         let text = if item.day.is_empty() {
                             tr!("✓ Desbloqueada · 100%", "✓ Unlocked · 100%").to_owned()
                         } else {
-                            trf!("✓ Desbloqueada em {} · 100%", "✓ Unlocked on {} · 100%", short_day(&item.day))
+                            trf!("✓ Desbloqueada em {} · 100%", "✓ Unlocked on {} · 100%", full_day(&item.day))
                         };
                         ui.label(RichText::new(text).font(font("bold", 12.5)).color(GOLD));
                     } else {
@@ -745,6 +809,14 @@ fn achievement_card(ui: &mut egui::Ui, item: &achievements::Ach, day: Option<&st
                 });
             });
         });
+}
+
+fn full_day(day: &str) -> String {
+    match day.splitn(3, '-').collect::<Vec<_>>().as_slice() {
+        [y, m, d] if !crate::mapa::util::en() => format!("{d}/{m}/{y}"),
+        [y, m, d] => format!("{m}/{d}/{y}"),
+        _ => day.to_owned(),
+    }
 }
 
 fn short_day(day: &str) -> String {

@@ -1044,7 +1044,10 @@ fn workers() -> &'static Workers {
         more: std::sync::Condvar::new(),
     });
     STARTED.call_once(|| {
-        let n = std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6);
+        // Sized for the processor (CLANCY_SIZED_WORKERS, Mixed): a third of
+        // it instead of a quarter — on 12 processors, 4 instead of 3.
+        let cpus = clancy_core::processors::usable();
+        let n = clancy_core::processors::pool_workers((cpus / 4).clamp(2, 6), (cpus / 3).clamp(2, 6));
         for i in 0..n {
             let _ = std::thread::Builder::new().name(format!("clancy-wide-{i}")).spawn(move || {
                 crate::host::frame_thread();

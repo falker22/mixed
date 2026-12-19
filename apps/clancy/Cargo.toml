@@ -52,6 +52,8 @@ tracy = ["clancy-tracy/tracy"]
 # NVIDIA's Aftermath on Windows (`clancy-gpu` `aftermath.rs`, `CLANCY_AFTERMATH`): built only
 # when asked for (`--features aftermath`).
 aftermath = ["clancy-hle/aftermath"]
+# PGO training build (see pgo/README.md); never in a shipped build.
+pgo-instrument = ["clancy-hle/pgo-instrument"]
 
 [lints]
 workspace = true

@@ -47,6 +47,16 @@ behind its own switch, credited where they land below.
   (CLANCY_DSTORAGE_PRIORITY chooses), is ka1qux's, ka1qux/clancy-larp
   commits d76f20bb and 9b2a620e (GPL-3.0-or-later).
 
+- Descriptor record stripes (motor 6): the record stripes widened from
+  64 to 4,096 with an XOR-folded slot index
+  (CLANCY_DESCRIPTOR_RECORD_STRIPES, on by default) follow VODKA-RDNA
+  (https://github.com/VGLALALA/vodka-rdna, GPL-3.0) pull request #204
+  by xoykor, itself a port from upstream VODKA
+  (https://github.com/skuza-oss/vodka, GPL-3.0); adapted here, the old
+  mapping kept behind the switch for same-spot measurement. Parking a
+  contending reader on the stripe address (CLANCY_DESCRIPTOR_PARK, off
+  by default for the experiment) is the same pull request's other half.
+
 Clancy: origin of the code and notices
 ======================================
 

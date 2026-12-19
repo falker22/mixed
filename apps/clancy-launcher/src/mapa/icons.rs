@@ -70,10 +70,12 @@ pub fn kind_color(key: &str, fallback: [u8; 3]) -> Color32 {
 /// Glifo solto do mapa (sem círculo): sombra, halo branco e o desenho na cor
 /// do item. `s` é a meia-caixa do glifo; o traço acompanha a grade 24.
 fn draw_loose(painter: &Painter, center: Pos2, s: f32, key: &str, color: Color32, dim: bool) {
-    let w = (s * 0.20).clamp(1.8, 2.6);
-    // Sombra deslocada, depois halo: o mesmo glifo em traço mais grosso atrás.
-    draw_glyph_w(painter, center + vec2(0.0, 1.6), s, key, Color32::from_black_alpha(if dim { 70 } else { 110 }), w + 2.6);
-    draw_glyph_w(painter, center, s, key, Color32::from_white_alpha(if dim { 150 } else { 235 }), w + 2.6);
+    let w = (s * 0.17).clamp(1.5, 2.3);
+    // Halo é só contorno fino do próprio glifo (build 20: +2.6 de traço
+    // preenchia os glifos em anel e virava disco/círculo). Sombra deslocada
+    // fina atrás, branco levemente mais grosso, sem preencher nada.
+    draw_glyph_w(painter, center + vec2(0.0, 1.4), s, key, Color32::from_black_alpha(if dim { 60 } else { 95 }), w + 1.3);
+    draw_glyph_w(painter, center, s, key, Color32::from_white_alpha(if dim { 140 } else { 225 }), w + 1.3);
     draw_glyph_w(painter, center, s, key, color, w);
 }
 
@@ -128,7 +130,7 @@ pub fn draw_pin(
 /// sobre a contagem — nunca pinos sobrepostos.
 pub fn draw_cluster(painter: &Painter, at: Pos2, count: usize, key: &str, fallback_rgb: [u8; 3], all_taken: bool) {
     let accent = kind_color(key, fallback_rgb);
-    let r = (17.0 + (count as f32).log2() * 2.4).clamp(19.0, 27.0) * if all_taken { 0.8 } else { 1.0 };
+    let r = (14.0 + (count as f32).log2() * 2.0).clamp(16.0, 23.0) * if all_taken { 0.8 } else { 1.0 };
     painter.circle_filled(at + vec2(0.0, 3.0), r + 0.5, Color32::from_black_alpha(90));
     let ring = if all_taken { accent.gamma_multiply(0.45) } else { accent };
     painter.circle(at, r, Color32::from_rgba_unmultiplied(16, 24, 40, if all_taken { 190 } else { 235 }), Stroke::new(2.6, ring));

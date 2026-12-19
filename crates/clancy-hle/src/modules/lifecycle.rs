@@ -23,6 +23,26 @@ use windows_sys::core::{PCSTR, PCWSTR};
 
 use crate::{HleModule, hle_export};
 
+/// Mixed, PGO training build only: write the LLVM profile once before a
+/// normal end. `TerminateProcess` skips the CRT atexit handler that
+/// would write the `.profraw`, so without this a training session
+/// produces no profile. Repeated calls append cumulative counters, so
+/// a `Once` guards it. Inert without the feature.
+fn flush_pgo_profile() {
+    #[cfg(feature = "pgo-instrument")]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            unsafe extern "C" {
+                fn __llvm_profile_write_file() -> i32;
+            }
+            // SAFETY: the symbol exists in the instrumented build this
+            // feature is only ever enabled for.
+            let _ = unsafe { __llvm_profile_write_file() };
+        });
+    }
+}
+
 type Routine = extern "system" fn(quiesced: u8, context: *mut c_void);
 
 // Port of VIctory's constrained-before-quiesced delivery. A desktop host
@@ -425,6 +445,7 @@ pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
         clancy_tracy::thread_name("clancy: end deadline");
         std::thread::sleep(SUSPEND_DEADLINE + END_DEADLINE);
         tracing::warn!(seconds = (SUSPEND_DEADLINE + END_DEADLINE).as_secs(), "title: still running after the end began; the process is ended now");
+        flush_pgo_profile();
         // SAFETY: ends this process.
         unsafe { TerminateProcess(GetCurrentProcess(), 0) };
     });
@@ -523,6 +544,7 @@ fn end() {
         let step = *step.lock().unwrap_or_else(|e| e.into_inner());
         tracing::warn!(step, seconds = CLEANUP_DEADLINE.as_secs(), "title: the end's cleanup did not finish; the process is ended without it");
     }
+    flush_pgo_profile();
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }

@@ -208,14 +208,17 @@ pub fn load() -> Map {
         hidden: read("filtros.txt").lines().map(str::trim).filter(|l| {
             !l.is_empty()
                 && !l.starts_with("edicao=")
-                && !matches!(*l, "so-confirmados" | "filtros-iniciais" | "icones=baloes" | "aviso-fora=nao" | "esconder-pegos" | "mapa=noite" | "painel=escondido" | "icones=atlas")
+                && !matches!(*l, "so-confirmados" | "filtros-iniciais" | "icones=baloes" | "icones2=baloes" | "aviso-fora=nao" | "esconder-pegos" | "mapa=noite" | "painel=escondido" | "icones=atlas" | "icones2=atlas")
         }).map(str::to_owned).collect(),
-        balloons: read("filtros.txt").lines().any(|l| l.trim() == "icones=baloes"),
+        // Mixed (2026-12-18): icon style keys renamed icones= -> icones2= once,
+        // so a saved classic-atlas/balloon choice from before the loose-glyph
+        // icons resets to loose glyphs; re-ticking the checkbox saves the new key.
+        balloons: read("filtros.txt").lines().any(|l| l.trim() == "icones2=baloes"),
         no_popup: read("filtros.txt").lines().any(|l| l.trim() == "aviso-fora=nao"),
         hide_taken: read("filtros.txt").lines().any(|l| l.trim() == "esconder-pegos"),
         night_map: read("filtros.txt").lines().any(|l| l.trim() == "mapa=noite"),
         panel_hidden: read("filtros.txt").lines().any(|l| l.trim() == "painel=escondido"),
-        use_atlas_pins: read("filtros.txt").lines().any(|l| l.trim() == "icones=atlas"),
+        use_atlas_pins: read("filtros.txt").lines().any(|l| l.trim() == "icones2=atlas"),
         defaults_set: read("filtros.txt").lines().any(|l| l.trim() == "filtros-iniciais"),
         wrong: read("nao-estava.txt").lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect(),
         fixed: read("posicoes-corrigidas.txt")
@@ -245,7 +248,7 @@ pub fn save(map: &Map) -> Result<()> {
         filters.push("so-confirmados");
     }
     if map.balloons {
-        filters.push("icones=baloes");
+        filters.push("icones2=baloes");
     }
     if map.no_popup {
         filters.push("aviso-fora=nao");
@@ -260,7 +263,7 @@ pub fn save(map: &Map) -> Result<()> {
         filters.push("painel=escondido");
     }
     if map.use_atlas_pins {
-        filters.push("icones=atlas");
+        filters.push("icones2=atlas");
     }
     if map.defaults_set {
         filters.push("filtros-iniciais");

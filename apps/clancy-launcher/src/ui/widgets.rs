@@ -236,16 +236,6 @@ pub(super) fn button(ui: &mut egui::Ui, s: &str, primary: bool, min_width: f32, 
 }
 
 /// An information bar (`warn`: the warning's colour and glyph).
-/// The medal of the `n`th supporter (from 0): gold, silver, bronze, then the plain field.
-pub(super) fn medal_colour(n: usize) -> Color32 {
-    match n {
-        0 => Color32::from_rgb(0xE8, 0xB9, 0x31),
-        1 => Color32::from_rgb(0xB8, 0xC0, 0xCC),
-        2 => Color32::from_rgb(0xC9, 0x81, 0x4A),
-        _ => c::FIELD_HOVER,
-    }
-}
-
 /// A key cap (a key's name on a rounded key), clicked to change it; `waiting` lights it.
 pub(super) fn keycap(ui: &mut egui::Ui, s: &str, waiting: bool, known: bool) -> egui::Response {
     let font = strong();

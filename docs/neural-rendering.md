@@ -1,37 +1,53 @@
 # Neural Rendering (AMD) — estado e plano
 
-Desligado por padrão. `CLANCY_NR=1` liga a sonda; o passe ainda não está
-ligado, então a imagem não muda.
+Desligado por padrão. `CLANCY_NR=1` liga a sonda e o handshake;
+`CLANCY_NR_SCALE=50|75|100` (padrão 75) é a escala do modelo que o passe
+vai usar. O passe ainda não está ligado: a imagem não muda.
 
-## O que existe hoje (fatia 1, plumbing)
+## Correção de premissa (18/12/2026)
 
-- `crates/clancy-gpu/src/nr.rs`: toggle `CLANCY_NR`, sonda do pacote
-  opcional `nr\` ao lado do executável (ou `CLANCY_NR_PATH`), log honesto do
-  que achou: sem pacote, sem backend, sem modelo, ou pronto.
-- Backend esperado: DLSSNR-AMD de mochizuki0323 (MIT), como
-  `nr\dlssnr_amd.dll`, pacote separado — nada dele entra neste repo.
-- Modelo: é da NVIDIA. Nunca redistribuído, nunca baixado. O usuário extrai
-  da própria `nvngx_dlssnr.dll` e coloca o `.bin` em `nr\`.
+Três runtimes dividem o nome DLSSNR-AMD, e só um tem ABI pública:
 
-## Guias já disponíveis na árvore
+- **lmxxf / Mochizuki C ABI** (`LmxxfNrGetApi`, ABI 1, negociação por
+  `struct_size`; lmxxf MIT, host OpenNR GPL-3.0): é contra ela que a
+  Mixed fala. Pacote: `nr\MochizukiNrRuntime.dll` (ou
+  `LmxxfNrRuntime.dll`) + `nr\dlssnr-amd\dlssnr.bin` /
+  `dlssnr-small.bin` + shaders do pacote.
+- **Daniel 0.9.0** (o instalado no PC do Fernando, via AMDNR
+  0.3.5.8.32): proprietário, sem ABI publicada, licença proíbe embutir
+  em outro launcher. Nunca chamado daqui; o caminho legítimo é rodar o
+  AMDNR/NeuralHub por fora.
+- **AMDNR 0.3.5.8.32**: C-ABI própria citada nas releases, fonte ainda
+  não publicada (prometida pra v0.3.6). Sem header, compatibilidade não
+  se assume.
 
-Ray Reconstruction (`crates/clancy-gpu/src/dlssd.rs`) já reúne depth,
-motion vectors e G-buffer por frame, com fallback declarado. O passe NR
-consome os mesmos guias; não precisa de captura nova.
+A fatia 1 sondava `nr\dlssnr_amd.dll`, arquivo que não existe em nenhum
+runtime. Corrigido.
 
-## Fatias seguintes
+## O que existe hoje (fatia 2)
 
-1. **Carregamento**: LoadLibrary do backend, handshake de versão, recusa
-   limpa com log se a ABI não bater. A versão do NR instalada no PC do
-   Fernando ainda não foi informada — é o primeiro dado antes desta fatia.
-2. **Passe**: dispatch neural sobre a cor pós-upscaler, antes do frame
-   generation, escalas 50/75/100%, fallback pra imagem sem NR em qualquer
-   falha, custo por frame no log.
-3. **Launcher**: toggle na página de qualidade, estado do pacote visível,
-   medição A/B no mesmo ponto (frame time real separado do FPS com FG).
+- Sonda do layout real do pacote e log honesto de cada estado.
+- Handshake: carrega a DLL só com `CLANCY_NR=1`, resolve
+  `LmxxfNrGetApi`, pede ABI 1 no tamanho legado documentado (136) e só
+  aceita status 0. Recusa = NR desligado, imagem intacta. A tabela de
+  funções ainda não é usada: as duas variantes publicadas do header
+  divergiram depois do prefixo legado.
+- Modelo: é da NVIDIA. Nunca redistribuído, nunca baixado. O usuário
+  extrai da própria `nvngx_dlssnr.dll` (310.8.0 ou 310.9.16).
+
+## Bloqueio do passe ativo, com evidência
+
+O runtime foi desenhado pra rodar **antes do upscaler**, escrevendo num
+`private_output` que o SR consome, com a command list cortada em duas
+metades e fences entre D3D12 e o device Vulkan próprio. O plano antigo
+(dispatch pós-upscaler, antes do FG) diverge desse desenho. Antes de
+codar o passe é preciso decidir onde a lista da Mixed corta com
+segurança e fixar qual variante de header (lmxxf upstream × OpenNR)
+casa com o pacote que o Fernando montar. Guias depth/motion já existem
+via Ray Reconstruction (`dlssd.rs`); depth é opcional na ABI.
 
 ## Critério de ficar
 
-Ligado só se, medido no PC do Fernando (RX 9070 XT, 1440p), o custo a 75%
-ficar dentro do orçamento combinado e a imagem for preferida lado a lado.
-NR não é lossless: é decisão visual dele.
+Ligado só se, medido no PC do Fernando (RX 9070 XT, 1440p), o custo a
+75% ficar dentro do orçamento combinado e a imagem for preferida lado a
+lado. NR não é lossless: é decisão visual dele.

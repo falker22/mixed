@@ -84,23 +84,6 @@ pub fn fetch() -> anyhow::Result<Vec<Donor>> {
     Ok(parse(&clancy_net::text(DONORS_URL)?))
 }
 
-/// An amount in cents as reais: `R$ 1.234,50`, the cents left out when none.
-pub fn reais(cents: u64) -> String {
-    let whole = cents / 100;
-    let digits = whole.to_string();
-    let mut grouped = String::new();
-    for (n, d) in digits.chars().enumerate() {
-        if n > 0 && (digits.len() - n).is_multiple_of(3) {
-            grouped.push('.');
-        }
-        grouped.push(d);
-    }
-    match cents % 100 {
-        0 => format!("R$ {grouped}"),
-        rest => format!("R$ {grouped},{rest:02}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,10 +123,4 @@ mod tests {
         assert_eq!(d[0].message.chars().count(), MESSAGE_CHARS);
     }
 
-    #[test]
-    fn amounts_read_as_reais() {
-        assert_eq!(reais(500), "R$ 5");
-        assert_eq!(reais(1250), "R$ 12,50");
-        assert_eq!(reais(123_456_705), "R$ 1.234.567,05");
-    }
 }

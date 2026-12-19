@@ -62,6 +62,9 @@ windows-sys = { workspace = true, features = [
 diagnostics = ["clancy-gpu/diagnostics", "clancy-loader/diagnostics"]
 # NVIDIA's Aftermath (`clancy-gpu` `aftermath.rs`).
 aftermath = ["clancy-gpu/aftermath"]
+# PGO training build only: flush the LLVM profile before the normal
+# TerminateProcess end, which skips the atexit handler that writes it.
+pgo-instrument = []
 
 [lints]
 workspace = true

@@ -86,3 +86,5 @@ Thumbs.db
 /launcher/launcher.ini
 !crates/clancy-gpu/src/rt_omm_bake/bake.dxil
 __pycache__/
+*.profraw
+!pgo/raw/*.profraw

@@ -32,6 +32,8 @@ pub struct Hub {
     pub mapv: mapview::State,
     messages: Vec<(bool, String, std::time::Instant)>,
     achievement_filter: usize,
+    /// Filter of the game list: all, unlocked, locked, secret.
+    game_ach_filter: usize,
     /// The group shown on the Achievements page ("" for all).
     achievement_group: String,
     unlocked: std::collections::BTreeMap<String, String>,

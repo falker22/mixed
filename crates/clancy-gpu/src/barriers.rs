@@ -449,22 +449,42 @@ pub(crate) fn record_textures(list: &ID3D12GraphicsCommandList, barriers: &[Text
 /// depth plane's twin into the plane (`crate::host::HostList::twin_out`),
 /// where an entry takes the whole texture out of UNORDERED_ACCESS.
 pub(crate) fn depth_written(texture: &crate::resource::HostTexture) -> [Texture; 2] {
+    depth_written_from(texture, LAYOUT_COMMON)
+}
+
+/// The barriers that take the whole of a depth texture from layout
+/// `from` to DEPTH_STENCIL_WRITE and back: around the sun shadows'
+/// publish pass (`crate::sunshadow`), which may stand where the title
+/// has already barriered the atlas to its read layout. The access
+/// named for `from` is the one that layout is read with here.
+pub(crate) fn depth_written_from(
+    texture: &crate::resource::HostTexture,
+    from: u32,
+) -> [Texture; 2] {
     use windows::core::Interface;
     let resource = texture.texture.as_raw();
-    let (common, write) = (LAYOUT_COMMON, LAYOUT_DEPTH_STENCIL_WRITE);
+    let access = match from {
+        LAYOUT_GENERIC_READ | LAYOUT_SHADER_RESOURCE | LAYOUT_DIRECT_GENERIC_READ => {
+            ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE
+        }
+        LAYOUT_DEPTH_STENCIL_READ => 0x40,
+        LAYOUT_COPY_SOURCE => ACCESS_COPY_SOURCE,
+        LAYOUT_COPY_DEST => ACCESS_COPY_DEST,
+        _ => ACCESS_COMMON,
+    };
     [
         Texture {
             sync: [SYNC_ALL, SYNC_DEPTH_STENCIL],
-            access: [ACCESS_COMMON, ACCESS_DEPTH_STENCIL_WRITE],
-            layout: [common, write],
+            access: [access, ACCESS_DEPTH_STENCIL_WRITE],
+            layout: [from, LAYOUT_DEPTH_STENCIL_WRITE],
             resource,
             sub: WHOLE,
             flags: 0,
         },
         Texture {
             sync: [SYNC_DEPTH_STENCIL, SYNC_ALL],
-            access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_COMMON],
-            layout: [write, common],
+            access: [ACCESS_DEPTH_STENCIL_WRITE, access],
+            layout: [LAYOUT_DEPTH_STENCIL_WRITE, from],
             resource,
             sub: WHOLE,
             flags: 0,

@@ -90,6 +90,12 @@ pub mod dlssd;
 pub mod dlssfg;
 pub mod nr;
 pub mod gbuffer;
+pub mod costs;
+pub(crate) mod guided;
+pub mod motion;
+pub mod radar;
+pub mod situation;
+pub(crate) mod regionwaits;
 pub mod whereabouts;
 pub mod latewarp;
 /// The programs of the title's depth of field, listed; nothing acts on them yet.
@@ -161,6 +167,7 @@ pub mod shader_replace;
 pub mod sharpen;
 mod memory;
 mod shadow;
+pub mod sunshadow;
 mod safecopy;
 mod staging;
 #[cfg(feature = "diagnostics")]

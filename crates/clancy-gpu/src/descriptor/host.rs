@@ -2650,6 +2650,40 @@ pub(crate) fn buffer_copy_watched(
         && address - base < width.max(1)
         && let Some(shadow) = crate::shadow::found(base, width)
     {
+        // Mixed extent probe (see `shadow::register`): an extent
+        // reaching taken memory answered by a window is the build 25
+        // regions ERROR's ask; log the view's kind and ranges so the
+        // next log says whether the view itself reads the taken part
+        // and whether any entry held the extent.
+        if shadow.window() && crate::regions::touches_taken(base as usize, width as usize) {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SAID: AtomicU64 = AtomicU64::new(0);
+            let nth = SAID.fetch_add(1, Ordering::Relaxed) + 1;
+            if nth <= 16 || nth.is_power_of_two() {
+                let kind = match view {
+                    View::Placed(uav, ..) => if *uav { "placed-uav" } else { "placed" },
+                    View::Shader(..) => "shader",
+                    View::Unordered(..) => "unordered",
+                    _ => "other",
+                };
+                let (copy_start, copy_len) = shadow.extent();
+                tracing::warn!(
+                    nth,
+                    frame = crate::frame::current(),
+                    kind,
+                    view_at = format_args!("{address:#x}"),
+                    view_len = len,
+                    extent_at = format_args!("{base:#x}"),
+                    extent_len = width,
+                    copy_at = format_args!("{copy_start:#x}"),
+                    copy_len,
+                    taken = ?crate::regions::taken_meeting(base as usize, width as usize)
+                        .iter().map(|a| format!("{a:#x}")).collect::<Vec<_>>(),
+                    view_reads_taken = crate::regions::touches_taken(address as usize, len as usize),
+                    "extent probe: a window answers an extent reaching taken memory"
+                );
+            }
+        }
         return Some((Some(((shadow, address, len), (base, width))), watch));
     }
     let found = crate::shadow::found(address, len).map(|shadow| ((shadow, address, len), (address, len)));

@@ -408,6 +408,10 @@ pub(crate) struct State {
     blend: Option<[f32; 4]>,
     stencil: Option<u32>,
     depth_bounds: Option<[f32; 2]>,
+    /// The sun shadows' redirected C2 cascade pass on this list
+    /// (`crate::sunshadow`), while the host list holds the private
+    /// target in place of the title's atlas tile.
+    sun_pass: Option<crate::sunshadow::Pass>,
     /// The quad sample mask the title set since it last set a pipeline
     /// ([`State::set_quad_mask`]); none: the pipeline's own sample mask on all
     /// four pixels of the quad. A host list that continues this one after a
@@ -2917,6 +2921,7 @@ impl State {
             blend,
             stencil,
             depth_bounds,
+            sun_pass,
             quad_mask,
             quad_classed,
             quad_bits,
@@ -2977,6 +2982,9 @@ impl State {
         *blend = None;
         *stencil = None;
         *depth_bounds = None;
+        // Dropped unpublished: the list is reset, and the private
+        // target's next mirrored clear starts it again.
+        *sun_pass = None;
         *quad_mask = None;
         *quad_classed = None;
         *quad_bits = 0;
@@ -3294,6 +3302,7 @@ impl State {
         if crate::host::host().is_none() {
             return;
         }
+        self.sun_publish(list);
         self.target_handles.clear();
         self.target_handles.extend_from_slice(handles);
         self.depth_handle = depth;
@@ -3330,6 +3339,7 @@ impl State {
         if crate::host::host().is_none() {
             return;
         }
+        self.sun_publish(list);
         self.target_handles.clear();
         self.target_handles.extend_from_slice(handles);
         self.depth_handle = depth;
@@ -3433,6 +3443,11 @@ impl State {
 
     pub(crate) fn set_viewports(&mut self, list: &HostList, viewports: &[D3D12_VIEWPORT]) {
         if self.cache_viewports(viewports) {
+            // The title's viewport overwrites the sun pass's scaled
+            // one; the next cascade draw puts the scaled one back.
+            if let Some(pass) = &mut self.sun_pass {
+                pass.unapplied();
+            }
             crate::draw::viewports(list, viewports);
         }
     }
@@ -3448,6 +3463,9 @@ impl State {
 
     pub(crate) fn set_scissors(&mut self, list: &HostList, rects: &[RECT]) {
         if self.cache_scissors(rects) {
+            if let Some(pass) = &mut self.sun_pass {
+                pass.unapplied();
+            }
             crate::draw::scissors(list, rects);
         }
     }
@@ -3570,6 +3588,12 @@ impl State {
         }
         if let Some([min, max]) = self.depth_bounds {
             crate::draw::depth_bounds(list, min, max);
+        }
+        // The title's state stands again; a sun pass open across the
+        // cut re-applies its scaled state at its next cascade draw,
+        // or publishes at the next draw or dispatch that is not one.
+        if let Some(pass) = &mut self.sun_pass {
+            pass.unapplied();
         }
     }
 
@@ -3727,6 +3751,60 @@ impl State {
         self.prepare_for(list, indexed, false)
     }
 
+    /// The sun shadows' private C2 target (`crate::sunshadow`): an
+    /// open pass published and the title's state put back, the host
+    /// pipeline, roots and heaps forgotten (the publish bound its
+    /// own). Before a draw or dispatch that is not a cascade draw,
+    /// and before the title sets other targets.
+    fn sun_publish(&mut self, list: &HostList) {
+        if self.sun_pass.is_none() {
+            return;
+        }
+        crate::sunshadow::publish(list, &mut self.sun_pass);
+        self.host_pipeline = 0;
+        self.host_roots = [0; 2];
+        self.host_heaps = [0; 2];
+        self.targets_noted = None;
+        if self.targets_set {
+            self.targets_viewed(list);
+        }
+        if !self.viewports.is_empty() {
+            crate::draw::viewports(list, &self.viewports);
+        }
+        if !self.scissors.is_empty() {
+            crate::draw::scissors(list, &self.scissors);
+        }
+    }
+
+    /// Whether the draw about to be prepared is a C2 cascade draw
+    /// the private target takes; an open pass that does not stand
+    /// for it is published first.
+    fn sun_cascade(&mut self, list: &HostList) -> bool {
+        if !crate::sunshadow::ultra() {
+            return false;
+        }
+        let depth_desc = self.depth_view.and_then(|record| record.depth_desc());
+        let cascade = crate::sunshadow::is_cascade(
+            self.targets.len(),
+            self.depth as This,
+            depth_desc.as_ref(),
+            &self.viewports,
+            &self.scissors,
+        );
+        if !cascade
+            || (self.sun_pass.is_some()
+                && !crate::sunshadow::standing(
+                    &self.sun_pass,
+                    self.depth as This,
+                    &self.viewports,
+                    &self.scissors,
+                ))
+        {
+            self.sun_publish(list);
+        }
+        cascade
+    }
+
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
     fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
         if crate::pipeline::is_skipped(self.pipeline as This) {
@@ -3744,8 +3822,23 @@ impl State {
             once!("rectangle pipeline: drawn with another topology");
         }
         let p = self.quad_pipeline(p);
+        let sun_cascade = self.sun_cascade(list);
         if !self.bind(list, p, false) {
             return false;
+        }
+        if sun_cascade {
+            // After the bind: it may have put the title's state back
+            // (`set_again`), and the scaled state goes over it.
+            let depth_desc = self.depth_view.and_then(|record| record.depth_desc());
+            crate::sunshadow::enter(
+                list,
+                &mut self.sun_pass,
+                self.targets.len(),
+                self.depth as This,
+                depth_desc.as_ref(),
+                &self.viewports,
+                &self.scissors,
+            );
         }
         if !self.input_buffers(list, p.slots, indexed) {
             return false;
@@ -4979,6 +5072,9 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
+        // A dispatch may read the atlas (the resolve): the private
+        // C2 tile is published into it first.
+        self.sun_publish(list);
         if !self.bind(list, p, true) {
             list.draw_counts.dropped();
             return;
@@ -7841,6 +7937,9 @@ impl State {
             // scratch buffer, or in the host copy itself.
             (bounded, at)
         };
+        if kind == DISPATCH {
+            self.sun_publish(list);
+        }
         let ran = match kind {
             DRAW | INDEXED => self.prepare(list, kind == INDEXED),
             MESH => self.prepare_for(list, false, true),

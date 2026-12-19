@@ -2221,6 +2221,17 @@ extern "system" fn clear_dsv(
         list.list
             .ClearDepthStencilView(dsv, D3D12_CLEAR_FLAGS(planes), depth, stencil, rects)
     };
+    // The sun shadows' private C2 target starts where the atlas tile
+    // starts (`crate::sunshadow`): the same clear, scaled, where the
+    // cleared view is the atlas.
+    crate::sunshadow::clear_mirror(
+        list,
+        record.resource,
+        planes,
+        depth,
+        stencil,
+        rects,
+    );
 }
 
 /// `CopyMemoryToMemoryX(destination, source, size, flags)`: GPU addresses

@@ -842,6 +842,22 @@ mod sampler {
                 Tone::Fixed,
             ));
         }
+        // What is heavy now (Mixed, [`crate::costs`]): the heaviest render
+        // phases with the option behind each, and the card's wait between
+        // lists; only while CLANCY_CARD_TIMES measures them.
+        if let Some((heavy, idle)) = crate::costs::heaviest(4)
+            && !heavy.is_empty()
+        {
+            rows.push(Row { band: Band::Plain, spans: vec![span(0, clancy_core::i18n::text("perf.heavy_now"), Tone::Dim)] });
+            for c in heavy {
+                let option = c.setting.map_or_else(String::new, |s| format!("  {s}"));
+                let tone = if c.ms >= 3.0 { Tone::Fixed } else { Tone::Value };
+                rows.push(line(clancy_core::i18n::text(c.label), format!("{:.1} ms{option}", c.ms), tone));
+            }
+            if idle >= 1.0 {
+                rows.push(line(clancy_core::i18n::text("perf.card_waits"), format!("{idle:.1} ms"), Tone::Fixed));
+            }
+        }
         // NVIDIA Reflex 2 Frame Warp (Latewarp): live warp angle + sub-frame input boost.
         if let Some(lw) = f.warp {
             let (val, tone) = if lw.paused_fg {

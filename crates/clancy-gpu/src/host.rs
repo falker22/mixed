@@ -70,8 +70,13 @@ thread_local! {
 struct Held {
     lists: Vec<Option<ID3D12CommandList>>,
     value: u64,
-    since: std::time::Instant,
+    /// When the batch must go out at the latest.
+    until: std::time::Instant,
 }
+
+/// Graphics submissions the guided join sent at once, the card having too
+/// little queued to hold them (diagnostics).
+static GUIDED_SENT_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Held graphics batches made and sent with the next (diagnostics).
 static JOINED: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
@@ -2321,14 +2326,13 @@ fn join_watch() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         let _ = std::thread::Builder::new().name("clancy-join-submits".into()).spawn(|| {
-            let most = std::time::Duration::from_micros(crate::perf_flags::JOIN_MOST_US);
             let mut said = std::time::Instant::now();
             loop {
                 std::thread::sleep(std::time::Duration::from_micros(250));
                 let Some(host) = host_if_initialized() else { continue };
                 {
                     let mut held = host.held.lock().unwrap_or_else(|e| e.into_inner());
-                    if held.as_ref().is_some_and(|h| h.since.elapsed() >= most)
+                    if held.as_ref().is_some_and(|h| std::time::Instant::now() >= h.until)
                         && let Some(h) = held.take()
                     {
                         host.send_held(h);
@@ -2338,6 +2342,11 @@ fn join_watch() {
                     said = std::time::Instant::now();
                     let [made, joined, alone] = JOINED.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
                     tracing::info!(made, joined, sent_alone = alone, "join submits (CLANCY_JOIN_SUBMITS): graphics submissions held, joined with the next, and sent alone in the last 10 s");
+                    if crate::perf_flags::guided_submits() {
+                        let pace = crate::guided::GRAPHICS.lock().unwrap_or_else(|e| e.into_inner()).us_per_submission;
+                        let now = GUIDED_SENT_NOW.swap(0, Ordering::Relaxed);
+                        tracing::info!(us_per_submission = pace, sent_at_once = now, keep_us = crate::guided::KEEP_US, "guided submits (CLANCY_GUIDED_SUBMITS): the card's measured time per graphics submission, and submissions sent at once for too little queued work, in the last 10 s");
+                    }
                 }
             }
         });
@@ -11411,21 +11420,36 @@ impl Host {
         }
         // SAFETY: a plain query.
         let done = unsafe { self.fences[queue].GetCompletedValue() };
-        if submitted[queue] < done.saturating_add(crate::perf_flags::JOIN_BEHIND) {
-            return self.send_lists(submitted, queue, lists);
-        }
+        let now = std::time::Instant::now();
+        let hold = if crate::perf_flags::guided_submits() {
+            let mut pace = crate::guided::GRAPHICS.lock().unwrap_or_else(|e| e.into_inner());
+            pace.look(submitted[queue], done, now);
+            match pace.hold_us(submitted[queue], done) {
+                Some(us) => std::time::Duration::from_micros(us as u64),
+                None => {
+                    drop(pace);
+                    GUIDED_SENT_NOW.fetch_add(1, Ordering::Relaxed);
+                    return self.send_lists(submitted, queue, lists);
+                }
+            }
+        } else {
+            if submitted[queue] < done.saturating_add(crate::perf_flags::JOIN_BEHIND) {
+                return self.send_lists(submitted, queue, lists);
+            }
+            std::time::Duration::from_micros(crate::perf_flags::JOIN_MOST_US)
+        };
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut all, since) = match held.take() {
+        let (mut all, until) = match held.take() {
             Some(h) => {
                 JOINED[1].fetch_add(1, Ordering::Relaxed);
-                (h.lists, h.since)
+                // A batch already held keeps its own deadline, or this
+                // one's if that comes first (`guided::deadline`, tested).
+                (h.lists, crate::guided::deadline(now, hold, Some(h.until)))
             }
-            None => (Vec::new(), std::time::Instant::now()),
+            None => (Vec::new(), crate::guided::deadline(now, hold, None)),
         };
         all.extend(lists.iter().cloned());
-        if all.len() > crate::perf_flags::JOIN_MOST_LISTS
-            || since.elapsed() >= std::time::Duration::from_micros(crate::perf_flags::JOIN_MOST_US)
-        {
+        if all.len() > crate::perf_flags::JOIN_MOST_LISTS || now >= until {
             drop(held);
             return self.send_lists(submitted, queue, &all);
         }
@@ -11435,7 +11459,7 @@ impl Host {
         let value = submitted[queue];
         self.signalled[queue].store(value, Ordering::Release);
         JOINED[0].fetch_add(1, Ordering::Relaxed);
-        *held = Some(Held { lists: all, value, since });
+        *held = Some(Held { lists: all, value, until });
         drop(held);
         join_watch();
         Ok(value)
@@ -18087,6 +18111,8 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
 pub(crate) fn presented(result: windows::core::HRESULT) -> bool {
     if took(result) {
         crate::overlay::perf::presented();
+        crate::radar::tick();
+        crate::situation::presented();
         return true;
     }
     static SAID: Mutex<Vec<i32>> = Mutex::new(Vec::new());

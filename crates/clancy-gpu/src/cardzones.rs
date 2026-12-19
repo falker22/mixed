@@ -1009,6 +1009,8 @@ pub(crate) fn report() {
     // Per queue, by the waits put on it: how its submissions stood.
     let mut stood: Vec<String> = Vec::new();
     let mut phases_all: Vec<(f64, f64, f64, String)> = Vec::new();
+    // The graphics queue's time between lists, ms a frame ([`crate::costs`]).
+    let mut idle_graphics = 0.0;
     for queue in 0..2 {
         let hz = crate::host::host_if_initialized()
             .and_then(|h| h.queue_clock(queue))
@@ -1044,6 +1046,9 @@ pub(crate) fn report() {
                 all.push((ms(s.ticks) / frames, s.stretches as f64 / frames, ms(s.longest), name));
             }
         };
+        if queue == crate::queues::GRAPHICS {
+            idle_graphics = ms(gaps.all.ticks) / frames;
+        }
         gap(gaps.all, format!("{BETWEEN}{tag}"));
         gap(gaps.inside, format!("{BETWEEN}: lists of one submission{tag}"));
         gap(gaps.unsent, format!("{BETWEEN}: a submission not yet sent{tag}"));
@@ -1110,6 +1115,7 @@ pub(crate) fn report() {
         last_stage.len(),
         draws.join("; ")
     );
+    crate::costs::note(&phases_all.iter().map(|(ms, _, _, name)| (*ms, name.clone())).collect::<Vec<_>>(), idle_graphics);
     if !phases_all.is_empty() {
         phases_all.sort_by(|a, b| b.0.total_cmp(&a.0));
         let by_phase: Vec<String> = phases_all

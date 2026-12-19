@@ -38,8 +38,70 @@ impl App {
     }
 
     pub(super) fn page_tools(&mut self, ui: &mut egui::Ui) {
-        let keys = ["b_open", "b_zip", "b_clear", "b_clear_old", "b_report", "b_reset", "b_check", "b_import", "b_tdr_raise", "b_tdr_reset", "b_donate", "b_pix_copy"];
+        let keys = ["b_open", "b_zip", "b_clear", "b_clear_old", "b_report", "b_reset", "b_check", "b_import", "b_tdr_raise", "b_tdr_reset"];
         let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::TEXT).size().x) + 36.0).fold(120.0, f32::max);
+        head(ui, self.t("grp_health"), false);
+        {
+            let items = crate::health::check(self.hw.as_ref(), self.s.get("game_dir"), &self.root.dir, self.lang);
+            let note = items
+                .iter()
+                .map(|i| {
+                    let mark = match i.level {
+                        crate::health::Level::Ok => "[OK]",
+                        crate::health::Level::Warn => "[!]",
+                        crate::health::Level::Bad => "[X]",
+                        crate::health::Level::Unknown => "[?]",
+                    };
+                    format!("{mark} {}", i.text)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut fix = None;
+            card(ui, self.t("grp_health"), &format!("{note}\n{}", self.t("health_note")), true, |ui| {
+                if items.iter().any(|i| i.fix == Some(crate::health::Fix::Hags))
+                    && button(ui, self.t("b_health_hags"), false, bw, 32.0).clicked()
+                {
+                    fix = Some(crate::health::Fix::Hags);
+                }
+                if items.iter().any(|i| i.fix == Some(crate::health::Fix::VirtualMemory))
+                    && button(ui, self.t("b_health_vm"), false, bw, 32.0).clicked()
+                {
+                    fix = Some(crate::health::Fix::VirtualMemory);
+                }
+            });
+            if let Some(f) = fix {
+                crate::health::open_fix(f);
+            }
+        }
+        head(ui, self.t("grp_session"), false);
+        {
+            // Read once per launcher run: play.log is megabytes, the page redraws often.
+            static SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let layer_home = self.root.layer.as_ref().map(|l| l.home.clone());
+            let config = self.s.text();
+            let none = self.t("session_none").to_owned();
+            let note = SESSION.get_or_init(|| {
+                let Some(home) = layer_home else { return none };
+                let logs = home.join("logs");
+                let Ok(text) = std::fs::read_to_string(logs.join("play.log")) else { return none };
+                let r = crate::report::analyze(&crate::report::plain(&text));
+                if r.samples == 0 {
+                    return none;
+                }
+                let key = crate::report::config_key(&config);
+                let _ = crate::report::record_session(&logs, &r, &key, &paths::stamp_now());
+                format!(
+                    "FPS {:.1} · 1% {:.1} · {} {:.0} min · {} {}",
+                    r.fps_median,
+                    r.fps_p1,
+                    if matches!(self.lang, crate::texts::Lang::Pt) { "duração" } else { "length" },
+                    r.minutes,
+                    r.samples,
+                    if matches!(self.lang, crate::texts::Lang::Pt) { "medições" } else { "samples" }
+                )
+            });
+            card(ui, self.t("grp_session"), &format!("{note}\n{}", self.t("session_note")), true, |_| {});
+        }
         let layer = self.root.layer.clone();
         // The game's last crash, with what to try for its kind and the report.
         let crash = self.last_crash.get_or_insert_with(|| services::last_crash(layer.as_ref())).clone();
@@ -136,52 +198,6 @@ impl App {
                 act = "page";
             }
         });
-        if paths::upstream_services() { card(ui, self.t("t_donate"), self.t("t_donate_note"), true, |ui| {
-            if button(ui, self.t("b_donate"), false, bw, 32.0).clicked() {
-                act = "donate";
-            }
-            if button(ui, self.t("b_pix_copy"), false, bw, 32.0).clicked() {
-                act = "pix";
-            }
-        }); }
-        if paths::upstream_services() {
-            let note = format!(
-                "{}{}",
-                fmt(self.t("upd_current"), &[&self.root.version]),
-                match &self.check {
-                    Check::Idle => String::new(),
-                    Check::Checking(_) => self.t("upd_checking").to_owned(),
-                    Check::Latest => self.t("upd_latest").to_owned(),
-                    Check::New(r) => fmt(self.t("upd_new"), &[&r.version_text()]),
-                    Check::Failed(e) => fmt(self.t("upd_failed"), &[e]),
-                    Check::Dev => self.t("upd_dev").to_owned(),
-                }
-            );
-            let upd_label = match &self.check {
-                Check::New(r) => fmt(self.t("b_update"), &[&r.version_text()]),
-                _ => self.t("b_check").to_owned(),
-            };
-            let can = !matches!(self.check, Check::Dev | Check::Checking(_)) && self.task.is_none();
-            card(ui, self.t("t_update"), &note, true, |ui| {
-                ui.add_enabled_ui(can, |ui| {
-                    if button(ui, &upd_label, false, bw, 32.0).clicked() {
-                        act = "update";
-                    }
-                });
-                if let Check::New(r) = &self.check
-                    && button(ui, self.t("b_notes"), false, bw, 32.0).clicked()
-                {
-                    paths::open(&r.notes_url());
-                }
-            });
-            // The test channel: test builds (pre-releases) offered as updates too; a check again
-            // when it changes.
-            let tests_were = self.s.on("update_tests");
-            self.toggle_card(ui, "update_tests", "upd_tests", "upd_tests_note", true);
-            if tests_were != self.s.on("update_tests") && self.task.is_none() && !matches!(self.check, Check::Dev) {
-                self.start_check();
-            }
-        }
         if let Some(task) = &self.task
             && let Work::Update(_) = task.work
         {
@@ -252,12 +268,7 @@ impl App {
             }
             "reset" => self.ask(self.t("m_reset"), Kind::Question, Then::Reset),
             "page" => paths::open(paths::REPO_URL),
-            "donate" => paths::open(paths::DONATE_URL),
             "prepare" => self.prepare_shaders(),
-            "pix" => {
-                ui.ctx().copy_text(paths::PIX_CODE.to_owned());
-                self.say(self.t("m_pix_copied"), Kind::Info);
-            }
             "update" => self.on_update(),
             _ => {}
         }

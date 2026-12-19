@@ -7,6 +7,43 @@
 //! key is found in the file itself (the line with its action), so a reinstall, a newer version or
 //! a change made by hand is always what the page shows.
 
+use clancy_core::mixed_keys::{self, Chord};
+
+/// A row of the key editor: a layer shortcut of the registry
+/// (`mixed_keys::ACTIONS`, by index) or a game function ([`FUNCTIONS`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyTarget {
+    Layer(usize),
+    Game(usize),
+}
+
+/// How a declared conflict can be swapped, where it can: the two rows
+/// trade keys and neither is left doing two things or nothing.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SwapPlan {
+    /// Two layer shortcuts trade chords.
+    LayerLayer { other: usize },
+    /// Two game keys swap everything they do ([`swap_in`]).
+    GameGame,
+    /// A game function takes a layer shortcut's plain key; the layer
+    /// shortcut takes the function's old key.
+    GameLayer { layer: usize },
+    /// A layer shortcut takes a game function's key; the function
+    /// moves to `game_to` (the shortcut's old key where that is free).
+    LayerGame { game: usize, game_to: String },
+}
+
+/// A conflict declared before anything is applied: `target` was given
+/// `chord` (a game key is a plain chord), which `owner` already has.
+/// `swap` is `None` where swapping is refused (a fixed key).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct KeyConflict {
+    pub target: KeyTarget,
+    pub chord: Chord,
+    pub owner: String,
+    pub swap: Option<SwapPlan>,
+}
+
 /// A function the editor shows: its id (its text is `kb_<id>`), its key in the default file, and
 /// how its key is found: the first binding with this action (or `key:` reference), or, as
 /// `option:<name>`, an `[options]` key.
@@ -260,14 +297,66 @@ pub fn set_option(text: &str, key: &str, value: &str) -> String {
     lines.join(nl)
 }
 
-/// The key held down now, of [`KEYS`] (`down` reads one virtual-key code).
+/// The keys a game function can be captured on: [`KEYS`] and F8, F10
+/// and F11, so pressing one is answered (F8 is a fixed key, refused;
+/// F10 is the menu's while the menu is on it, a conflict to swap).
+pub const CAPTURE_KEYS: &[(&str, u16)] = &[("F8", 0x77), ("F10", 0x79), ("F11", 0x7A)];
+
+/// The key held down now, of [`KEYS`] and [`CAPTURE_KEYS`] (`down`
+/// reads one virtual-key code).
 pub fn pressed(down: &dyn Fn(u16) -> bool) -> Option<&'static str> {
-    KEYS.iter().find(|(_, vk)| down(*vk)).map(|(name, _)| *name)
+    KEYS.iter().chain(CAPTURE_KEYS).find(|(_, vk)| down(*vk)).map(|(name, _)| *name)
 }
 
-/// Whether any of [`KEYS`] is down.
+/// Whether any capturable key (or a modifier, or a mouse button) is down.
 pub fn any_down(down: &dyn Fn(u16) -> bool) -> bool {
-    KEYS.iter().any(|(_, vk)| down(*vk))
+    KEYS.iter().chain(CAPTURE_KEYS).any(|(_, vk)| down(*vk))
+        || [0x10u16, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5].iter().any(|vk| down(*vk))
+}
+
+/// A layer chord captured now: the modifiers held and the main key
+/// pressed with them. Escape alone is the cancel, returned as its
+/// plain chord (no registry chord can be Escape). A modifier alone
+/// captures nothing yet: the chord is still being pressed.
+pub fn pressed_layer(down: &dyn Fn(u16) -> bool) -> Option<Chord> {
+    if down(0x1B) {
+        return Some(Chord::plain(0x1B));
+    }
+    let mut mods = 0;
+    if down(0x10) || down(0xA0) || down(0xA1) {
+        mods |= mixed_keys::SHIFT;
+    }
+    if down(0x11) || down(0xA2) || down(0xA3) {
+        mods |= mixed_keys::CTRL;
+    }
+    if down(0x12) || down(0xA4) || down(0xA5) {
+        mods |= mixed_keys::ALT;
+    }
+    mixed_keys::KEYS
+        .iter()
+        .find(|(_, vk)| down(u16::from(*vk)))
+        .map(|(_, vk)| Chord::new(mods, *vk))
+}
+
+/// A chord as a key cap shows it: `Shift+Home`, `;`, `Mouse L`.
+pub fn chord_cap(chord: Chord) -> String {
+    let mut out = String::new();
+    if chord.mods & mixed_keys::CTRL != 0 {
+        out.push_str("Ctrl+");
+    }
+    if chord.mods & mixed_keys::ALT != 0 {
+        out.push_str("Alt+");
+    }
+    if chord.mods & mixed_keys::SHIFT != 0 {
+        out.push_str("Shift+");
+    }
+    out.push_str(&cap(mixed_keys::key_name(chord.vk).unwrap_or("?")));
+    out
+}
+
+/// The virtual-key code of a game key name, where the editor knows it.
+pub fn vk_of(name: &str) -> Option<u16> {
+    KEYS.iter().chain(CAPTURE_KEYS).find(|(n, _)| *n == name).map(|(_, vk)| *vk)
 }
 
 /// Whether the key with virtual-key code `vk` is down now.
@@ -329,11 +418,24 @@ mod tests {
     /// as installed): Default keys gives the installed file back.
     #[test]
     fn default_keys_give_back_a_real_file() {
-        let (Ok(changed), Ok(default)) = (std::env::var("CLANCY_KEYMAP_FILE"), std::env::var("CLANCY_KEYMAP_DEFAULT")) else { return };
+        let (Ok(changed), Ok(default)) = (std::env::var("MIXED_KEYMAP_FILE"), std::env::var("MIXED_KEYMAP_DEFAULT")) else { return };
         let changed = std::fs::read_to_string(changed).unwrap().replace("\r\n", "\n");
         let default = std::fs::read_to_string(default).unwrap().replace("\r\n", "\n");
         assert_ne!(changed, default);
         assert_eq!(defaults(&changed), default);
+    }
+
+    #[test]
+    fn a_layer_chord_is_captured_with_its_modifiers_and_escape_cancels() {
+        let down = |vks: &[u16]| move |vk: u16| vks.contains(&vk);
+        assert_eq!(pressed_layer(&down(&[0xA0, 0x24])), Some(Chord::new(mixed_keys::SHIFT, 0x24)));
+        assert_eq!(pressed_layer(&down(&[0x79])), Some(Chord::plain(0x79)));
+        assert_eq!(pressed_layer(&down(&[0xA0])), None);
+        assert_eq!(pressed_layer(&down(&[0x1B])), Some(Chord::plain(0x1B)));
+        assert_eq!(chord_cap(Chord::new(mixed_keys::SHIFT, 0x24)), "Shift+Home");
+        assert_eq!(chord_cap(Chord::plain(0xBA)), ";");
+        assert_eq!(pressed(&down(&[0x79])), Some("F10"));
+        assert_eq!(vk_of("F9"), Some(0x78));
     }
 
     #[test]

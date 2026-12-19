@@ -354,7 +354,7 @@ pub fn controls_choices(s: &Settings) -> Values {
 
 /// [`WRITTEN`]'s text for the values of a Play.
 fn written_text(file: &Values, menu: &Values, controls: &Values) -> String {
-    let mut out = String::from("; What the Clancy launcher last wrote to settings.ini, menu_style.ini and controls.ini (it writes a\r\n; value again only when its pages change it, so that a change made in F10 stays).\r\n");
+    let mut out = String::from("; What the Mixed launcher last wrote to settings.ini, menu_style.ini and controls.ini (it writes a\r\n; value again only when its pages change it, so that a change made in F10 stays).\r\n");
     for (name, values) in [("settings", file), ("menu", menu), ("controls", controls)] {
         for (k, v) in values {
             out.push_str(&format!("{name}.{k} = {v}\r\n"));
@@ -473,8 +473,11 @@ pub fn ultra_off(layer: &Layer, game_dir: &str) -> std::io::Result<()> {
 /// built for processors with AVX2, FMA and BMI2 (x86-64-v3: Ryzen and Intel 4th generation on),
 /// taken where the processor has them, the file is there and "Processor-tuned version" is on.
 pub fn runtime_exe(s: &crate::settings::Settings, layer: &Layer) -> std::path::PathBuf {
-    let tuned = layer.bin.join("clancy-avx2.exe");
-    if s.on("mx_cpu_tuned") && cpu_is_v3() && tuned.is_file() { tuned } else { layer.exe.clone() }
+    let tuned = ["mixed-avx2.exe", "clancy-avx2.exe"].iter().map(|n| layer.bin.join(n)).find(|p| p.is_file());
+    match tuned {
+        Some(tuned) if s.on("mx_cpu_tuned") && cpu_is_v3() => tuned,
+        _ => layer.exe.clone(),
+    }
 }
 
 /// Whether this processor runs x86-64-v3 code.
@@ -559,7 +562,7 @@ pub fn shaders_notice(seen: &str, now: &ShaderKey) -> bool {
 }
 
 /// Backups of the saves kept, the newest.
-const SAVE_BACKUPS: usize = 5;
+const SAVE_BACKUPS: usize = 10;
 
 /// The title's saves (`data\<title>\saves` and `storage`) copied into
 /// `backups\saves-<stamp>` before a start; the oldest beyond [`SAVE_BACKUPS`] removed.
@@ -741,65 +744,65 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
         e.push((k.to_owned(), v));
     };
     let bin = &layer.bin;
-    set(&mut e, "CLANCY_GAME_DIR", s.get("game_dir").trim().to_owned());
-    set(&mut e, "CLANCY_DATA_DIR", layer.data.display().to_string());
-    set(&mut e, "CLANCY_CACHE_DIR", crate::paths::cache_dir(&layer.home, s.get("cache_dir")).display().to_string());
+    set(&mut e, "MIXED_GAME_DIR", s.get("game_dir").trim().to_owned());
+    set(&mut e, "MIXED_DATA_DIR", layer.data.display().to_string());
+    set(&mut e, "MIXED_CACHE_DIR", crate::paths::cache_dir(&layer.home, s.get("cache_dir")).display().to_string());
     if let Some(r) = &layer.replace {
-        set(&mut e, "CLANCY_SHADER_REPLACE", r.display().to_string());
+        set(&mut e, "MIXED_SHADER_REPLACE", r.display().to_string());
     }
     if s.on("skip_intro") {
-        set(&mut e, "CLANCY_SKIP_INTRO", "1".into());
+        set(&mut e, "MIXED_SKIP_INTRO", "1".into());
     }
     if s.get("window_mode") == "fullscreen" {
-        set(&mut e, "CLANCY_DISPLAY_MODE", "fullscreen".into());
+        set(&mut e, "MIXED_DISPLAY_MODE", "fullscreen".into());
     }
     if s.on("screen_size") {
-        set(&mut e, "CLANCY_DISPLAY_SIZE", "host".into());
+        set(&mut e, "MIXED_DISPLAY_SIZE", "host".into());
     }
     if has_dlss(Some(layer)) {
-        set(&mut e, "CLANCY_DLSS_PATH", bin.join("dlss").display().to_string());
+        set(&mut e, "MIXED_DLSS_PATH", bin.join("dlss").display().to_string());
     }
     // Intel's frame generation is a swap chain of its own, asked for by variable; the game's
     // own frame generation stays off with it (`frame_generation`'s `_` arm).
     if let Some(factor) = xess_factor(s.get("frame_generation"))
         && has_xess(Some(layer))
     {
-        set(&mut e, "CLANCY_XESS_FG", factor.into());
-        set(&mut e, "CLANCY_XESS_PATH", bin.join("xess").display().to_string());
+        set(&mut e, "MIXED_XESS_FG", factor.into());
+        set(&mut e, "MIXED_XESS_PATH", bin.join("xess").display().to_string());
     }
     if let Some(size) = resolution_variable(s.get("resolution"), s.get("monitor")) {
-        set(&mut e, "CLANCY_RESOLUTION", size);
+        set(&mut e, "MIXED_RESOLUTION", size);
     }
     // The monitor the game is shown on, where it is not the primary (`clancy_gpu` `monitor`).
     if s.get("monitor") != "primary" && !s.get("monitor").is_empty() {
-        set(&mut e, "CLANCY_MONITOR", s.get("monitor").into());
+        set(&mut e, "MIXED_MONITOR", s.get("monitor").into());
     }
     if has_fsr(Some(layer)) {
-        set(&mut e, "CLANCY_FSR_PATH", bin.join("fsr").display().to_string());
+        set(&mut e, "MIXED_FSR_PATH", bin.join("fsr").display().to_string());
         if s.get("fsr_version") == "3.1" {
-            set(&mut e, "CLANCY_FSR_VERSION", "3".into());
+            set(&mut e, "MIXED_FSR_VERSION", "3".into());
         }
     }
     if !files_written {
         // No title id to find the game's files by: the choices as variables.
         let (file, menu) = menu_choices(s, Some(layer));
         let names = [
-            ("language", "CLANCY_LANGUAGE"),
-            ("resolution", "CLANCY_RESOLUTION"),
-            ("upscaler", "CLANCY_UPSCALER"),
-            ("frame_rate", "CLANCY_FRAME_RATE"),
-            ("output", "CLANCY_HDR"),
-            ("upscaler_sharpening", "CLANCY_SHARPENING"),
-            ("exposure", "CLANCY_EXPOSURE"),
-            ("frame_generation", "CLANCY_FRAME_GENERATION"),
-            ("frame_generator", "CLANCY_FRAME_GENERATOR"),
-            ("texture_detail", "CLANCY_TEXTURE_DETAIL"),
-            ("first_person", "CLANCY_FIRST_PERSON"),
-            ("display_mode", "CLANCY_DISPLAY_MODE"),
-            ("prompts", "CLANCY_PROMPTS"),
-            ("controls", "CLANCY_CONTROLS"),
-            ("ds_triggers", "CLANCY_DS_TRIGGERS"),
-            ("perf_overlay", "CLANCY_PERF_OVERLAY"),
+            ("language", "MIXED_LANGUAGE"),
+            ("resolution", "MIXED_RESOLUTION"),
+            ("upscaler", "MIXED_UPSCALER"),
+            ("frame_rate", "MIXED_FRAME_RATE"),
+            ("output", "MIXED_HDR"),
+            ("upscaler_sharpening", "MIXED_SHARPENING"),
+            ("exposure", "MIXED_EXPOSURE"),
+            ("frame_generation", "MIXED_FRAME_GENERATION"),
+            ("frame_generator", "MIXED_FRAME_GENERATOR"),
+            ("texture_detail", "MIXED_TEXTURE_DETAIL"),
+            ("first_person", "MIXED_FIRST_PERSON"),
+            ("display_mode", "MIXED_DISPLAY_MODE"),
+            ("prompts", "MIXED_PROMPTS"),
+            ("controls", "MIXED_CONTROLS"),
+            ("ds_triggers", "MIXED_DS_TRIGGERS"),
+            ("perf_overlay", "MIXED_PERF_OVERLAY"),
         ];
         for (k, v) in file.iter().chain(menu.iter()) {
             if *k == "upscaler_mode" {
@@ -812,7 +815,7 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
                     "ultra performance" => "0.333",
                     _ => continue,
                 };
-                set(&mut e, "CLANCY_UPSCALER_SCALE", scale.into());
+                set(&mut e, "MIXED_UPSCALER_SCALE", scale.into());
                 continue;
             }
             if v != "default"
@@ -824,34 +827,39 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     }
     // With the game's files written, the mouse is in controls.ini ([`controls_choices`]).
     if !files_written && s.get("mouse_sens") != "1.0" {
-        set(&mut e, "CLANCY_MOUSE_SENS", s.get("mouse_sens").into());
+        set(&mut e, "MIXED_MOUSE_SENS", s.get("mouse_sens").into());
     }
     if !files_written && s.on("invert_y") {
-        set(&mut e, "CLANCY_MOUSE_INVERT_Y", "1".into());
+        set(&mut e, "MIXED_MOUSE_INVERT_Y", "1".into());
     }
     match s.get("audio_lock") {
-        "on" => set(&mut e, "CLANCY_AUDIO_LOCK", "1".into()),
-        "off" => set(&mut e, "CLANCY_AUDIO_LOCK", "0".into()),
+        "on" => set(&mut e, "MIXED_AUDIO_LOCK", "1".into()),
+        "off" => set(&mut e, "MIXED_AUDIO_LOCK", "0".into()),
         _ => {}
     }
     // The weather fix (experimental, off by default): asked for here, else F10 and settings.ini decide.
     if s.on("weather_fix") {
-        set(&mut e, "CLANCY_WEATHER_FIX", "1".into());
+        set(&mut e, "MIXED_WEATHER_FIX", "1".into());
+    }
+    // Mixed: the rain fix (experimental, off by default, live in F10):
+    // asked for here, else F10 and settings.ini decide.
+    if s.on("rain_fix") {
+        set(&mut e, "MIXED_RAIN_FIX", "1".into());
     }
     // Opacity micromaps: on by default where the card has ray tracing tier 1.2 (the layer checks
     // it and leaves them off below it); the switch turned off asks them off.
     if !s.on("rt_omm") {
-        set(&mut e, "CLANCY_RT_OMM", "0".into());
+        set(&mut e, "MIXED_RT_OMM", "0".into());
     }
     // A cap between the menu's steps (45, 50, 75...): the variable takes any whole number.
     let rate = frame_rate(s.get("frame_rate"));
     if !RATE_STEPS.contains(&rate) {
-        set(&mut e, "CLANCY_FRAME_RATE", rate.to_string());
+        set(&mut e, "MIXED_FRAME_RATE", rate.to_string());
     }
     // Nintendo and other pads through SDL3 (its own folder, so that it is read only when asked
     // for: with it the DualSense's trigger effects and light bar are not sent).
     if s.on("sdl_pads") && has_sdl(Some(layer)) {
-        set(&mut e, "CLANCY_SDL_PATH", bin.join("sdl").display().to_string());
+        set(&mut e, "MIXED_SDL_PATH", bin.join("sdl").display().to_string());
     }
     // An older DLSS upscaler, picked on the Graphics page and fetched: NGX's folder is its own
     // (the newest frame generation is beside it). The convolutional model (3.x) has no preset M:
@@ -860,66 +868,66 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if version != "newest"
         && let Some(dir) = dlss_older_dir(Some(layer), version)
     {
-        set(&mut e, "CLANCY_DLSS_PATH", dir.display().to_string());
+        set(&mut e, "MIXED_DLSS_PATH", dir.display().to_string());
         if version.starts_with("3.") {
-            set(&mut e, "CLANCY_DLSS_PRESET", "0".into());
+            set(&mut e, "MIXED_DLSS_PRESET", "0".into());
         }
     }
     // Native keyboard and mouse controls in the game's folder: they answer the keys, so the
     // layer's own keyboard and mouse to controller mapping is off (the pads stay).
     if native_keys_active(s) {
-        set(&mut e, "CLANCY_CONTROLS", "pad".into());
+        set(&mut e, "MIXED_CONTROLS", "pad".into());
     }
     if s.on("even_pacing") {
-        set(&mut e, "CLANCY_EVEN_PACING", "1".into());
+        set(&mut e, "MIXED_EVEN_PACING", "1".into());
     }
     if s.on("metrics") {
-        set(&mut e, "CLANCY_METRICS", layer.home.join("logs").join(format!("metrics-{stamp}.csv")).display().to_string());
+        set(&mut e, "MIXED_METRICS", layer.home.join("logs").join(format!("metrics-{stamp}.csv")).display().to_string());
     }
     if s.on("pipelines_all") {
-        set(&mut e, "CLANCY_PIPELINES_ALL", "1".into());
+        set(&mut e, "MIXED_PIPELINES_ALL", "1".into());
     }
     // The process above the desktop's other programs, and its presenting thread in Windows'
     // Games task (Advanced; off until measured).
     if s.on("priority") {
-        set(&mut e, "CLANCY_PRIORITY", "above_normal".into());
+        set(&mut e, "MIXED_PRIORITY", "above_normal".into());
     }
     if s.on("mmcss") {
-        set(&mut e, "CLANCY_MMCSS", "1".into());
+        set(&mut e, "MIXED_MMCSS", "1".into());
     }
     // Mixed: the optimizations to measure one at a time (Advanced). Sharing the alias pool,
     // skipping untouched lists and mimalloc are left out on purpose: the first dots the water
     // on an RX 9070 XT, the second ran slower on an RX 7800 XT, the third only cost memory.
     if !s.on("mx_geometry_whole") {
-        set(&mut e, "CLANCY_GEOMETRY_WHOLE", "0".into());
+        set(&mut e, "MIXED_GEOMETRY_WHOLE", "0".into());
     }
     if s.on("mx_measure") {
-        set(&mut e, "CLANCY_CARD_TIMES", "1".into());
-        set(&mut e, "CLANCY_SUBMIT_TIMES", "1".into());
+        set(&mut e, "MIXED_CARD_TIMES", "1".into());
+        set(&mut e, "MIXED_SUBMIT_TIMES", "1".into());
     }
     if !s.on("mx_bcpack_fast") {
-        set(&mut e, "CLANCY_BCPACK_FAST", "0".into());
+        set(&mut e, "MIXED_BCPACK_FAST", "0".into());
     }
     if !s.on("mx_prio_cap") {
-        set(&mut e, "CLANCY_TITLE_PRIORITY_CAP", "0".into());
+        set(&mut e, "MIXED_TITLE_PRIORITY_CAP", "0".into());
     }
     if !s.on("mx_root_amd") {
-        set(&mut e, "CLANCY_ROOT_CONSTANTS_FIRST", "0".into());
-        set(&mut e, "CLANCY_ROOT_DENY_UNUSED", "0".into());
+        set(&mut e, "MIXED_ROOT_CONSTANTS_FIRST", "0".into());
+        set(&mut e, "MIXED_ROOT_DENY_UNUSED", "0".into());
     }
     for (key, var, value) in [
-        ("mx_sendprep", "CLANCY_SENDPREP", "1"),
-        ("mx_card_slabs", "CLANCY_POOL_CARD_CONSTANTS", "1"),
-        ("mx_defer", "CLANCY_DEFER_LISTS", "1"),
-        ("mx_defer_boost", "CLANCY_DEFER_BOOST", "highest"),
-        ("mx_join", "CLANCY_JOIN_SUBMITS", "1"),
-        ("mx_jsav_find", "CLANCY_JSAV_FIND", "1"),
-        ("mx_rayregen", "CLANCY_RAYREGEN", "1"),
-        ("mx_root_static", "CLANCY_ROOT_STATIC_META", "1"),
-        ("mx_texheap", "CLANCY_TEXHEAP_COMPACT", "1"),
-        ("mx_rt_compact", "CLANCY_RT_COMPACT_PREBUILT", "1"),
-        ("mx_low_ram", "CLANCY_LOW_RAM", "1"),
-        ("mx_aniso16", "CLANCY_ANISO_16", "1"),
+        ("mx_sendprep", "MIXED_SENDPREP", "1"),
+        ("mx_card_slabs", "MIXED_POOL_CARD_CONSTANTS", "1"),
+        ("mx_defer", "MIXED_DEFER_LISTS", "1"),
+        ("mx_defer_boost", "MIXED_DEFER_BOOST", "highest"),
+        ("mx_join", "MIXED_JOIN_SUBMITS", "1"),
+        ("mx_jsav_find", "MIXED_JSAV_FIND", "1"),
+        ("mx_rayregen", "MIXED_RAYREGEN", "1"),
+        ("mx_root_static", "MIXED_ROOT_STATIC_META", "1"),
+        ("mx_texheap", "MIXED_TEXHEAP_COMPACT", "1"),
+        ("mx_rt_compact", "MIXED_RT_COMPACT_PREBUILT", "1"),
+        ("mx_low_ram", "MIXED_LOW_RAM", "1"),
+        ("mx_aniso16", "MIXED_ANISO_16", "1"),
     ] {
         if s.on(key) {
             set(&mut e, var, value.into());
@@ -939,24 +947,24 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
         _ => crate::system::detected_vendor().filter(|v| *v != "intel"),
     };
     if let Some(vendor) = vendor {
-        set(&mut e, "CLANCY_GPU_VENDOR", vendor.into());
+        set(&mut e, "MIXED_GPU_VENDOR", vendor.into());
     }
-    set(&mut e, "CLANCY_NR", if s.on("mx_nr") { "1" } else { "0" }.into());
+    set(&mut e, "MIXED_NR", if s.on("mx_nr") { "1" } else { "0" }.into());
     let scale = match s.get("mx_nr_scale") {
         "50" => "50",
         "100" => "100",
         _ => "75",
     };
-    set(&mut e, "CLANCY_NR_SCALE", scale.into());
+    set(&mut e, "MIXED_NR_SCALE", scale.into());
     if let (_, Some(dir)) = nr_package(layer) {
-        set(&mut e, "CLANCY_NR_PATH", dir.display().to_string());
+        set(&mut e, "MIXED_NR_PATH", dir.display().to_string());
     }
     if s.get("pipeline_wait") != "off" {
-        set(&mut e, "CLANCY_PIPELINE_WAIT_MS", s.get("pipeline_wait").into());
+        set(&mut e, "MIXED_PIPELINE_WAIT_MS", s.get("pipeline_wait").into());
     }
     // The Mods page's switch: no mod of the mods folders loaded (`clancy.exe`'s `load_mods`).
     if !s.on("mods") {
-        set(&mut e, "CLANCY_NO_MODS", "1".into());
+        set(&mut e, "MIXED_NO_MODS", "1".into());
     }
     let mut store_owned: Vec<String> = Vec::new();
     if s.on("store_ultimate") {
@@ -971,16 +979,22 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
         }
     }
     if !store_owned.is_empty() {
-        set(&mut e, "CLANCY_OWNED", store_owned.join(","));
+        set(&mut e, "MIXED_OWNED", store_owned.join(","));
     }
     for piece in s.get("extra").split(';') {
         let Some((name, value)) = piece.split_once('=') else { continue };
         let name = name.trim();
-        let ok = name.len() > 7
-            && name[..7].eq_ignore_ascii_case("CLANCY_")
-            && name[7..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        if ok {
-            set(&mut e, &name.to_ascii_uppercase(), value.trim().to_owned());
+        // MIXED_* is the spelling now; a saved CLANCY_* extra is
+        // accepted and passed on under the new name.
+        let rest = if name.len() > 6 && name[..6].eq_ignore_ascii_case("MIXED_") {
+            Some(&name[6..])
+        } else if name.len() > 7 && name[..7].eq_ignore_ascii_case("CLANCY_") {
+            Some(&name[7..])
+        } else {
+            None
+        };
+        if let Some(rest) = rest.filter(|r| r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
+            set(&mut e, &format!("MIXED_{}", rest.to_ascii_uppercase()), value.trim().to_owned());
         }
     }
     e
@@ -1098,8 +1112,8 @@ fn launch(s: &Settings, layer: &Layer, preload: bool) -> anyhow::Result<(Vec<Str
     }
     let mut env = environment(s, layer, id.is_some(), &crate::paths::stamp_now());
     if preload {
-        env.retain(|(k, _)| k != "CLANCY_PRELOAD");
-        env.push(("CLANCY_PRELOAD".to_owned(), "1".to_owned()));
+        env.retain(|(k, _)| k != "MIXED_PRELOAD");
+        env.push(("MIXED_PRELOAD".to_owned(), "1".to_owned()));
     }
     let logs = layer.home.join("logs");
     let name = if preload { "prepare" } else { "play" };
@@ -1107,9 +1121,12 @@ fn launch(s: &Settings, layer: &Layer, preload: bool) -> anyhow::Result<(Vec<Str
     let out = std::fs::File::create(logs.join(format!("{name}-out.log")))?;
     let mut cmd = std::process::Command::new(runtime_exe(s, layer));
     cmd.args(arguments(s)).current_dir(&layer.home).stdout(out).stderr(err).creation_flags(CREATE_NO_WINDOW);
-    // The launcher's own CLANCY_* variables are not passed on: only what it sets.
+    // The launcher's own MIXED_*/CLANCY_* variables are not passed on:
+    // only what it sets (an inherited CLANCY_* would otherwise win over
+    // the MIXED_* it sets, the engine reading the old spelling).
     for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().to_ascii_uppercase().starts_with("CLANCY_") {
+        let k_up = k.to_string_lossy().to_ascii_uppercase();
+        if k_up.starts_with("MIXED_") || k_up.starts_with("CLANCY_") {
             cmd.env_remove(&k);
         }
     }
@@ -1269,25 +1286,25 @@ mod tests {
         // The newest: `bin\dlss`.
         let newest = Some(layer.bin.join("dlss").display().to_string());
         let e = environment(&s, &layer, true, "20260101-000000");
-        assert_eq!(get(&e, "CLANCY_DLSS_PATH"), newest);
+        assert_eq!(get(&e, "MIXED_DLSS_PATH"), newest);
         // An older one picked but not fetched: still the newest.
         s.set("dlss_version", "3.7.20");
-        assert_eq!(get(&environment(&s, &layer, true, "20260101-000000"), "CLANCY_DLSS_PATH"), newest);
+        assert_eq!(get(&environment(&s, &layer, true, "20260101-000000"), "MIXED_DLSS_PATH"), newest);
         // Fetched: its folder, and NGX's default preset for the convolutional model.
         let dir = layer.bin.join("dlss-3.7.20");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("nvngx_dlss.dll"), b"x").unwrap();
         let e = environment(&s, &layer, true, "20260101-000000");
-        assert_eq!(get(&e, "CLANCY_DLSS_PATH"), Some(dir.display().to_string()));
-        assert_eq!(get(&e, "CLANCY_DLSS_PRESET").as_deref(), Some("0"));
+        assert_eq!(get(&e, "MIXED_DLSS_PATH"), Some(dir.display().to_string()));
+        assert_eq!(get(&e, "MIXED_DLSS_PRESET").as_deref(), Some("0"));
         // 310.5.3 has preset M: only the folder.
         let dir = layer.bin.join("dlss-310.5.3");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("nvngx_dlss.dll"), b"x").unwrap();
         s.set("dlss_version", "310.5.3");
         let e = environment(&s, &layer, true, "20260101-000000");
-        assert_eq!(get(&e, "CLANCY_DLSS_PATH"), Some(dir.display().to_string()));
-        assert_eq!(get(&e, "CLANCY_DLSS_PRESET"), None);
+        assert_eq!(get(&e, "MIXED_DLSS_PATH"), Some(dir.display().to_string()));
+        assert_eq!(get(&e, "MIXED_DLSS_PRESET"), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1359,20 +1376,20 @@ mod tests {
     }
 
     #[test]
-    fn saves_are_backed_up_and_only_the_newest_five_kept() {
+    fn saves_are_backed_up_and_only_the_newest_ten_kept() {
         let d = scratch("backup");
         let data = d.join("data");
         std::fs::create_dir_all(data.join("saves").join("a")).unwrap();
         std::fs::write(data.join("saves").join("a").join("x.bin"), b"save").unwrap();
         let backups = d.join("backups");
         assert_eq!(backup_saves(&d.join("none"), &backups, "0").unwrap(), None);
-        for i in 0..7 {
-            let to = backup_saves(&data, &backups, &format!("2026121{i}")).unwrap().unwrap();
+        for i in 0..12 {
+            let to = backup_saves(&data, &backups, &format!("202612{i:02}")).unwrap().unwrap();
             assert_eq!(std::fs::read(to.join("saves").join("a").join("x.bin")).unwrap(), b"save");
         }
         let left: Vec<_> = std::fs::read_dir(&backups).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(left.len(), 5);
-        assert!(!left.contains(&"saves-20261210".to_owned()) && left.contains(&"saves-20261216".to_owned()));
+        assert_eq!(left.len(), 10);
+        assert!(!left.contains(&"saves-20261200".to_owned()) && !left.contains(&"saves-20261201".to_owned()) && left.contains(&"saves-20261211".to_owned()));
     }
 
     #[test]
@@ -1490,7 +1507,7 @@ mod tests {
         s.set("frame_generation", "xess 3x");
         // Not got: nothing asked of the layer, and the game's own frame generation is off.
         let e = environment(&s, &layer_in(&d, true, false), true, "20260101-000000");
-        assert!(!e.iter().any(|(n, _)| n == "CLANCY_XESS_FG"));
+        assert!(!e.iter().any(|(n, _)| n == "MIXED_XESS_FG"));
         let mut file = Values::new();
         frame_generation(&mut file, s.get("frame_generation"));
         assert_eq!(file, vec![("frame_generation", "off".to_owned())]);
@@ -1501,8 +1518,8 @@ mod tests {
         std::fs::write(xess.join("libxell.dll"), b"x").unwrap();
         let e = environment(&s, &layer_in(&d, true, false), true, "20260101-000000");
         let get = |k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("CLANCY_XESS_FG"), Some("3"));
-        assert_eq!(get("CLANCY_XESS_PATH"), Some(xess.display().to_string().as_str()));
+        assert_eq!(get("MIXED_XESS_FG"), Some("3"));
+        assert_eq!(get("MIXED_XESS_PATH"), Some(xess.display().to_string().as_str()));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1511,10 +1528,15 @@ mod tests {
         let d = scratch("weather");
         let mut s = Settings::default();
         let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
-        assert!(!e.iter().any(|(n, _)| n == "CLANCY_WEATHER_FIX"));
+        assert!(!e.iter().any(|(n, _)| n == "MIXED_WEATHER_FIX"));
+        assert!(!e.iter().any(|(n, _)| n == "MIXED_RAIN_FIX"));
         s.set("weather_fix", "on");
         let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
-        assert!(e.iter().any(|(n, v)| n == "CLANCY_WEATHER_FIX" && v == "1"));
+        assert!(e.iter().any(|(n, v)| n == "MIXED_WEATHER_FIX" && v == "1"));
+        assert!(!e.iter().any(|(n, _)| n == "MIXED_RAIN_FIX"));
+        s.set("rain_fix", "on");
+        let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
+        assert!(e.iter().any(|(n, v)| n == "MIXED_RAIN_FIX" && v == "1"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1525,12 +1547,12 @@ mod tests {
         s.set("priority", "off");
         s.set("mmcss", "off");
         let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
-        assert!(!e.iter().any(|(n, _)| n == "CLANCY_PRIORITY" || n == "CLANCY_MMCSS"));
+        assert!(!e.iter().any(|(n, _)| n == "MIXED_PRIORITY" || n == "MIXED_MMCSS"));
         s.set("priority", "on");
         s.set("mmcss", "on");
         let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
-        assert!(e.iter().any(|(n, v)| n == "CLANCY_PRIORITY" && v == "above_normal"));
-        assert!(e.iter().any(|(n, v)| n == "CLANCY_MMCSS" && v == "1"));
+        assert!(e.iter().any(|(n, v)| n == "MIXED_PRIORITY" && v == "above_normal"));
+        assert!(e.iter().any(|(n, v)| n == "MIXED_MMCSS" && v == "1"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1539,10 +1561,10 @@ mod tests {
         let d = scratch("mods");
         let mut s = Settings::default();
         let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
-        assert!(!e.iter().any(|(n, _)| n == "CLANCY_NO_MODS"));
+        assert!(!e.iter().any(|(n, _)| n == "MIXED_NO_MODS"));
         s.set("mods", "off");
         let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
-        assert!(e.iter().any(|(n, v)| n == "CLANCY_NO_MODS" && v == "1"));
+        assert!(e.iter().any(|(n, v)| n == "MIXED_NO_MODS" && v == "1"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1555,11 +1577,11 @@ mod tests {
         s.set("extra", "clancy_audio_lock=1; CLANCY_X = y ;bad=1; CLANCY_=z");
         let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
         let get = |k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("CLANCY_GAME_DIR"), Some("D:\\G"));
-        assert_eq!(get("CLANCY_AUDIO_LOCK"), Some("1"));
-        assert_eq!(get("CLANCY_X"), Some("y"));
-        assert_eq!(e.iter().filter(|(n, _)| n.eq_ignore_ascii_case("CLANCY_AUDIO_LOCK")).count(), 1);
-        assert!(get("BAD").is_none() && get("CLANCY_").is_none());
+        assert_eq!(get("MIXED_GAME_DIR"), Some("D:\\G"));
+        assert_eq!(get("MIXED_AUDIO_LOCK"), Some("1"));
+        assert_eq!(get("MIXED_X"), Some("y"));
+        assert_eq!(e.iter().filter(|(n, _)| n.eq_ignore_ascii_case("MIXED_AUDIO_LOCK")).count(), 1);
+        assert!(get("BAD").is_none() && get("MIXED_").is_none());
         let a = arguments(&s);
         assert_eq!(a[0], "run");
         assert_eq!(a[3..5], ["--console".to_owned(), "series-x".to_owned()]);
@@ -1573,7 +1595,7 @@ mod tests {
         let owned_env = |s: &Settings| {
             environment(s, &layer, true, "20260101-000000")
                 .into_iter()
-                .find(|(n, _)| n == "CLANCY_OWNED")
+                .find(|(n, _)| n == "MIXED_OWNED")
                 .map(|(_, v)| v)
         };
 

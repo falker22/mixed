@@ -35,7 +35,19 @@ pub(super) mod ui_colors {
 pub(super) use ui_colors as c;
 
 /// A left-to-right gradient in a rectangle with round corners.
+///
+/// The mesh is feathered like egui's own filled rectangles (a one-physical-pixel band
+/// straddling the edge, fading to transparent) and snapped to the physical pixel grid:
+/// a bare fan has hard, faceted corners that look blown out next to the plain pills,
+/// which was Fernando's print of the selected Mapa button. The same fix covers PLAY,
+/// the only other gradient button.
 pub(super) fn gradient_round(painter: &egui::Painter, rect: egui::Rect, radius: f32, left: egui::Color32, right: egui::Color32) {
+    let ppp = painter.pixels_per_point().max(0.5);
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let rect = egui::Rect::from_min_max(egui::pos2(snap(rect.left()), snap(rect.top())), egui::pos2(snap(rect.right()), snap(rect.bottom())));
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
     let r = radius.min(rect.height() / 2.0).min(rect.width() / 2.0);
     let corners = [
         (egui::pos2(rect.right() - r, rect.top() + r), -90.0f32),
@@ -48,19 +60,38 @@ pub(super) fn gradient_round(painter: &egui::Painter, rect: egui::Rect, radius: 
         let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
         egui::Color32::from_rgba_premultiplied(m(left.r(), right.r()), m(left.g(), right.g()), m(left.b(), right.b()), m(left.a(), right.a()))
     };
+    // Outline points with their outward normal; arc ends double as the straight edges.
+    let feather = 1.0 / ppp;
+    let mut outline: Vec<(egui::Pos2, egui::Vec2)> = Vec::new();
+    for (centre, start) in corners {
+        for k in 0..=16 {
+            let a = (start + 90.0 * k as f32 / 16.0).to_radians();
+            let normal = egui::vec2(a.cos(), a.sin());
+            outline.push((centre + normal * r, normal));
+        }
+    }
     let mut mesh = egui::Mesh::default();
     let c = rect.center();
     mesh.colored_vertex(c, colour(c.x));
-    for (centre, start) in corners {
-        for k in 0..=8 {
-            let a = (start + 90.0 * k as f32 / 8.0).to_radians();
-            let p = centre + egui::vec2(a.cos(), a.sin()) * r;
-            mesh.colored_vertex(p, colour(p.x));
-        }
+    // Inner ring half a pixel inside the edge, then the transparent outer ring.
+    for (p, normal) in &outline {
+        let inner = *p - *normal * (feather / 2.0);
+        mesh.colored_vertex(inner, colour(inner.x));
     }
-    let n = mesh.vertices.len() as u32;
-    for i in 1..n {
-        mesh.add_triangle(0, i, if i + 1 < n { i + 1 } else { 1 });
+    let inner_start = 1u32;
+    let n = outline.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, inner_start + i, inner_start + (i + 1) % n);
+    }
+    let outer_start = mesh.vertices.len() as u32;
+    for (p, normal) in &outline {
+        mesh.colored_vertex(*p + *normal * (feather / 2.0), egui::Color32::TRANSPARENT);
+    }
+    for i in 0..n {
+        let (a, b) = (inner_start + i, inner_start + (i + 1) % n);
+        let (a_out, b_out) = (outer_start + i, outer_start + (i + 1) % n);
+        mesh.add_triangle(a, a_out, b_out);
+        mesh.add_triangle(a, b_out, b);
     }
     painter.add(egui::Shape::mesh(mesh));
 }

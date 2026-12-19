@@ -9,7 +9,7 @@ pub const MIXED: bool = true;
 
 /// The one gate for Clancy's own services: the release updater (which
 /// would install Clancy over Mixed, erasing the Map and Achievements
-/// pages) and the donors list/fetch. Every path to them asks here --
+/// pages). Every path to them asks here --
 /// a gate in six places is six chances for a seventh path to appear,
 /// as the reachable update card already proved once. The code itself
 /// stays in the tree for now; removing it is Fernando's decision, not
@@ -18,10 +18,6 @@ pub const fn upstream_services() -> bool {
     !MIXED
 }
 pub const REPO_URL: &str = "https://github.com/ka1qux/clancy-larp";
-/// Where a player can support the project (a PIX donation page, LivePix).
-pub const DONATE_URL: &str = "https://livepix.gg/ka1qux";
-/// The same donation as a PIX "copy and paste" code (a random key; any amount), for a bank app.
-pub const PIX_CODE: &str = "00020101021126580014br.gov.bcb.pix0136a608181f-dd05-4d02-aa97-12161256f2175204000053039865802BR5920KAIQUE C DE OLIVEIRA6009SAO PAULO62070503***6304FE77";
 pub const RELEASE_LATEST: &str = "https://github.com/ka1qux/clancy-larp/releases/latest";
 pub const RELEASE_API: &str = "https://api.github.com/repos/ka1qux/clancy-larp/releases/latest";
 /// The last 30 releases and pre-releases (the test channel).
@@ -68,7 +64,7 @@ pub struct Root {
     /// A release folder (`bin\clancy.exe` beside the launcher): updates are offered.
     pub packaged: bool,
     pub version: String,
-    /// Mixed's own version (`MIXED_VERSION`, e.g. `1.9.3-mixed.1`): shown, never ordered.
+    /// Mixed's own version (`MIXED_VERSION`, e.g. `0.2.0 · build 25`): shown, never ordered.
     /// `VERSION` stays Clancy's number because `update::order_of` only reads `x.y.z` and
     /// `-test.N`; a `-mixed.N` suffix there would read as no version at all.
     pub mixed_version: String,
@@ -81,16 +77,23 @@ impl Root {
     }
 
     pub fn at(dir: &Path) -> Root {
-        let packaged_exe = dir.join("bin").join("clancy.exe");
+        // Mixed's runtime is mixed.exe; a folder from an older build
+        // still carries clancy.exe and keeps working.
+        let packaged_exe = ["mixed.exe", "clancy.exe"]
+            .iter()
+            .map(|n| dir.join("bin").join(n))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| dir.join("bin").join("mixed.exe"));
         let (layer, packaged) = if packaged_exe.is_file() {
             (Some(Layer { exe: packaged_exe, bin: dir.join("bin"), replace: None, home: dir.to_path_buf(), data: dir.join("data") }), true)
-        } else if dir.join("clancy.exe").is_file() {
-            // A build tree: the launcher beside clancy.exe in target\release.
+        } else if dir.join("mixed.exe").is_file() || dir.join("clancy.exe").is_file() {
+            // A build tree: the launcher beside the runtime in target\release.
+            let exe = if dir.join("mixed.exe").is_file() { dir.join("mixed.exe") } else { dir.join("clancy.exe") };
             let target = dir.parent().unwrap_or(dir);
             let replace = target.join("shader-replace");
             (
                 Some(Layer {
-                    exe: dir.join("clancy.exe"),
+                    exe,
                     bin: dir.to_path_buf(),
                     replace: replace.is_dir().then_some(replace),
                     home: target.join("play"),
@@ -208,7 +211,7 @@ pub fn folder_mb(dir: &Path) -> u64 {
 
 /// Whether a process named `clancy.exe` (the game) runs.
 pub fn game_running() -> bool {
-    process_running(&["clancy.exe"])
+    process_running(&["mixed.exe", "mixed-avx2.exe", "clancy.exe", "clancy-avx2.exe"])
 }
 
 /// Whether RivaTuner Statistics Server (MSI Afterburner's overlay) runs.
@@ -267,7 +270,7 @@ pub fn game_processes_of(exe: &Path) -> Vec<u32> {
         let mut more = Process32FirstW(snap, &mut entry) != 0;
         while more {
             let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            if String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case("clancy.exe") {
+            if ["mixed.exe", "mixed-avx2.exe", "clancy.exe", "clancy-avx2.exe"].iter().any(|n| String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case(n)) {
                 let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID);
                 if !h.is_null() {
                     let mut buf = [0u16; 1024];
@@ -544,7 +547,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mixed_never_reaches_clancys_updater_or_donors() {
+    fn mixed_never_reaches_clancys_updater() {
         // The single gate every updater/donors path asks. If this ever
         // flips, Mixed would offer to install Clancy over itself.
         assert!(MIXED);

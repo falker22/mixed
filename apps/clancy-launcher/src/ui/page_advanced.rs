@@ -11,6 +11,7 @@ impl App {
         self.picker_card(ui, "audio_lock", "audio_lock", "audio_lock_note", true);
         head(ui, self.t("grp_weather"), false);
         self.toggle_card(ui, "weather_fix", "weather", "weather_note", true);
+        self.toggle_card(ui, "rain_fix", "rain", "rain_note", true);
         head(ui, self.t("grp_rt"), false);
         // A card the layer uses no micromaps on: the switch grey and off, saying why; what was
         // chosen stays saved. Not told without the Agility SDK, whose runtime reports the tier.
@@ -76,6 +77,40 @@ impl App {
             _ => "mx_nr_missing",
         };
         banner(ui, self.t(state), false);
+        // Mixed: the package piece by piece, and its preparer. No direct download exists from
+        // an official source (see crate::nrpkg), so the buttons build the nr structure, open
+        // it, and lead to the official pages; the model is only ever the user's own extraction.
+        if let Some(layer) = self.root.layer.clone() {
+            let pieces = crate::nrpkg::inspect(&layer.home, &layer.bin);
+            let (ok, missing) = (self.t("mx_nr_piece_ok"), self.t("mx_nr_piece_missing"));
+            let runtime = pieces.runtime.map_or_else(|| missing.to_owned(), |n| format!("{ok} ({n})"));
+            let shaders = if pieces.shaders > 0 { format!("{ok} ({})", pieces.shaders) } else { missing.to_owned() };
+            let model = pieces.model.map_or_else(|| missing.to_owned(), |n| format!("{ok} ({n})"));
+            banner(ui, &fmt(self.t("mx_nr_pieces"), &[&runtime, &shaders, &model]), !pieces.complete());
+            banner(ui, self.t("mx_nr_guide"), false);
+            ui.horizontal_wrapped(|ui| {
+                if button(ui, self.t("mx_nr_prepare"), true, 0.0, 32.0).clicked() {
+                    match crate::nrpkg::prepare(&layer.home, &layer.bin) {
+                        Ok((dir, moved)) => self.say(fmt(self.t("mx_nr_prepared"), &[&dir.display().to_string(), &moved.len().to_string()]), Kind::Info),
+                        Err(e) => self.say(fmt(self.t("mx_nr_prepare_failed"), &[&format!("{e:#}")]), Kind::Warning),
+                    }
+                }
+                if button(ui, self.t("mx_nr_open_folder"), false, 0.0, 32.0).clicked() {
+                    let _ = crate::nrpkg::prepare(&layer.home, &layer.bin);
+                    paths::open(&pieces.dir.display().to_string());
+                }
+                if button(ui, self.t("mx_nr_official"), false, 0.0, 32.0).clicked() {
+                    paths::open(crate::nrpkg::MOCHIZUKI_RELEASES);
+                }
+                if button(ui, self.t("mx_nr_opennr"), false, 0.0, 32.0).clicked() {
+                    paths::open(crate::nrpkg::OPENNR_INSTALLER_RELEASES);
+                }
+                if button(ui, self.t("mx_nr_lmxxf"), false, 0.0, 32.0).clicked() {
+                    paths::open(crate::nrpkg::LMXXF_REPO);
+                }
+            });
+            ui.add_space(4.0);
+        }
         }
         head(ui, self.t("grp_store"), false);
         self.toggle_card(ui, "store_ultimate", "store_ultimate", "store_ultimate_note", true);

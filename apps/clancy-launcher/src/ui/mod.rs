@@ -15,10 +15,11 @@ use crate::settings::Settings;
 use crate::system::{self, Hardware, RES_SIZES};
 use crate::texts::{Lang, fmt, text};
 use crate::update::{self, Progress, Release};
-use crate::{cachesize, keymap, nativekeys, deps, donors, mods, optiscaler, options, play, services};
+use crate::{cachesize, keymap, nativekeys, deps, mods, optiscaler, options, play, services};
 
 mod art;
 mod theme;
+mod vram_card;
 mod widgets;
 mod frame;
 mod page_game;
@@ -51,7 +52,7 @@ enum Check {
     Checking(Receiver<Result<Option<Release>, String>>),
     Latest,
     New(Release),
-    Failed(String),
+    Failed,
     Dev,
 }
 
@@ -184,10 +185,6 @@ pub struct App {
     tdr: (Option<Option<u32>>, Option<Receiver<Option<u32>>>),
     /// The game's last crash (of three days) as Support read it, once.
     last_crash: Option<Option<services::Crash>>,
-    /// The supporters' running line of the side bar (empty: none to show), and the list being
-    /// fetched (on a thread of its own, once, beside the update check).
-    donors: (Vec<donors::Donor>, Option<Receiver<Vec<donors::Donor>>>),
-    /// The side bar's top supporters were clicked: Support scrolls to its supporters' list.
     /// "Analyze my last game": its lines, once asked.
     last_report: Option<Vec<String>>,
     /// The game started to prepare its shaders (Tools), while it runs, and when it started.
@@ -200,9 +197,14 @@ pub struct App {
     cache_sizes_rx: Option<Receiver<cachesize::Sizes>>,
     /// Removing the old pipeline folders was offered this session.
     old_offered: bool,
-    /// The key editor waiting for a key for this function of `keymap::FUNCTIONS`, and whether
-    /// every key was up since (so the click that started it is not taken).
-    key_wait: Option<(usize, bool)>,
+    /// Mixed: the key editor waiting for a key for this row (a layer
+    /// shortcut or a game function), and whether every key was up since
+    /// (so the click that started it is not taken).
+    key_wait: Option<(keymap::KeyTarget, bool)>,
+    /// Mixed: a key conflict declared, waiting for Trocar or Cancelar.
+    key_conflict: Option<keymap::KeyConflict>,
+    /// Mixed: the key editor's search text.
+    key_search: String,
     /// What the key editor's last change did.
     key_note: String,
     /// The Map page (Mixed): its view, its points and the game followed live.
@@ -212,6 +214,11 @@ pub struct App {
     gfx_advanced: bool,
     gfx_search: String,
     gfx_focus: bool,
+    /// Mixed: the VRAM card's "see changes" opened, and the game's
+    /// distance options as last read for its estimate (when, for which
+    /// game folder, the values).
+    vram_show_changes: bool,
+    vram_game: Option<(std::time::Instant, String, Vec<(String, String)>)>,
 }
 
 /// The Game options page's state: F10's catalogue (asked of `clancy.exe` once a language) and
@@ -235,6 +242,8 @@ struct ModsView {
     list: Vec<mods::Mod>,
     /// The mods the last game's `play.log` says did not load.
     failures: Vec<mods::Failure>,
+    /// The mods the last game's `play.log` says loaded.
+    loaded: Vec<PathBuf>,
     /// OptiScaler in `bin`, as the launcher installed it.
     opti: optiscaler::State,
 }
@@ -278,7 +287,6 @@ impl App {
             opening: None,
             tdr: (None, None),
             last_crash: None,
-            donors: (Vec::new(), None),
             last_report: None,
             preparing: None,
             keys_tried: false,
@@ -286,11 +294,15 @@ impl App {
             cache_sizes_rx: None,
             old_offered: false,
             key_wait: None,
+            key_conflict: None,
+            key_search: String::new(),
             key_note: String::new(),
             map: crate::mapa::Hub::default(),
             gfx_advanced: false,
             gfx_search: String::new(),
             gfx_focus: false,
+            vram_show_changes: false,
+            vram_game: None,
             root,
         };
         crate::mapa::config::set_data_dir(app.root.dir.clone());
@@ -678,11 +690,6 @@ impl App {
         // Mixed: no update check (Clancy's update would put Clancy back over it).
         if self.s.get("update_check") == "on" && crate::paths::upstream_services() {
             self.start_check();
-            let (tx, rx) = channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(donors::fetch().unwrap_or_default());
-            });
-            self.donors.1 = Some(rx);
         }
         ctx.request_repaint();
     }
@@ -899,7 +906,8 @@ impl App {
         }
         if changes.is_empty() && game.is_empty() {
             if !first && !again {
-                self.say(fmt(self.t("m_reco_same"), &[&pc]), Kind::Info);
+                let vram = self.vram_dialog_line(&changes, &game);
+                self.say(format!("{}\n\n{vram}", fmt(self.t("m_reco_same"), &[&pc])), Kind::Info);
             }
             return;
         }
@@ -910,7 +918,10 @@ impl App {
         } else {
             "m_reco"
         };
-        self.ask_picks(fmt(self.t(key), &[&pc, &format!("{ram}{PICKS}")]), lines, Then::Reco(changes, game));
+        // Mixed: the VRAM estimate of the combination once applied,
+        // under the changes and before the question.
+        let vram = self.vram_dialog_line(&changes, &game);
+        self.ask_picks(fmt(self.t(key), &[&pc, &format!("{ram}{PICKS}\n\n{vram}")]), lines, Then::Reco(changes, game));
     }
 
     /// The game's own options `values` written into its `settings.ini` (live while it runs).
@@ -997,11 +1008,15 @@ impl App {
             system::Profile::Ps5Pro => "prof_ps5pro",
             system::Profile::BeyondConsole => "prof_beyond",
         });
+        // Mixed: the VRAM estimate of the combination once applied,
+        // under the changes and before the question (and said even
+        // where the profile is already what is set).
+        let vram = self.vram_dialog_line(&changes, &options);
         if lines.is_empty() {
-            self.say(fmt(self.t("m_profile_same"), &[name]), Kind::Info);
+            self.say(format!("{}\n\n{vram}", fmt(self.t("m_profile_same"), &[name])), Kind::Info);
             return;
         }
-        self.ask_picks(fmt(self.t("m_profile"), &[name, PICKS]), lines, Then::Profile(changes, options));
+        self.ask_picks(fmt(self.t("m_profile"), &[name, &format!("{PICKS}\n\n{vram}")]), lines, Then::Profile(changes, options));
     }
 
     /// The label a picker shows for `value` of `key`.
@@ -1480,11 +1495,6 @@ impl App {
                 self.say(fmt(self.t("m_prepare_failed"), &[&code]), Kind::Warning);
             }
         }
-        if let Some(rx) = &self.donors.1
-            && let Ok(list) = rx.try_recv()
-        {
-            self.donors = (list, None);
-        }
         if let Some(rx) = &self.hw_rx
             && let Ok(hw) = rx.try_recv()
         {
@@ -1512,7 +1522,7 @@ impl App {
             self.check = match r {
                 Ok(Some(rel)) if mine.is_some_and(|m| rel.order > m) => Check::New(rel),
                 Ok(_) => Check::Latest,
-                Err(e) => Check::Failed(e),
+                Err(_) => Check::Failed,
             };
         }
         let finished = self.task.as_ref().and_then(|t| t.done.try_recv().ok());

@@ -95,7 +95,17 @@ use Prim::{Circle as C, CutCircle as CC, CutLine as CL, CutPoly as CP, CutRect a
 /// em branco. Nenhum asset de fora; nenhum disco atrás do item.
 fn prims(key: &str) -> Vec<Prim> {
     match key {
-        "card" => vec![R(0.0, 0.0, 1.8, 1.4), CR(0.0, -0.18, 1.8, 0.26)],
+        // Carta = envelope de verdade (pedido do Fernando, 2026-12-19): corpo
+        // retangular com a aba em V recortada dos cantos de cima até o meio e
+        // as dobras de baixo — lê "cartinha" de longe e não confunde mais com
+        // o contêiner, que era o mesmo retângulo com faixa.
+        "card" => vec![
+            R(0.0, 0.0, 1.92, 1.36),
+            CL((-0.96, -0.68), (0.0, 0.12), 0.15),
+            CL((0.96, -0.68), (0.0, 0.12), 0.15),
+            CL((-0.96, 0.68), (-0.34, 0.18), 0.1),
+            CL((0.96, 0.68), (0.34, 0.18), 0.1),
+        ],
         "magazine" => vec![
             R(0.0, 0.0, 1.4, 1.85),
             CL((-0.52, -0.92), (-0.52, 0.92), 0.12),
@@ -115,7 +125,12 @@ fn prims(key: &str) -> Vec<Prim> {
             CL((0.0, 0.14), (0.0, -0.34), 0.16),
             CL((0.0, 0.14), (0.38, 0.34), 0.16),
         ],
-        "doubloon" => vec![C(0.0, 0.0, 0.88), CC(0.0, 0.0, 0.45)],
+        // Moeda com losango recortado: o anel vazado antigo era igual ao aro
+        // (hoop) e ao alvo (weapon/kenton) de longe.
+        "doubloon" => vec![
+            C(0.0, 0.0, 0.88),
+            CP(&[(0.0, -0.48), (0.34, 0.0), (0.0, 0.48), (-0.34, 0.0)]),
+        ],
         "kenton" => vec![C(0.0, 0.0, 0.88), CC(0.0, 0.0, 0.56), IC(0.0, 0.0, 0.27)],
         "treasure" => vec![
             P(&[(-0.9, -0.12), (-0.62, -0.75), (0.62, -0.75), (0.9, -0.12)]),
@@ -123,7 +138,19 @@ fn prims(key: &str) -> Vec<Prim> {
             CR(0.0, -0.1, 1.8, 0.15),
             CC(0.0, 0.28, 0.18),
         ],
-        "scoop" => vec![R(0.0, 0.05, 1.75, 1.5), CR(0.0, -0.3, 1.75, 0.22), CC(0.0, 0.38, 0.16)],
+        // Contêiner SCOOP: caixa de carga corrugada — trilhos de cima/baixo e
+        // nervuras verticais recortadas, sem faixa nem ponto (era o que o
+        // fazia parecer a carta).
+        "scoop" => vec![
+            R(0.0, 0.0, 1.92, 1.44),
+            CL((-0.96, -0.5), (0.96, -0.5), 0.13),
+            CL((-0.96, 0.52), (0.96, 0.52), 0.13),
+            CL((-0.64, -0.44), (-0.64, 0.46), 0.12),
+            CL((-0.32, -0.44), (-0.32, 0.46), 0.12),
+            CL((0.0, -0.44), (0.0, 0.46), 0.12),
+            CL((0.32, -0.44), (0.32, 0.46), 0.12),
+            CL((0.64, -0.44), (0.64, 0.46), 0.12),
+        ],
         "package" => vec![
             P(&[(-0.88, -0.38), (0.0, -0.9), (0.88, -0.38), (0.88, 0.52), (0.0, 0.98), (-0.88, 0.52)]),
             CL((-0.88, -0.38), (0.0, 0.1), 0.14),
@@ -215,7 +242,13 @@ fn prims(key: &str) -> Vec<Prim> {
             P(&[(-0.26, -0.3), (0.26, -0.3), (0.56, 0.42), (-0.56, 0.42)]),
             P(&[(-0.92, 0.86), (-0.46, 0.38), (0.46, 0.38), (0.92, 0.86)]),
         ],
-        "hoop" => vec![C(0.0, 0.0, 0.9), CC(0.0, 0.0, 0.48)],
+        // Aro de basquete: anel com costuras, não só o donut.
+        "hoop" => vec![
+            C(0.0, 0.0, 0.9),
+            CC(0.0, 0.0, 0.5),
+            CL((-0.9, 0.0), (0.9, 0.0), 0.11),
+            CL((0.0, -0.9), (0.0, 0.9), 0.11),
+        ],
         "stunt" => vec![
             P(&[(-0.95, 0.85), (0.9, -0.55), (0.9, 0.85)]),
             CP(&[(-0.22, 0.85), (0.9, 0.08), (0.9, 0.85)]),
@@ -269,7 +302,13 @@ fn prims(key: &str) -> Vec<Prim> {
             IL((-1.0, 0.0), (-0.72, 0.0), 0.15),
             IL((0.72, 0.0), (1.0, 0.0), 0.15),
         ],
-        "weapon" => vec![C(0.0, 0.0, 0.88), CC(0.0, 0.0, 0.56), IC(0.0, 0.0, 0.26)],
+        // Arma = bala em pé (o alvo antigo era igual ao kenton/range).
+        "weapon" => vec![
+            P(&[(-0.34, 0.1), (-0.3, -0.55), (0.0, -0.95), (0.3, -0.55), (0.34, 0.1)]),
+            R(0.0, 0.52, 0.68, 0.72),
+            CR(0.0, 0.2, 0.68, 0.16),
+            CR(0.0, 0.74, 0.68, 0.14),
+        ],
         "arcade" => vec![
             R(0.0, 0.56, 1.62, 0.66),
             IL((0.0, 0.32), (0.0, -0.34), 0.18),

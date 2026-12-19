@@ -10,7 +10,9 @@
 //!   they make a small processor.
 
 pub mod config;
+pub mod env;
 pub mod i18n;
+pub mod mixed_keys;
 pub mod logging;
 pub mod out;
 pub mod pad;

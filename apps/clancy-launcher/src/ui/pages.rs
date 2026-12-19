@@ -9,7 +9,7 @@ impl App {
     pub(super) fn page_home(&mut self, ui: &mut egui::Ui) {
         let pt_br = self.lang == Lang::Pt;
         ui.label(RichText::new(if self.ok() { self.t("hero_ready") } else { self.t("hero_missing") }).font(head_font(30.0)).color(c::WHITE));
-        ui.label(RichText::new(format!("Mixed · Clancy {} · {}", self.root.version, if pt_br { "os ajustes são salvos sozinhos." } else { "your settings save themselves." })).font(body()).color(c::SUB));
+        ui.label(RichText::new(format!("Mixed {} · {}", self.root.mixed_version, if pt_br { "os ajustes são salvos sozinhos." } else { "your settings save themselves." })).font(body()).color(c::SUB));
         ui.add_space(24.0);
         self.reco_card(ui);
         ui.add_space(18.0);
@@ -221,6 +221,23 @@ impl App {
                 }
             }
         });
+        // Mixed: a combination no preset matches exactly is
+        // Personalizada, said under the cards with the closest preset
+        // (the VRAM card in Configurar PC dots the changed items).
+        if let Some((name, diff)) = self.vram_nearest_preset()
+            && !diff.is_empty()
+        {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!(
+                    "\u{25CF} {} · {}",
+                    self.t("vram_custom"),
+                    fmt(self.t("vram_nearest"), &[&name])
+                ))
+                .font(desc())
+                .color(c::ACCENT),
+            );
+        }
         match picked {
             Some(Some(which)) => self.profile(which),
             Some(None) => self.recommend(false, false),
@@ -372,6 +389,10 @@ impl App {
         });
         ui.add_space(10.0);
         self.gpu_vendor_card(ui);
+        // Mixed: the VRAM estimator, fixed at the top of Configurar PC
+        // in Simple, Advanced and the search alike, recalculated from
+        // the choices as they stand.
+        self.vram_card(ui);
         let query = self.gfx_search.trim().to_lowercase();
         if !query.is_empty() {
             self.graphics_search(ui, &query);

@@ -13,6 +13,10 @@ pub struct Report {
     pub samples: usize,
     pub fps_mean: f32,
     pub fps_low: f32,
+    /// Median frame rate of the samples (the honest centre; the mean is pulled by menus).
+    pub fps_median: f32,
+    /// The 1% worst sample: the floor a player feels, by the samples' own method.
+    pub fps_p1: f32,
     /// Mean frame rate by draws a frame: under 3000, 3000 to 6999, 7000 and more (none: no sample).
     pub by_draws: [Option<f32>; 3],
     /// The worst time spent preparing a frame (the processor's part), ms.
@@ -61,6 +65,15 @@ pub fn plain(text: &str) -> String {
         }
     }
     out
+}
+
+/// The `q` quantile of sorted samples (nearest rank, clamped).
+fn percentile(sorted: &[f32], q: f32) -> f32 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let i = ((sorted.len() as f32 * q) as usize).min(sorted.len() - 1);
+    sorted[i]
 }
 
 pub fn analyze(text: &str) -> Report {
@@ -117,6 +130,8 @@ pub fn analyze(text: &str) -> Report {
         let mut s = fps.clone();
         s.sort_by(f32::total_cmp);
         r.fps_low = s[(s.len() as f32 * 0.05) as usize];
+        r.fps_median = percentile(&s, 0.50);
+        r.fps_p1 = percentile(&s, 0.01);
     }
     r.by_draws = [mean(&buckets[0]), mean(&buckets[1]), mean(&buckets[2])];
     r
@@ -128,7 +143,19 @@ pub fn summary(r: &Report, english: bool) -> Vec<String> {
     let fps = |v: Option<f32>| v.map_or("—".to_owned(), |f| format!("{f:.1}"));
     let mut out = vec![
         format!("{} {:.0} min", t("Duração:", "Length:"), r.minutes),
-        format!("{} {:.1} · {} {:.1} ({} {})", t("FPS médio:", "Mean FPS:"), r.fps_mean, t("pior 5%:", "worst 5%:"), r.fps_low, r.samples, t("medições", "samples")),
+        format!(
+            "{} {:.1} · {} {:.1} · {} {:.1} · {} {:.1} ({} {})",
+            t("FPS mediana:", "Median FPS:"),
+            r.fps_median,
+            t("1% pior:", "1% worst:"),
+            r.fps_p1,
+            t("médio:", "mean:"),
+            r.fps_mean,
+            t("pior 5%:", "worst 5%:"),
+            r.fps_low,
+            r.samples,
+            t("medições", "samples")
+        ),
         format!(
             "{} {} · {} {} · {} {}",
             t("Cenas leves (<3000 draws):", "Light scenes (<3000 draws):"),
@@ -155,6 +182,43 @@ pub fn summary(r: &Report, english: bool) -> Vec<String> {
         out.push(format!("{} {:.1}", t("Engasgos por minuto:", "Hitches a minute:"), r.hitches as f32 / r.minutes));
     }
     out
+}
+
+/// One measured session kept for comparison: appended to `logs/session-history.csv`
+/// (stamp, config key, minutes, samples, median, 1% worst, mean). The config key is a
+/// hash of the launcher choices, so sessions are only compared like for like. The same
+/// session recorded twice (same samples and median as the last line) is kept once.
+/// Idea credited to Launcher do Rafa (MIT, RParagon); reimplemented.
+pub fn record_session(logs: &Path, r: &Report, config_key: &str, stamp: &str) -> std::io::Result<bool> {
+    if r.samples == 0 {
+        return Ok(false);
+    }
+    let path = logs.join("session-history.csv");
+    let line = format!("{stamp},{config_key},{:.1},{},{:.1},{:.1},{:.1}", r.minutes, r.samples, r.fps_median, r.fps_p1, r.fps_mean);
+    let before = std::fs::read_to_string(&path).unwrap_or_default();
+    fn tail(s: &str) -> Vec<&str> { s.rsplit(',').take(4).collect() }
+    if before.lines().last().is_some_and(|last| tail(last) == tail(&line)) {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(logs)?;
+    let mut all = before;
+    if all.is_empty() {
+        all.push_str("stamp,config,minutes,samples,median_fps,p1_fps,mean_fps\n");
+    }
+    all.push_str(&line);
+    all.push('\n');
+    std::fs::write(&path, all)?;
+    Ok(true)
+}
+
+/// A short key for a configuration text (FNV-1a, hex): same choices, same key.
+pub fn config_key(text: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 fn desktop() -> Option<PathBuf> {
@@ -202,6 +266,9 @@ mod tests {
         let r = analyze(log);
         assert_eq!(r.samples, 2);
         assert_eq!(r.fps_mean, 40.0);
+        assert_eq!((r.fps_median, r.fps_p1), (50.0, 30.0));
+        assert_eq!(percentile(&[10.0, 20.0, 30.0, 40.0], 0.01), 10.0);
+        assert_ne!(config_key("a=1"), config_key("a=2"));
         assert_eq!(r.by_draws, [Some(50.0), None, Some(30.0)]);
         assert_eq!((r.hitches, r.hitches_100, r.hitch_worst), (2, 1, 169));
         assert_eq!((r.vram_peak, r.budget_min, r.ram_peak), (10297, 12518, 8429));

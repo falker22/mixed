@@ -134,7 +134,7 @@ pub fn load(layer: &Layer, code: &str, vendor: &str) -> Option<Catalog> {
     use std::os::windows::process::CommandExt;
     let out = std::process::Command::new(&layer.exe)
         .args(["--lang", clancy_language(code), "settings-catalog"])
-        .env("CLANCY_GPU_VENDOR", vendor)
+        .env("MIXED_GPU_VENDOR", vendor)
         .current_dir(&layer.home)
         .creation_flags(0x0800_0000)
         .output()
@@ -182,6 +182,7 @@ pub fn managed(s: &Settings) -> Vec<&'static str> {
         "sensitivity",
         "invert_y",
         "weather_fix",
+        "rain_fix",
         "stream_budget",
     ];
     if s.on("quality_ultra") {

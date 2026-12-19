@@ -389,6 +389,7 @@ version = "1.9.3"
 dependencies = [
  "aes",
  "anyhow",
+ "clancy-core",
  "clancy-net",
  "ctr",
  "eframe",

@@ -89,6 +89,9 @@ pub struct State {
     check_area: String,
     /// The filters' panel folded away, the map the whole width (as IGN's).
     panel_hidden: bool,
+    /// Ids do cluster aberto em leque (clique quando o zoom já não separa:
+    /// itens no mesmo ponto ou colados). Vazio = nenhum aberto.
+    expanded_cluster: Vec<String>,
     /// The question "erase every pickup?" is open.
     pub(super) confirm_reset: bool,
 }
@@ -141,6 +144,7 @@ impl Default for State {
             check_kind: "card".into(),
             check_area: String::new(),
             panel_hidden: false,
+            expanded_cluster: Vec::new(),
             confirm_reset: false,
         }
     }
@@ -168,7 +172,8 @@ fn decode(asset: &Asset, bytes: &[u8]) -> Option<egui::ColorImage> {
     grade_tile(&mut rgba, *night);
     // A light unsharp mask: the tiles' art is soft by design and the downscale to the
     // screen softens it further; this gives streets and coast their edge back.
-    rgba = image::imageops::unsharpen(&rgba, 1.2, 2);
+    // Sigma menor: borda fina de prédio/rua, não halo largo (2026-12-19).
+    rgba = image::imageops::unsharpen(&rgba, 0.8, 1);
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
@@ -193,10 +198,14 @@ fn grade_tile(img: &mut image::RgbaImage, night: bool) {
         } else {
             // Land: saturation around the mean, then a gentle S-curve.
             let mean = (r + g + b) / 3.0;
-            let sat = 1.0 + 0.22 * k;
+            // Prédios lavados (queixa 2026-12-19): saturação e curva mais
+            // fortes e terra um tico mais escura — prédio (lavanda escuro)
+            // separa do quarteirão (lavanda claro) e a rua segue a mais
+            // clara. Só contraste/nitidez, paleta e desenho intactos.
+            let sat = 1.0 + 0.38 * k;
             let curve = |v: f32| {
                 let x = (mean + (v - mean) * sat) / 255.0;
-                (x + (x - 0.5) * 0.14 * k * (1.0 - (2.0 * x - 1.0).abs())) * 255.0
+                (x + (x - 0.5) * 0.24 * k * (1.0 - (2.0 * x - 1.0).abs())) * 255.0 * (1.0 - 0.06 * k)
             };
             (curve(r), curve(g), curve(b))
         };
@@ -212,8 +221,9 @@ fn grade_tile(img: &mut image::RgbaImage, night: bool) {
 enum Mark {
     Loc(usize),
     Point(usize),
-    /// Several points close together: where, and how many.
-    Bubble(Pos2, usize),
+    /// Several points close together: where, and which ones (for the
+    /// tooltip's contents list and the click that frames or fans them out).
+    Bubble(Pos2, Vec<usize>),
 }
 
 /// Nível de zoom da despoluição do mapa limpo (mockup 2026-12-19): longe
@@ -233,6 +243,51 @@ fn zoom_tier(scale: f32) -> ZoomTier {
         ZoomTier::Mid
     } else {
         ZoomTier::Near
+    }
+}
+
+/// Respiro da fusão por colisão, em px na tela. Perto, ele ENCOLHE com o
+/// zoom: fixo em 40 px, cluster de 2/3 nunca abria aproximando (queixa do
+/// Fernando, 2026-12-19) — itens a poucos metros seguiam fundidos até o
+/// zoom máximo. A 24+ o respiro é menor que o glifo e cada um aparece.
+fn cluster_sep(scale: f32) -> f32 {
+    match zoom_tier(scale) {
+        ZoomTier::Far => 48.0,
+        ZoomTier::Mid => 42.0,
+        ZoomTier::Near if scale >= 24.0 => 24.0,
+        ZoomTier::Near if scale >= 14.0 => 30.0,
+        ZoomTier::Near => 40.0,
+    }
+}
+
+/// Célula do balde perto, em px na tela: também encolhe com o zoom, senão a
+/// célula fixa reagrupa o que a fusão já soltou.
+fn near_bucket_px(scale: f32) -> f32 {
+    if scale >= 24.0 {
+        18.0
+    } else if scale >= 14.0 {
+        24.0
+    } else {
+        30.0
+    }
+}
+
+/// Escala que enquadra um cluster: o conteúdo espalhado por ~150 px na
+/// tela. Itens no mesmo ponto (span ~0) pedem o zoom máximo — e mesmo lá
+/// não separam, então o clique abre em leque em vez de só aproximar.
+/// Nível de tile para a escala: tile de 1024 px no nível z carrega
+/// 2^(z+2) px por unidade do mapa. Troca meio nível ANTES do 1:1 — no 1:1
+/// o webp macio da fonte aparece borrado (prédio lavado, 2026-12-19); com
+/// o nível seguinte a tela recebe downscale com mipmap e a borda firma.
+fn tile_z(scale: f32, pixels_per_point: f32) -> u32 {
+    ((scale * pixels_per_point).log2() - 1.5).ceil().clamp(0.0, atlas::MAX_Z as f32) as u32
+}
+
+fn cluster_frame_scale(span_units: f32) -> f32 {
+    if span_units > 0.05 {
+        (150.0 / span_units).min(MAX_SCALE)
+    } else {
+        MAX_SCALE
     }
 }
 
@@ -551,7 +606,33 @@ impl Hub {
         let clicked = resp.clicked() && !resp.double_clicked();
         if clicked {
             match near(resp.interact_pointer_pos()) {
-                Some(Mark::Bubble(at, _)) => self.zoom_at(rect, at, 2.5),
+                Some(Mark::Bubble(at, locs)) => {
+                    // Clique no cluster: aproxima até ENQUADRAR o conteúdo;
+                    // se o zoom já enquadra (ou está no máximo) e mesmo assim
+                    // não separou — itens colados/no mesmo ponto — abre em
+                    // leque com os ícones individuais. Clicar de novo fecha.
+                    let ids: Vec<String> = self
+                        .mapv
+                        .atlas
+                        .as_ref()
+                        .map(|a| locs.iter().filter_map(|i| a.locs.get(*i)).map(|l| l.id.clone()).collect())
+                        .unwrap_or_default();
+                    let span = self.mapv.atlas.as_ref().map_or(0.0, |a| {
+                        let pts: Vec<Pos2> = locs.iter().filter_map(|i| a.locs.get(*i)).map(|l| pos2(l.x, l.y)).collect();
+                        let dx = pts.iter().map(|p| p.x).fold(f32::MIN, f32::max) - pts.iter().map(|p| p.x).fold(f32::MAX, f32::min);
+                        let dy = pts.iter().map(|p| p.y).fold(f32::MIN, f32::max) - pts.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+                        dx.max(dy).max(0.0)
+                    });
+                    let frame = cluster_frame_scale(span);
+                    if self.mapv.expanded_cluster == ids && !ids.is_empty() {
+                        self.mapv.expanded_cluster.clear();
+                    } else if self.mapv.scale < frame * 0.9 && self.mapv.scale < MAX_SCALE * 0.98 {
+                        self.mapv.expanded_cluster.clear();
+                        self.zoom_at(rect, at, (frame / self.mapv.scale).clamp(1.8, 8.0));
+                    } else {
+                        self.mapv.expanded_cluster = ids;
+                    }
+                }
                 Some(Mark::Loc(i)) => {
                     if let Some(a) = &self.mapv.atlas {
                         self.mapv.selected = Some(Sel::Loc(a.locs[i].id.clone()));
@@ -568,13 +649,33 @@ impl Hub {
                         }
                     } else {
                         self.mapv.selected = None;
+                        self.mapv.expanded_cluster.clear();
                     }
                 }
             }
         }
         if let Some(m) = hover {
             let text = match m {
-                Mark::Bubble(_, n) => trf!("{n} locais aqui: clique para aproximar", "{n} places here: click to zoom in"),
+                Mark::Bubble(_, locs) => {
+                    // O que tem dentro, nome por nome — o número sozinho não
+                    // dizia nada (queixa do Fernando, 2026-12-19).
+                    let n = locs.len();
+                    let mut text = trf!("{n} locais aqui:", "{n} places here:");
+                    if let Some(a) = &self.mapv.atlas {
+                        for i in locs.iter().take(8) {
+                            if let Some(l) = a.locs.get(*i) {
+                                let kind = crate::mapa::achievements::kind_name(&l.kind, a.kind(&l.kind).map_or("", |k| k.name.as_str()));
+                                let taken = if self.is_taken(&l.id) { " ✔" } else { "" };
+                                text.push_str(&format!("\n• {kind} — {}{taken}", crate::mapa::tradu::name(&l.name)));
+                            }
+                        }
+                        if n > 8 {
+                            text.push_str(&format!("\n+{}", n - 8));
+                        }
+                    }
+                    text.push_str(tr!("\nClique para aproximar ou abrir", "\nClick to zoom in or open"));
+                    text
+                }
                 Mark::Loc(i) => self.mapv.atlas.as_ref().map(|a| {
                     let l = &a.locs[i];
                     if l.what.is_empty() { crate::mapa::tradu::name(&l.name) } else { format!("{}\n{}", crate::mapa::tradu::name(&l.name), crate::mapa::achievements::type_name(&l.what)) }
@@ -1129,10 +1230,10 @@ impl Hub {
     fn draw_tiles(&mut self, painter: &egui::Painter, rect: Rect) {
         let scale = self.mapv.scale;
         let night = self.mapv.map.night_map;
-        // Mixed: a tile is a 1024 px image, so at zoom z it carries 2^(z+2) pixels per map
-        // unit (measured on the project's tiles, 2026-12-18). Pick the coarsest level whose
-        // pixels still cover the screen's: finer only downscales harder and softens detail.
-        let z = ((scale * painter.ctx().pixels_per_point()).log2() - 2.0).ceil().clamp(0.0, atlas::MAX_Z as f32) as u32;
+        // Mixed: tile de 1024 px, nível z = 2^(z+2) px/unidade (medido
+        // 2026-12-18). Troca meio nível antes do 1:1 (ver tile_z): o nível
+        // mais grosso que cobre a tela mostrava o webp macio borrado.
+        let z = tile_z(scale, painter.ctx().pixels_per_point());
         let n = 4u32 << z;
         let span = 1024.0 / n as f32;
         let lo = self.to_units(rect, rect.min);
@@ -1245,7 +1346,7 @@ impl Hub {
                     ZoomTier::Far => (64.0, -1),
                     ZoomTier::Mid if group == "Collectibles" => (40.0, -2),
                     ZoomTier::Mid => (64.0, -1),
-                    ZoomTier::Near => (30.0, -3),
+                    ZoomTier::Near => (near_bucket_px(self.mapv.scale), -3),
                 }
             };
             struct Entry {
@@ -1298,11 +1399,7 @@ impl Hub {
             // determinística — prioridade, tamanho, primeiro item — para o
             // arrastar não trocar quem fica solto. Nada funde para dentro do
             // selecionado/rota: eles ficam sempre visíveis.
-            let sep = match tier {
-                ZoomTier::Far => 48.0,
-                ZoomTier::Mid => 42.0,
-                ZoomTier::Near => 40.0,
-            };
+            let sep = cluster_sep(self.mapv.scale);
             entries.sort_by(|x, y| {
                 y.priority.cmp(&x.priority).then(y.locs.len().cmp(&x.locs.len())).then(x.locs.first().cmp(&y.locs.first()))
             });
@@ -1346,11 +1443,36 @@ impl Hub {
                         if !inside.contains(at) {
                             continue;
                         }
+                        // Cluster aberto pelo clique: leque de ícones
+                        // individuais ao redor do ponto, com fio até o centro
+                        // — cada um clicável e com o próprio tooltip.
+                        let expanded = !self.mapv.expanded_cluster.is_empty()
+                            && entry.locs.iter().all(|i| self.mapv.expanded_cluster.contains(&a.locs[*i].id));
+                        if expanded {
+                            let n = entry.locs.len();
+                            let radius = (34.0 + n as f32 * 5.0).clamp(40.0, 78.0);
+                            for (k, &i) in entry.locs.iter().enumerate() {
+                                let l = &a.locs[i];
+                                let ang = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / n as f32;
+                                let tip = at + vec2(ang.cos(), ang.sin()) * radius;
+                                painter.line_segment([at, tip], egui::Stroke::new(2.6, Color32::from_white_alpha(210)));
+                                painter.line_segment([at, tip], egui::Stroke::new(1.2, Color32::from_black_alpha(120)));
+                                let found = self.is_taken(&l.id);
+                                let fallback_rgb = a.kind(&l.kind).map_or([180, 180, 180], |kk| kk.colour);
+                                let is_selected = selected.as_deref() == Some(l.id.as_str());
+                                let is_pinned = pinned.as_deref() == Some(l.id.as_str());
+                                let head = icons::draw_pin(painter, tip, &l.kind, fallback_rgb, found, is_selected, is_pinned, self.mapv.scale);
+                                marks.push((head, Mark::Loc(i)));
+                            }
+                            painter.circle(at, 3.5, Color32::WHITE, egui::Stroke::new(1.2, Color32::from_black_alpha(140)));
+                            marks.push((at, Mark::Bubble(at, entry.locs.clone())));
+                            continue;
+                        }
                         let kind = dominant_kind(entry.locs.iter().map(|i| a.locs[*i].kind.as_str()), &kind_no);
                         let fallback_rgb = a.kind(kind).map_or([180, 180, 180], |k| k.colour);
                         let all_taken = entry.locs.iter().all(|i| self.is_taken(&a.locs[*i].id));
                         icons::draw_cluster(painter, at, entry.locs.len(), kind, fallback_rgb, all_taken);
-                        marks.push((at, Mark::Bubble(at, entry.locs.len())));
+                        marks.push((at, Mark::Bubble(at, entry.locs.clone())));
                     } else if let Some(&i) = entry.locs.first() {
                         let l = &a.locs[i];
                         let tip = self.to_screen(rect, pos2(l.x, l.y));
@@ -2151,6 +2273,33 @@ mod tests {
         assert_eq!(zoom_tier(8.99), ZoomTier::Mid);
         assert_eq!(zoom_tier(9.0), ZoomTier::Near);
         assert_eq!(zoom_tier(PLAYER_SCALE), ZoomTier::Near);
+    }
+
+    #[test]
+    fn cluster_opens_as_you_zoom_in() {
+        // Respiro e célula encolhem perto: aproximar separa o cluster.
+        assert_eq!(cluster_sep(1.84), 48.0);
+        assert_eq!(cluster_sep(5.0), 42.0);
+        assert_eq!(cluster_sep(10.0), 40.0);
+        assert!(cluster_sep(16.0) < cluster_sep(10.0));
+        assert!(cluster_sep(32.0) < cluster_sep(16.0));
+        assert!(near_bucket_px(32.0) < near_bucket_px(10.0));
+        // Clique enquadra o conteúdo; mesmo ponto pede o máximo (leque).
+        assert_eq!(cluster_frame_scale(0.0), MAX_SCALE);
+        assert!((cluster_frame_scale(15.0) - 10.0).abs() < 0.01);
+        assert_eq!(cluster_frame_scale(1.0), MAX_SCALE);
+    }
+
+    #[test]
+    fn tile_level_switches_before_one_to_one() {
+        // Enquadramento longe usa nível baixo; rua a rua, nível fundo.
+        assert_eq!(tile_z(1.84, 1.0), 0);
+        // Escala 8: nível 1 seria 8 px/unidade = 1:1 borrado; vai de 2.
+        assert_eq!(tile_z(8.0, 1.0), 2);
+        assert_eq!(tile_z(10.0, 1.0), 2);
+        assert_eq!(tile_z(48.0, 1.0), atlas::MAX_Z);
+        // Tela retina pede um nível a mais na mesma escala.
+        assert!(tile_z(8.0, 2.0) > tile_z(8.0, 1.0));
     }
 
     #[test]

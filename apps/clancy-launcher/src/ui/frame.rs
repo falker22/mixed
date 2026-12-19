@@ -68,17 +68,27 @@ impl App {
         // Measure every label, then share what is left of the bar between the pills.
         let font = FontId::new(pt(12.0), eframe::egui::FontFamily::Name("semibold".into()));
         let labels: Vec<f32> = PAGES.iter().map(|p| ui.fonts_mut(|f| f.layout_no_wrap(self.t(p.1).to_owned(), font.clone(), c::TEXT).size().x)).collect();
-        let version = format!("v{} · Mixed", self.root.mixed_version);
+        let version = format!("Mixed {}", self.root.mixed_version);
         let version_w = ui.fonts_mut(|f| f.layout_no_wrap(version.clone(), small(), c::SUB).size().x) + 28.0;
         let left = rect.left() + 248.0;
-        let room = (rect.right() - version_w - left - 8.0 * (PAGES.len() as f32 - 1.0)).max(0.0);
+        // Mixed: the pills use the bar instead of huddling at the left with a void before
+        // the version (Fernando's print). Spare room first widens the pills (padding only,
+        // capped so they stay pills), then spreads the gaps between them (also capped);
+        // whatever is still left on a very wide window centres the group. A narrow window
+        // squeezes exactly as before. Same pills, same identity — no mockup needed.
+        let gaps = PAGES.len() as f32 - 1.0;
+        let avail = (rect.right() - version_w - left).max(0.0);
         let natural: f32 = labels.iter().map(|w| w + 34.0).sum();
-        let squeeze = if natural > room && natural > 0.0 { room / natural } else { 1.0 };
-        let mut x = left;
+        let room = (avail - 8.0 * gaps).max(0.0);
+        let squeeze = if natural > 0.0 { (room / natural).min(1.55) } else { 1.0 };
+        let spare = (avail - natural * squeeze - 8.0 * gaps).max(0.0);
+        let gap = 8.0 + (spare / gaps).min(36.0);
+        let leftover = (avail - natural * squeeze - gap * gaps).max(0.0);
+        let mut x = left + leftover / 2.0;
         for (n, (_, key, glyph)) in PAGES.iter().enumerate() {
             let w = (labels[n] + 34.0) * squeeze;
             let r = Rect::from_min_size(pos2(x, rect.center().y - 21.0), vec2(w, 42.0));
-            x += w + 8.0;
+            x += w + gap;
             let resp = ui.interact(r, ui.scope_id().with(("nav", n)), Sense::click()).on_hover_text(fmt(self.t("nav_tip"), &[&format!("Ctrl+{}", n + 1)]));
             if resp.clicked() {
                 self.page = n;

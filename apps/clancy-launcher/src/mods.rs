@@ -180,6 +180,34 @@ pub fn failures(log: &str) -> Vec<Failure> {
     out
 }
 
+/// The mods that loaded in a game, from `play.log`'s text: the loader's
+/// `mod loaded mod_name=x path=...` line, each file once.
+pub fn loaded(log: &str) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for line in log.lines() {
+        let line = plain(line);
+        let Some(at) = line.find("mod loaded") else { continue };
+        let rest = &line[at..];
+        if let Some(i) = rest.find(" path=") {
+            let p = PathBuf::from(rest[i + 6..].trim());
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Whether `m` loaded in the last game (`loaded`'s paths, case-blind).
+pub fn did_load(m: &Mod, loaded: &[PathBuf]) -> bool {
+    if !m.on || m.shadowed_by.is_some() {
+        return false;
+    }
+    let text = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_ascii_lowercase();
+    let mine = text(&m.path());
+    loaded.iter().any(|p| text(p) == mine)
+}
+
 /// The failure of `m` in `failures`: by its path, else by its name where the line has no path.
 pub fn failure_of<'a>(m: &Mod, failures: &'a [Failure]) -> Option<&'a Failure> {
     if !m.on || m.shadowed_by.is_some() {
@@ -288,5 +316,18 @@ mod tests {
         assert_eq!(failure_of(&m(r"C:\x", "other.asi"), &f).map(|f| f.code), Some(126), "by name where no path is given");
         assert_eq!(failure_of(&m(r"C:\x", "good.asi"), &f), None);
         assert_eq!(failure_of(&Mod { on: false, ..m(r"C:\x", "other.asi") }, &f), None, "turned off since");
+    }
+
+    #[test]
+    fn loaded_mods_are_read_from_the_loaders_lines() {
+        let log = "INFO clancy::mods: mod loaded mod_name=good path=C:\\C\\mods\\good.asi\n\
+                   INFO clancy::mods: mod loaded mod_name=good path=C:\\C\\mods\\good.asi\n\
+                   WARN clancy::mods: mod failed to load mod_name=bad path=C:\\C\\mods\\bad.dll error=193\n";
+        let l = loaded(log);
+        assert_eq!(l, vec![PathBuf::from(r"C:\C\mods\good.asi")]);
+        let m = |name: &str, on: bool| Mod { dir: PathBuf::from(r"C:\C\mods"), name: name.into(), on, size: 1, modified: None, shadowed_by: None };
+        assert!(did_load(&m("GOOD.ASI", true), &l));
+        assert!(!did_load(&m("good.asi", false), &l), "turned off since");
+        assert!(!did_load(&m("bad.dll", true), &l));
     }
 }

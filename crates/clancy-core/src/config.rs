@@ -148,7 +148,8 @@ pub fn resolve_owned(from_file: Vec<String>, env: Option<&str>) -> Vec<String> {
     }
 }
 
-/// Searches standard locations for an optional `clancy.toml`.
+/// Searches standard locations for an optional `mixed.toml`
+/// (the historical `clancy.toml` name is still found).
 fn find_config_toml(data_dir: &Path) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe()
@@ -159,16 +160,16 @@ fn find_config_toml(data_dir: &Path) -> Option<PathBuf> {
             .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
             && let Some(root) = exe_dir.parent()
         {
-            candidates.push(root.join("clancy.toml"));
+            candidates.push(root.join("mixed.toml")); candidates.push(root.join("clancy.toml"));
         }
-        candidates.push(exe_dir.join("clancy.toml"));
+        candidates.push(exe_dir.join("mixed.toml")); candidates.push(exe_dir.join("clancy.toml"));
     }
     if let Some(parent) = data_dir.parent() {
-        candidates.push(parent.join("clancy.toml"));
+        candidates.push(parent.join("mixed.toml")); candidates.push(parent.join("clancy.toml"));
     }
-    candidates.push(data_dir.join("clancy.toml"));
+    candidates.push(data_dir.join("mixed.toml")); candidates.push(data_dir.join("clancy.toml"));
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("clancy.toml"));
+        candidates.push(cwd.join("mixed.toml")); candidates.push(cwd.join("clancy.toml"));
     }
     candidates.into_iter().find(|p| p.is_file())
 }

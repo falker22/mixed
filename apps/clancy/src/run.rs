@@ -318,7 +318,9 @@ pub fn run(
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { clancy_hle::fov::install(&hash, image.base()) };
     crate::hooks::rain_height_range(&hash, image.base());
-    // The stuck weather (the `weather_fix` option, build 1.0.2.1 only), before the title runs.
+    // The stuck weather and the missing free-roam rain (the `weather_fix`
+    // and live `rain_fix` options on one shared hook, build 1.0.2.1 only),
+    // before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { clancy_hle::weather::install(&hash, image.base(), image.info().size_of_image as usize) };
     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
@@ -1113,6 +1115,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         }),
         ("mfg_unlocker", "CLANCY_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
         ("fg_backend", "CLANCY_FG_BACKEND", |v| (v == "streamline").then_some("streamline")),
+        ("fg_guard", "CLANCY_FG_GUARD", |v| (v == "1").then_some("1")),
         ("perf_overlay", "CLANCY_PERF_OVERLAY", |v| match v {
             "mini" => Some("mini"),
             "1" | "medium" => Some("medium"),

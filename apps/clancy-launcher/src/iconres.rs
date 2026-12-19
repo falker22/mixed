@@ -67,7 +67,7 @@ fn the_linked_resource_file_is_the_icons() {
     let ico = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/clancy.ico")).unwrap();
     let made = icon_res(&ico).expect("assets/clancy.ico is an icon file");
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/clancy-icon.res");
-    if std::env::var_os("CLANCY_WRITE_ICON_RES").is_some() {
+    if std::env::var_os("MIXED_WRITE_ICON_RES").is_some() {
         std::fs::write(path, &made).unwrap();
     }
     assert!(std::fs::read(path).unwrap() == made, "assets/clancy-icon.res is not assets/clancy.ico's: run this test with CLANCY_WRITE_ICON_RES=1");

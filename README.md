@@ -1,5 +1,8 @@
 # Mixed
 
+**Mixed 0.2.0 · build 25** — Mixed's own version. The 1.9.3 below is the
+Clancy base it is built on, credited in [NOTICE](NOTICE), not Mixed's version.
+
 **Mixed is a fan-made build of [Clancy](https://github.com/ka1qux/clancy-larp)
 (GPL-3.0-or-later), based on Clancy 1.9.1 and carried to 1.9.3, with its own
 launcher and the best pieces of the forks it follows, each behind its own
@@ -21,19 +24,19 @@ What Mixed adds:
   graphics settings with search (Ctrl+F).
 - **Motor pieces behind switches**, ported from later Clancy releases and
   credited in NOTICE: ray-tracing counters in card memory
-  (`CLANCY_RT_COUNTS`), lifetime cleanup (`CLANCY_RT_DROP_CLEAR`,
-  `CLANCY_RETIRE_HOLD_HEAPS`), AMD shader/shadow fixes
-  (`CLANCY_AMD_PLAIN_BRANCHES`), DRED off unless asked (`CLANCY_D3D12_DRED`),
+  (`MIXED_RT_COUNTS`), lifetime cleanup (`MIXED_RT_DROP_CLEAR`,
+  `MIXED_RETIRE_HOLD_HEAPS`), AMD shader/shadow fixes
+  (`MIXED_AMD_PLAIN_BRANCHES`), DRED off unless asked (`MIXED_D3D12_DRED`),
   DirectStorage workers at normal priority on 12 threads or fewer
-  (`CLANCY_DSTORAGE_PRIORITY`), and a pipeline warm manifest reused across
-  builds (`CLANCY_WARM_MANIFEST_CROSS_BUILD`) so a new build compiles only
+  (`MIXED_DSTORAGE_PRIORITY`), and a pipeline warm manifest reused across
+  builds (`MIXED_WARM_MANIFEST_CROSS_BUILD`) so a new build compiles only
   the delta.
 - **Its own look**: top navigation with all seven pages (Jogar, Configurar
   PC, Configurações, Runtimes, Console, Mapa, Conquistas), loose-glyph map
   icons, one colour per item.
 
 Everything below is Clancy's own README, kept as it was, with its author's
-Discord and support links: the compatibility layer Mixed is built on is his
+Discord link: the compatibility layer Mixed is built on is his
 work, and the credit is his.
 
 ---
@@ -49,7 +52,7 @@ card. Where the code came from is in [NOTICE](NOTICE).
 > 🇧🇷 **[Guia em português (instalar e jogar)](README.pt-BR.md)**
 
 > **Discord:** [discord.gg/CTUvmvEMRu](https://discord.gg/CTUvmvEMRu): help, news and the
-> community, in English and Portuguese. Support Clancy: [livepix.gg/ka1qux](https://livepix.gg/ka1qux).
+> community, in English and Portuguese.
 
 > **This repository contains no game files, code or assets.** You need your
 > own copy of the game. The project is not affiliated with or endorsed by the

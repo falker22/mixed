@@ -499,6 +499,7 @@ pub(crate) fn purge_delay_set() -> Option<i64> {
 }
 
 fn main() -> Result<()> {
+    clancy_core::env::mirror_mixed_env();
     let _ = PURGE_DELAY_SET.set(tune_mimalloc());
     agility::choose();
     clancy_core::logging::init();

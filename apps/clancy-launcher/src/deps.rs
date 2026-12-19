@@ -304,7 +304,7 @@ mod older_dlss_tests {
     /// checked, and a folder that lacks only Ray Reconstruction's gets that one alone.
     #[test]
     fn the_newest_dlss_is_fetched_and_a_missing_file_alone_completed() {
-        if std::env::var_os("CLANCY_TEST_DLSS_FETCH").is_none() {
+        if std::env::var_os("MIXED_TEST_DLSS_FETCH").is_none() {
             return;
         }
         let bin = std::env::temp_dir().join(format!("clancy-dlss-newest-{}", std::process::id()));
@@ -323,7 +323,7 @@ mod older_dlss_tests {
     /// newest's frame generation copied beside it (downloads about 100 MB).
     #[test]
     fn older_dlss_upscalers_are_fetched_checked_and_given_frame_generation() {
-        if std::env::var_os("CLANCY_TEST_DLSS_FETCH").is_none() {
+        if std::env::var_os("MIXED_TEST_DLSS_FETCH").is_none() {
             return;
         }
         let bin = std::env::temp_dir().join(format!("clancy-dlss-older-{}", std::process::id()));

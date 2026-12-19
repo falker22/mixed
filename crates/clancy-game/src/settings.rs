@@ -88,6 +88,11 @@ pub enum Target {
     /// The title's stuck weather put right (`clancy_hle::weather`): 0 off,
     /// 1 on.
     WeatherFix,
+    /// Mixed: the title's missing free-roam rain put back
+    /// (`clancy_hle::rain`): 0 off, 1 on, switched live. Not the weather
+    /// fix: that one puts the schedule right, this one makes the weather
+    /// already picked rain.
+    RainFix,
     /// The title's vignette (`clancy_hle::screenfx`): 0 left out, 1 as the
     /// title draws it.
     Vignette,
@@ -152,6 +157,7 @@ impl Target {
             Target::Language => Some("English"),
             Target::FirstPerson => Some("off"),
             Target::WeatherFix => Some("off"),
+            Target::RainFix => Some("off"),
             Target::Vignette | Target::FilmGrain | Target::LensFlares | Target::DepthOfField => Some("on"),
             Target::VSync => Some("off"),
             Target::Fov(_) => Some("the title's own"),
@@ -185,6 +191,7 @@ impl Target {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::WeatherFix
+            | Target::RainFix
             | Target::NvapiCvv
             | Target::FirstPerson
             | Target::Vignette
@@ -727,6 +734,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("CLANCY_WEATHER_FIX"),
     },
     Setting {
+        key: "rain_fix",
+        page: Page::Picture,
+        label: "Rain fix",
+        about: "Experimental: puts back the falling rain free roam can lose: a wet weather type whose preset is dry rains with the working preset of its kind, and the drops follow the blend. Missions and cutscenes keep their own weather. Switches live. Game build 1.0.2.1 only.",
+        target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("CLANCY_RAIN_FIX"),
+    },
+    Setting {
         key: "crowd_density",
         page: Page::Picture,
         label: "Pedestrian density",
@@ -915,11 +932,11 @@ pub const SETTINGS: &[Setting] = &[
     untested("deepsurface_quality", "Deep surface quality", "Quality of deep surfaces (snow, mud, sand that deforms).", 0x508, Kind::I32, QUALITY, When::Reset),
     untested("directional_screen_space_shadow_quality", "Sun screen-space shadows", "Quality of the sun's screen-space shadows.", 0x50c, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
     untested("fur_display_quality", "Fur display quality", "Quality of fur.", 0x514, Kind::I32, QUALITY, When::Now),
-    untested("grass_lod", "Grass detail distance", "Distance scale of grass detail.", 0x518, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("grass_lod", "Grass detail distance", "Distance scale of grass detail.", 0x518, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
     untested("hair_gpu_memory_budget", "Hair memory budget", "Memory budget of hair on the card.", 0x51c, Kind::I32, QUALITY, When::Now),
     untested("hair_simulation_quality", "Hair simulation quality", "Quality of the hair simulation.", 0x520, Kind::I32, QUALITY, When::Now),
-    untested("object_detail_distance", "Object detail distance", "Distance scale of object detail.", 0x524, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
-    untested("texture_distance_all", "Texture distance, all", "Texture detail distance scale, all textures.", 0x528, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("object_detail_distance", "Object detail distance", "Distance scale of object detail.", 0x524, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("texture_distance_all", "Texture distance, all", "Texture detail distance scale, all textures.", 0x528, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
     untested("texture_distance_high_mat", "Texture distance, high mat.", "Texture detail distance scale, high-detail materials.", 0x52c, Kind::F32, &[c("0.0625", 0.0625), c("0.125", 0.125), c("0.1875", 0.1875), c("0.25", 0.25), c("0.375", 0.375), c("0.5", 0.5), c("1", 1.0)], When::Now),
     untested("texture_distance_medium_mat", "Texture distance, medium mat.", "Texture detail distance scale, medium-detail materials.", 0x530, Kind::F32, &[c("0.125", 0.125), c("0.25", 0.25), c("0.375", 0.375), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("2", 2.0)], When::Now),
     untested("texture_distance_low_mat", "Texture distance, low mat.", "Texture detail distance scale, low-detail materials.", 0x534, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
@@ -994,6 +1011,21 @@ mod weather_fix_tests {
         // The layer's own: nothing of it goes into the title's settings block.
         assert!(!s.target.in_block());
         assert!(s.target.layer_default().is_some());
+    }
+
+    #[test]
+    fn the_rain_fix_is_a_live_switch_beside_the_weather_fix() {
+        let s = SETTINGS.iter().find(|s| s.key == "rain_fix").expect("rain_fix is no option");
+        assert_eq!((s.target, s.env), (Target::RainFix, Some("CLANCY_RAIN_FIX")));
+        assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
+        // Live, unlike the weather fix: the shared hook is always placed.
+        assert_eq!(s.when, When::Now);
+        assert!(!s.target.in_block());
+        assert_eq!(s.target.layer_default(), Some("off"));
+        // Beside the weather fix, and a different option from it.
+        let w = SETTINGS.iter().position(|x| x.key == "weather_fix").unwrap();
+        let r = SETTINGS.iter().position(|x| x.key == "rain_fix").unwrap();
+        assert_eq!(r, w + 1);
     }
 }
 

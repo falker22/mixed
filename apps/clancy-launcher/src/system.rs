@@ -196,7 +196,7 @@ fn adapters() -> Vec<(String, String, u64)> {
 
 /// An NVIDIA card in this PC (`CLANCY_LAUNCHER_NVIDIA=1` says yes, for testing).
 pub fn has_nvidia() -> bool {
-    std::env::var("CLANCY_LAUNCHER_NVIDIA").is_ok_and(|v| v.trim() == "1")
+    std::env::var("MIXED_LAUNCHER_NVIDIA").is_ok_and(|v| v.trim() == "1")
         || adapters().iter().any(|(n, p, _)| n.to_ascii_uppercase().contains("NVIDIA") || p.to_ascii_uppercase().contains("NVIDIA"))
 }
 

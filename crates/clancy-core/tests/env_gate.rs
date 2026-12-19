@@ -19,23 +19,30 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Every `CLANCY_[A-Z0-9_]+` token in `text`.
+/// Every `CLANCY_[A-Z0-9_]+` or `MIXED_[A-Z0-9_]+` token in `text`.
 fn names_in(text: &str, out: &mut BTreeSet<String>) {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i + 7 < bytes.len() {
-        if &bytes[i..i + 7] == b"CLANCY_" {
+        let prefix = if &bytes[i..i + 7] == b"CLANCY_" {
+            7
+        } else if i + 6 < bytes.len() && &bytes[i..i + 6] == b"MIXED_" {
+            6
+        } else {
+            0
+        };
+        if prefix > 0 {
             let start = i;
-            i += 7;
+            i += prefix;
             while i < bytes.len() && (bytes[i].is_ascii_uppercase() || bytes[i].is_ascii_digit() || bytes[i] == b'_') {
                 i += 1;
             }
             // A trailing underscore is punctuation, not part of the name.
             let mut end = i;
-            while end > start + 7 && bytes[end - 1] == b'_' {
+            while end > start + prefix && bytes[end - 1] == b'_' {
                 end -= 1;
             }
-            if end > start + 7 {
+            if end > start + prefix {
                 out.insert(text[start..end].to_owned());
             }
         } else {
@@ -84,6 +91,15 @@ fn every_clancy_name_in_code_is_documented_or_listed_internal() {
         }
     }
 
+    // Docs spell switches MIXED_* now; a documented MIXED_X registers
+    // the CLANCY_X read site (the old spelling is the fallback).
+    let registered: BTreeSet<String> = registered
+        .into_iter()
+        .map(|n| match n.strip_prefix("MIXED_") {
+            Some(rest) => format!("CLANCY_{rest}"),
+            None => n,
+        })
+        .collect();
     let unregistered: Vec<_> = in_code.difference(&registered).collect();
     assert!(
         unregistered.is_empty(),

@@ -152,7 +152,7 @@ impl Manifest {
 
     pub fn text(&self) -> String {
         let mut out = String::from(
-            "# Written by the Clancy launcher: what it installed for frame generation through OptiScaler.\r\n\
+            "# Written by the Mixed launcher: what it installed for frame generation through OptiScaler.\r\n\
              # Turning it off on the Mods page removes these files where they are unchanged.\r\n",
         );
         if let Some(v) = &self.optiscaler {
@@ -452,7 +452,7 @@ fn install_optiscaler(temp: &Path, placing: &mut Placing, say: &dyn Fn(String)) 
              Public License, version 3: {PAGE}\r\n\
              Its source: https://github.com/optiscaler/OptiScaler/tree/v{VERSION}\r\n\
              libxess_fg.dll and libxell.dll are Intel's XeSS frame generation and XeLL, under XeSS_LICENSE.txt.\r\n\
-             The Clancy launcher downloaded them from that release (Mods page); Clancy does not ship them.\r\n"
+             The Mixed launcher downloaded them from that release (Mods page); Mixed does not ship them.\r\n"
         ),
     )?;
     say("OptiScaler: copying".to_owned());
@@ -682,7 +682,7 @@ mod tests {
     /// (`CLANCY_OPTISCALER_7Z`); skipped otherwise.
     #[test]
     fn the_pinned_archive_gives_every_file_with_its_sha() {
-        let Some(archive) = std::env::var_os("CLANCY_OPTISCALER_7Z").map(PathBuf::from) else { return };
+        let Some(archive) = std::env::var_os("MIXED_OPTISCALER_7Z").map(PathBuf::from) else { return };
         let dir = scratch("archive");
         let mut wanted: Vec<&str> = MEMBERS.iter().map(|m| m.from).collect();
         wanted.push(INI_FROM);

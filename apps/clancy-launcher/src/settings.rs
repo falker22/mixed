@@ -61,6 +61,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("perf_panel", "off"),
     ("audio_lock", "auto"),
     ("weather_fix", "off"),
+    ("rain_fix", "off"),
     ("cache_dir", ""),
     ("data_dir", ""),
     ("cache_old_seen", "0"),
@@ -198,7 +199,7 @@ impl Settings {
     }
 
     pub fn text(&self) -> String {
-        let mut out = String::from("; Clancy launcher settings (written by the Clancy launcher)\r\n");
+        let mut out = String::from("; Mixed launcher settings (written by the Mixed launcher)\r\n");
         for (k, v) in &self.values {
             out.push_str(k);
             out.push_str(" = ");

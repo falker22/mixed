@@ -16,7 +16,7 @@ impl App {
                 let dirs = mods::dirs(&layer);
                 let list = mods::list(&dirs);
                 let log = std::fs::read(layer.home.join("logs").join("play.log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-                let v = ModsView { failures: mods::failures(&log), dirs, list, opti: optiscaler::state(&layer.bin) };
+                let v = ModsView { failures: mods::failures(&log), loaded: mods::loaded(&log), dirs, list, opti: optiscaler::state(&layer.bin) };
                 self.mods_view = Some(v.clone());
                 v
             }
@@ -39,6 +39,7 @@ impl App {
             }
         });
         banner(ui, self.t("mods_trust"), true);
+        banner(ui, self.t("mods_rc"), true);
         if view.list.is_empty() {
             banner(ui, self.t("mods_none"), false);
         }
@@ -54,6 +55,10 @@ impl App {
                 note = format!("{note}\n{}", fmt(self.t("mod_shadowed"), &[&first.display().to_string()]));
             } else if let Some(f) = mods::failure_of(m, &view.failures) {
                 note = format!("{note}\n{}", fmt(self.t("mod_failed"), &[&f.code.to_string()]));
+            } else if mods::did_load(m, &view.loaded) {
+                note = format!("{note}\n{}", self.t("mod_loaded"));
+            } else if m.on {
+                note = format!("{note}\n{}", self.t("mod_unseen"));
             }
             let mut on = m.on;
             card(ui, &m.name, &note, true, |ui| {
@@ -76,6 +81,11 @@ impl App {
         {
             if paths::game_running() {
                 self.say(self.t("m_close_game"), Kind::Warning);
+            } else if on
+                && let Err(e) = play::backup_saves(&layer.data, &layer.home.join("backups"), &paths::stamp_now())
+            {
+                // No backup, no new mod: an experimental mod can write the save.
+                self.say(fmt(self.t("m_mod_backup"), &[&e.to_string()]), Kind::Warning);
             } else if let Err(e) = mods::set_on(m, on) {
                 self.say(fmt(self.t("m_mod_rename"), &[&m.path().display().to_string(), &e.to_string()]), Kind::Warning);
             }

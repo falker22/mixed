@@ -69,8 +69,40 @@ impl Hub {
         if changed && let Err(error) = gameach::save(&self.game_ach) {
             self.say(false, error.to_string());
         }
+        // Same always-on-top toast queue as the hub's own achievements, so a game
+        // unlock shows over the game even with the launcher minimized (a plain
+        // in-window message was lost there). Names are unavailable (see
+        // `gameach`), so the card says the number, never an invented name.
+        let now = std::time::Instant::now();
         for id in toasts {
-            self.say(true, trf!("Conquista do jogo #{} desbloqueada", "Game achievement #{} unlocked", id));
+            let points = gameach::rows(&self.game_ach)
+                .into_iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.gamerscore)
+                .unwrap_or(0);
+            self.achievement_toasts.push((
+                achievements::Ach {
+                    id: format!("game-{id}"),
+                    icon: String::new(),
+                    icon_key: "trophy".into(),
+                    title: trf!("Conquista do jogo #{}", "Game achievement #{}", id),
+                    what: tr!(
+                        "Desbloqueada agora, pelo progresso do próprio jogo.",
+                        "Just unlocked, by the game's own progress."
+                    )
+                    .to_owned(),
+                    group: String::new(),
+                    have: 1,
+                    need: 1,
+                    points,
+                    rarity: achievements::Rarity::from_points(points),
+                },
+                now,
+            ));
+        }
+        if self.achievement_toasts.len() > 6 {
+            let drop_n = self.achievement_toasts.len() - 6;
+            self.achievement_toasts.drain(..drop_n);
         }
     }
 

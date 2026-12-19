@@ -12,11 +12,12 @@ mod cachesize;
 mod deps;
 #[cfg(test)]
 mod iconres;
-mod donors;
+mod health;
 mod keymap;
 mod mapa;
 mod mods;
 mod nativekeys;
+mod nrpkg;
 mod optiscaler;
 mod options;
 mod paths;
@@ -28,6 +29,7 @@ mod system;
 mod texts;
 mod ui;
 mod update;
+mod vram;
 
 /// A panic of the launcher written to `logs\launcher-crash.log` (what and where in the source,
 /// the version and when), before the default report: the window closing with no word otherwise
@@ -36,7 +38,7 @@ fn note_panics(logs: &std::path::Path) {
     let logs = logs.to_path_buf();
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let text = format!("Clancy launcher {} crashed at {}\n{info}\n", env!("CARGO_PKG_VERSION"), paths::stamp_now());
+        let text = format!("Mixed launcher {} crashed at {}\n{info}\n", env!("CARGO_PKG_VERSION"), paths::stamp_now());
         let _ = std::fs::create_dir_all(&logs);
         let _ = std::fs::write(logs.join("launcher-crash.log"), text);
         default(info);
@@ -44,6 +46,7 @@ fn note_panics(logs: &std::path::Path) {
 }
 
 fn main() -> eframe::Result<()> {
+    clancy_core::env::mirror_mixed_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let lang = args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1)).cloned();
     let page = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)).and_then(|p| p.parse::<usize>().ok());

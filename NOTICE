@@ -187,6 +187,11 @@ code came from:
   ported by boludoz), FIocker's single-hook form, and sov87's larp-weather-fix
   (GPL-3.0-or-later, ported by maxdoorman); the story flags and their seasons
   from VI-Patch's Weather fix (ZiZc3, TaPiOn-, idarius).
+- The rain fix (crates/clancy-hle/src/rain.rs, the `rain_fix` option),
+  ported from VODKA 0.7.5 (apps/larp/src/rain.rs, GPL-3.0), adapted from
+  @kGierek's rebase (#2326, originally #1652) of Enlil's rain fix
+  (GPL-3.0-or-later), based on KetcappDev's Larp Universal Rain Fix (MIT,
+  https://github.com/KetcappDev/Larp-Universal-Rain-Fix).
 - The trees named in the NOTICE of the earlier Clancy (branch
   perf/optimization of this repository), for the work brought over from it.
 
@@ -226,9 +231,21 @@ Neural Rendering (optional, off by default) talks to the public
 lmxxf/Mochizuki C ABI (LmxxfNrGetApi, ABI 1) of the open DLSSNR-AMD
 runtimes: mochizuki0323/DLSSNR-AMD (MIT) and lmxxf's port (MIT), as
 hosted by OpenNR (GPL-3.0). The backend DLL and the neural model are
-not in this repository and are never downloaded by Mixed: the player
-places the backend in an optional nr folder and extracts the model
-from their own NVIDIA DLL. The proprietary Daniel runtime is not used.
+not in this repository and are never downloaded by Mixed: there is no
+trustworthy direct download for the package (mochizuki's official
+releases ship the add-on routes, not the public-ABI DLL; lmxxf
+publishes no GitHub releases and its .pak carries model weights; the
+OpenNR Installer sets the DLL and shaders up from a mutable dataset
+that also carries weights). The launcher's preparer only builds the
+optional nr folder, reports each piece, and guides the player to the
+official sources (mochizuki0323/DLSSNR-AMD releases, MIT; OpenNR
+Installer, GPL-3.0; lmxxf's port, MIT); the player copies the backend
+DLL and shaders in and extracts the model from their own NVIDIA DLL.
+The proprietary Daniel runtime is not used.
+
+The launcher's PC-health card and session measurement reimplement
+concepts from Launcher do Rafa (RParagon/Launcher-do-rafa, MIT);
+no code was copied.
 
 This repository contains no game files, code or assets, and it is not
 affiliated with or endorsed by any game's developer or publisher.

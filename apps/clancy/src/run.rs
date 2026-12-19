@@ -1063,7 +1063,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
     let value = clancy_hle::settings::menu_reader(&settings);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 19] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 20] = [
         ("output", "CLANCY_HDR", |v| (v == "1").then_some("1")),
         ("controls", "CLANCY_CONTROLS", |v| match v {
             "mnk" => Some("mnk"),

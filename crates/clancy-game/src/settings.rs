@@ -48,6 +48,12 @@ pub enum Target {
     NeuralRendering,
     /// Mixed: the NR model scale (`clancy_gpu::nr`): 50, 75 or 100.
     NeuralRenderingScale,
+    /// Mixed: the sun shadow maps, after PengVIn's Mixed/Ultra maps:
+    /// 0 the title's own (native), 4096 Mixed, 8192 Ultra. The launcher
+    /// hands the choice over at Play (`MIXED_SUN_SHADOWS=native|mixed|
+    /// ultra`) and the engine reads it once, at start; this row only
+    /// keeps the choice for the next start.
+    SunShadows,
     /// Title RT denoiser patch mode (`clancy_hle::settings::title_denoisers`):
     /// 0 on (default), 1 reflections (spatial filters off), 2 reflections raw
     /// (reflection filters + reflection temporal history off, GI preserved),
@@ -137,6 +143,7 @@ impl Target {
             Target::DlssRr => Some("off"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("75%"),
+            Target::SunShadows => Some("native"),
             Target::TitleDenoisers => Some("on"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
@@ -178,6 +185,7 @@ impl Target {
             | Target::DlssRr
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::SunShadows
             | Target::TitleDenoisers
             | Target::Sharpening
             | Target::HudPlacement
@@ -498,6 +506,22 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::NeuralRenderingScale,
         choices: &[c("50%", 50.0), c("75%", 75.0), c("100%", 100.0)],
         when: When::Now,
+        env: None,
+    },
+    Setting {
+        // Mixed: in the Quality tab's Shadows section (see
+        // `clancy_hle::settings::look::untested_tab`), not with the
+        // title's untested shadow fields in Shaders.
+        key: "mixed_sun_shadows",
+        page: Page::Untested,
+        label: "Sun shadows (Mixed)",
+        about: "Mixed: the sun's shadow maps at the title's own size (native, the default), Mixed 4096 or Ultra 8192, after PengVIn's Mixed/Ultra sun maps. Larger maps sharpen the sun's shadows and cost video memory, Ultra much more than Mixed. They are sized once, at start, so a change here applies at the next start; the launcher's Advanced page offers the same choice and hands it over at Play (MIXED_SUN_SHADOWS).",
+        target: Target::SunShadows,
+        choices: &[c("native", 0.0), c("mixed", 4096.0), c("ultra", 8192.0)],
+        when: When::Start("the sun shadow maps are sized once, at start"),
+        // No env: MIXED_SUN_SHADOWS is the launcher's hand-over at Play
+        // and must not lock this row (the row seeds from it at load,
+        // `clancy_hle::settings`, as Neural Rendering's does).
         env: None,
     },
     Setting {
@@ -1011,6 +1035,19 @@ mod weather_fix_tests {
         // The layer's own: nothing of it goes into the title's settings block.
         assert!(!s.target.in_block());
         assert!(s.target.layer_default().is_some());
+    }
+
+    #[test]
+    fn the_mixed_sun_shadows_are_a_next_start_choice_off_by_default() {
+        let s = option("mixed_sun_shadows");
+        assert_eq!((s.target, s.env), (Target::SunShadows, None));
+        assert_eq!(
+            s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(),
+            [("native", 0.0), ("mixed", 4096.0), ("ultra", 8192.0)]
+        );
+        assert!(matches!(s.when, When::Start(_)), "{:?}", s.when);
+        assert!(!s.target.in_block());
+        assert_eq!(s.target.layer_default(), Some("native"));
     }
 
     #[test]

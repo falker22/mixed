@@ -91,6 +91,16 @@ fn every_clancy_name_in_code_is_documented_or_listed_internal() {
         }
     }
 
+    // Code spells switches MIXED_* now too (the launcher writes that
+    // spelling, mirrored to CLANCY_X at the start): judge both
+    // spellings by the CLANCY_X name.
+    let in_code: BTreeSet<String> = in_code
+        .into_iter()
+        .map(|n| match n.strip_prefix("MIXED_") {
+            Some(rest) => format!("CLANCY_{rest}"),
+            None => n,
+        })
+        .collect();
     // Docs spell switches MIXED_* now; a documented MIXED_X registers
     // the CLANCY_X read site (the old spelling is the fallback).
     let registered: BTreeSet<String> = registered

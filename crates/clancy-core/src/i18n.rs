@@ -78,9 +78,18 @@ fn select_index<T: AsRef<str>>(
 pub fn initialize(explicit: Option<&str>) {
     let specified = explicit.map(str::trim).filter(|tag| !tag.is_empty());
     let env = specified.is_none().then(|| std::env::var(LANGUAGE).ok()).flatten();
-    let system = std::iter::once_with(system_languages).flatten();
-    let idx = select_index(specified, env.as_deref(), system);
+    let system = system_languages();
+    let idx = select_index(specified, env.as_deref(), &system);
     SELECTED.store(idx, Ordering::Release);
+    // Mixed: say what was picked and why, so a wrong-language F10 is
+    // provable from play.log instead of guessed (build 25).
+    tracing::info!(
+        "language: {} (asked {:?}, {LANGUAGE} {:?}, Windows {:?})",
+        CATALOGS[idx].tag,
+        specified,
+        env.as_deref(),
+        system,
+    );
 }
 
 /// Switches the active language at runtime (for example from the F10 settings menu).

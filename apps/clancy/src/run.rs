@@ -323,6 +323,35 @@ pub fn run(
     // before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { clancy_hle::weather::install(&hash, image.base(), image.info().size_of_image as usize) };
+    // Mixed: the sun's directional shadows enlarged (`MIXED_SUN_SHADOWS`,
+    // off by default; `clancy_hle::sun_shadows`), before the title runs.
+    // The GPU side takes the same preset from here, so the two halves
+    // cannot read the variable differently, and each cascade fit is
+    // pushed to it as it is made.
+    {
+        use clancy_hle::sun_shadows::Maps;
+        let preset = clancy_hle::sun_shadows::preset();
+        let configured = clancy_gpu::sunshadow::configure(clancy_gpu::sunshadow::Preset {
+            maps: match preset.maps {
+                Maps::Native => clancy_gpu::sunshadow::Maps::Native,
+                Maps::Mixed => clancy_gpu::sunshadow::Maps::Mixed,
+                Maps::Ultra => clancy_gpu::sunshadow::Maps::Ultra,
+            },
+            long: preset.long,
+        });
+        if !configured {
+            tracing::warn!(
+                "sun shadows: the GPU side had already read a different preset than {}; \
+                 the two halves may disagree",
+                preset.label()
+            );
+        }
+        clancy_hle::sun_shadows::set_fit_sink(clancy_gpu::sunshadow::set_sun_fit);
+    }
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe {
+        clancy_hle::sun_shadows::install(&hash, image.base(), image.info().size_of_image as usize)
+    };
     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { clancy_hle::mapmouse::install(image.base()) };

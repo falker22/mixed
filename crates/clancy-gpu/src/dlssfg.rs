@@ -2370,7 +2370,7 @@ pub(crate) fn present(
             tracing::info!(
                 base_fps,
                 paused,
-                "frame generation: guard {} generation (CLANCY_FG_GUARD=0 disables)",
+                "frame generation: guard {} generation (F10 Frames tab, or CLANCY_FG_GUARD)",
                 if paused { "paused" } else { "resumed" }
             );
         }
@@ -2384,6 +2384,10 @@ pub(crate) fn present(
         } else if changed {
             guard_notice(false, base_fps);
         }
+    } else if p.guard_paused {
+        // Switched off live (F10) while paused: generation resumes.
+        p.guard_paused = false;
+        guard_clear();
     }
     let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
@@ -2715,14 +2719,37 @@ fn pace_from_made() -> bool {
     *ON.get_or_init(|| std::env::var("CLANCY_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
 }
 
-/// The FG guard (`CLANCY_FG_GUARD`, on unless `0`): generation pauses
-/// while the title's own rate is under 30 fps, where generated frames
-/// mostly add ghosting and latency, and resumes above 40 (concept from
-/// PengVIn 0.3.0, lobomfz/PengVIn, GPL-3.0-or-later, commit 9293224;
-/// reimplemented here).
+/// The FG guard (`CLANCY_FG_GUARD=1`, or the F10 row; off by default):
+/// generation pauses while the title's own rate is under 20 fps, where
+/// generated frames mostly add ghosting and latency, and resumes above
+/// 25 (concept from PengVIn 0.3.0, lobomfz/PengVIn, GPL-3.0-or-later,
+/// commit 9293224; reimplemented here). Mixed: it was on by default at
+/// 30/40, which made frame generation unusable in this title -- the
+/// base rate on Fernando's RX 9070 XT sits at 16-31 fps in the world
+/// (build 24 print: paused at a 16 fps base, HUD at 24), so the guard
+/// paused and, needing over 40 to resume, never let go; VODKA
+/// generates at a 24 fps base on the same machine. Generation now
+/// turns on when asked; the guard is the player's to switch on.
+static FG_GUARD: std::sync::OnceLock<AtomicBool> = std::sync::OnceLock::new();
+
+fn fg_guard_cell() -> &'static AtomicBool {
+    FG_GUARD.get_or_init(|| {
+        AtomicBool::new(std::env::var("CLANCY_FG_GUARD").is_ok_and(|v| v.trim() == "1"))
+    })
+}
+
 pub(crate) fn fg_guard() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("CLANCY_FG_GUARD").map_or(true, |v| v.trim() != "0"))
+    fg_guard_cell().load(Relaxed)
+}
+
+/// The guard switched from the F10 row, at once: off clears a pause
+/// standing (notice and state), so generation resumes next present.
+pub fn set_fg_guard(on: bool) {
+    fg_guard_cell().store(on, Relaxed);
+    if !on {
+        guard_clear();
+    }
+    tracing::info!(on, "frame generation: guard switched from the menu");
 }
 
 /// Ignoring spurious title resets (`CLANCY_FG_IGNORE_SPURIOUS_RESET=1`,
@@ -2800,9 +2827,11 @@ pub(crate) fn guard_notice(paused: bool, base_fps: f64) {
 
 pub(crate) fn guard_step(paused: bool, interval: Duration) -> bool {
     if paused {
-        interval > Duration::from_micros(25_000)
+        // Resumes above 25 fps.
+        interval > Duration::from_micros(40_000)
     } else {
-        interval > Duration::from_micros(33_333)
+        // Pauses under 20 fps.
+        interval > Duration::from_micros(50_000)
     }
 }
 
@@ -3400,11 +3429,12 @@ mod pacing_tests {
     }
 
     #[test]
-    fn guard_pauses_under_30_and_resumes_over_40() {
-        assert!(!guard_step(false, Duration::from_micros(16_667)));
-        assert!(guard_step(false, Duration::from_micros(40_000)));
-        assert!(guard_step(true, Duration::from_micros(30_000)));
-        assert!(!guard_step(true, Duration::from_micros(20_000)));
+    fn guard_pauses_under_20_and_resumes_over_25() {
+        // 24 fps base (41.7 ms, Fernando's HUD) generates; 16 fps pauses.
+        assert!(!guard_step(false, Duration::from_micros(41_667)));
+        assert!(guard_step(false, Duration::from_micros(62_500)));
+        assert!(guard_step(true, Duration::from_micros(41_667)));
+        assert!(!guard_step(true, Duration::from_micros(33_333)));
     }
 
     #[test]

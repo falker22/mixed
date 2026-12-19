@@ -1107,7 +1107,7 @@ mod copy {
         let (x, y) = match place {
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
-            Place::Top => ((width - f.Width) / 2, inset),
+            Place::Top => ((width - f.Width) / 2, top_y(height, fy, inset)),
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
@@ -1126,6 +1126,29 @@ mod copy {
         // the list has run.
         unsafe { list.CopyTextureRegion(&to, x, y, 0, &from, None) };
         Some(buffer.clone())
+    }
+
+    /// Where a top panel (the FG guard's notice, the pipelines'
+    /// progress) starts: below the performance strip where it shows
+    /// across the top, so the notice never lies over the HUD
+    /// (Fernando's build 24 print), else the usual inset. The strip
+    /// is 30 reference units tall (`painted::strip`), scaled as it
+    /// is painted and squeezed as the output is.
+    fn top_y(height: u32, fy: f32, inset: u32) -> u32 {
+        let strip = super::painted::strip_layout()
+            && !super::perf::classic()
+            && super::perf::size() != super::perf::Size::Off
+            && !super::panels::sides().1;
+        strip_top(height, fy, super::panels::scale(), strip, inset)
+    }
+
+    /// [`top_y`]'s arithmetic, pure for its test.
+    pub(super) fn strip_top(height: u32, fy: f32, panel_scale: f32, strip: bool, inset: u32) -> u32 {
+        if strip {
+            (30.0 * (height as f32 / 941.0).max(0.5) * panel_scale * fy).ceil() as u32 + 6
+        } else {
+            inset
+        }
     }
 
     /// The painted picture in `d`, blended over the middle of the output.
@@ -1147,10 +1170,15 @@ mod copy {
         }
         let at = match place {
             Place::Corner => {
-                // A picture as wide as the output (the Mixed strip) sits on the edge itself, and
-                // so does the small panel in the strip's look, in its corner.
+                // The Mixed strip sits on the edge itself, in its corner:
+                // full width, or the small panel in the strip's look. In a
+                // window the output is squeezed to undo the window's
+                // stretch, so the strip comes out narrower than the output
+                // and the width test alone left a black gap above it
+                // (Fernando, build 24, windowed): the strip's look is
+                // flush whatever its squeezed width.
                 let flush = f.Width == width
-                    || (super::painted::strip_layout() && super::perf::size() == super::perf::Size::Small && !super::perf::classic());
+                    || (super::painted::strip_layout() && !super::perf::classic());
                 let margin = if flush { 0 } else { (14 * height).div_ceil(941) };
                 super::panels::place((f.Width, f.Height), (width, height), margin)
             }
@@ -1267,5 +1295,12 @@ mod tests {
         };
         let panel = Panel { columns: 29, rows: vec![head] }.fit(0);
         assert_eq!(panel.columns, 29);
+    }
+    #[test]
+    fn a_top_notice_sits_below_the_strip() {
+        // 1440p: the strip is 30 * 1440/941 = 46 px, the notice under it.
+        assert_eq!(super::copy::strip_top(1440, 1.0, 1.0, true, 12), 52);
+        // No strip (off, classic, or at the bottom): the usual inset.
+        assert_eq!(super::copy::strip_top(1440, 1.0, 1.0, false, 12), 12);
     }
 }

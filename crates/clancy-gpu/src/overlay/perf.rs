@@ -67,17 +67,17 @@ pub fn size() -> Size {
     Size::of(toggles())
 }
 
-/// Whether F9 is held, as last seen.
+/// Whether the HUD shortcut is held, as last seen.
 static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// F9 seen held or not (by the title's input or by [`poll_key`]): a press shows the next size.
+/// The HUD shortcut seen held or not (by the title's input or by [`poll_key`]): a press shows the next size.
 pub fn key(held: bool) {
     if HELD.swap(held, Ordering::AcqRel) != held && held {
         toggle();
     }
 }
 
-/// F9 read while the game's window has the focus, at most every [`POLL_EVERY_MS`]: the title does not
+/// The HUD shortcut (F9 by default) read while the game's window has the focus, at most every [`POLL_EVERY_MS`]: the title does not
 /// poll its input at every moment (at the start, while it loads), and a press then was lost. (A
 /// press is held for longer than that, and the queries are system calls: not made at each present.)
 fn poll_key() {
@@ -98,8 +98,19 @@ fn poll_key() {
         !window.is_invalid() && GetWindowThreadProcessId(window, Some(&mut pid)) != 0 && pid == std::process::id()
     };
     if ours {
+        // Mixed: the HUD shortcut from the registry (F9 by default),
+        // the winning chord on its key, modifiers and all.
+        use clancy_core::mixed_keys::{Action, active, chords};
+        let chords = chords();
         // SAFETY: as above.
-        key(unsafe { GetAsyncKeyState(0x78) } as u16 & 0x8000 != 0);
+        let down = |vk: u8| unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000 != 0;
+        let mut vks: Vec<u8> = chords.iter().map(|c| c.vk).filter(|vk| down(*vk)).collect();
+        for vk in [0x10, 0x11, 0x12] {
+            if down(vk) {
+                vks.push(vk);
+            }
+        }
+        key(active(chords, &vks)[Action::Hud.index()]);
     }
 }
 
